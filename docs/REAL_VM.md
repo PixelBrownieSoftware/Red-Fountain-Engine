@@ -181,7 +181,18 @@ result in `r0`, prints it and halts:
 ```
 
 `tests/real_expr_compiler_test.real` differential-tests compiled output against
-C-interpreter evaluation.
+C-interpreter evaluation. `rxc-compile-program` also supports sequential
+program forms `(define name expr)`, `(set! name expr)` and `(print expr)`; top-level
+variables live in frame local slots allocated with `enter`/`stl`/`ldl`/`leave`.
+Example:
+
+```lisp
+(rxc-compile-program
+  '((define x 10)
+    (define y 32)
+    (set! x (+ x y))
+    (print x)))
+```
 
 ## Scope and next steps
 

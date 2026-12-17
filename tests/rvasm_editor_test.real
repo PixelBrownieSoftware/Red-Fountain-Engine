@@ -221,6 +221,29 @@
 (rve-test-check (equal? (nth 1 (rve-lines)) (list 'stl 0 'r0))
                 "stl instruction was not appended")
 
+; Debug button click must start a debug session; Load opens the file picker.
+(on-mouse-button-pressed MOUSE-LEFT 570 76)
+(rve-test-check (equal? (entity-get rve-state "file-picker-open") #t)
+                "Load button did not open the file picker")
+(rve-test-check
+  (not (null? (filter (lambda (name) (equal? name "arithmetic.real"))
+                      (rve-picker-files))))
+  "Assembly file list is missing arithmetic.real")
+(define (rve-test-index-of name items index)
+  (if (null? items) nil
+      (if (equal? name (car items)) index
+          (rve-test-index-of name (cdr items) (+ index 1)))))
+(define rve-arithmetic-index
+  (rve-test-index-of "arithmetic.real" (rve-picker-files) 0))
+(rve-test-check (not (null? rve-arithmetic-index))
+                "Could not find arithmetic.real in picker")
+(on-mouse-button-pressed MOUSE-LEFT 500 (+ 200 (* rve-arithmetic-index 24) 5))
+(rve-test-check (equal? (entity-get rve-state "file-picker-open") #f)
+                "Choosing a file did not close the picker")
+(rve-test-check (equal? (edit-text (entity-get rve-state "path-field"))
+                        "examples/asm/arithmetic.real")
+                "Choosing a file did not set the path")
+
 ; Inspector debugger: clicking a line positions state, Continue steps it.
 (edit-set-text (entity-get rve-state "path-field") "examples/asm/arithmetic.real")
 (rve-load)
@@ -240,9 +263,10 @@
 (rve-test-check (equal? (nth 2 (nth 8 dbg-test-snap2)) "5")
                 "Continue did not update r2")
 (render)
-(rve-debug-start)
+(on-mouse-button-pressed MOUSE-LEFT 860 160)
 (define dbg-test-snap3 (entity-get rve-state "debug-snapshot"))
-(rve-test-check (equal? (nth 4 dbg-test-snap3) 0)
+(rve-test-check (and (entity-get rve-state "debug-active")
+                     (equal? (nth 4 dbg-test-snap3) 0))
                 "Debug button did not reset to line 0")
 (rvm-debug-stop)
 

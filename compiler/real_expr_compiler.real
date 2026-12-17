@@ -1,9 +1,10 @@
 ; Minimal REAL arithmetic-expression compiler.
-; Compiles a passive arithmetic expression into REAL assembly understood by
-; compiler/rvasm.real; the resulting program leaves the result in r0, prints
-; it, and halts.
-; Supported: numeric literals, unary (- x), binary (+ a b), (- a b),
-; (* a b), (/ a b), arbitrarily nested.
+; Compiles passive arithmetic expressions and small programs into REAL
+; assembly understood by compiler/rvasm.real.
+;
+; Expressions: numbers, variables, unary (- x), variadic (+ - * /).
+; Programs: (define name expr), (set! name expr), (print expr), expressions.
+; Top-level defines become frame locals (enter/stl/ldl/leave).
 
 (define (rxc-error message)
   (error (string-append "RXC: " message)))
@@ -19,24 +20,38 @@
     ((equal? op '/) 'div)
     (else (rxc-error (string-append "unknown operator: " (write-to-string op))))))
 
-(define (rxc-emit-chain mnemonic rest code)
+(define (rxc-env-find name env)
+  (if (null? env)
+      nil
+      (if (equal? name (car (car env)))
+          (nth 1 (car env))
+          (rxc-env-find name (cdr env)))))
+
+(define (rxc-emit-chain mnemonic rest code env)
   (if (null? rest)
       code
-      (let ((right (rxc-emit-into (car rest))))
+      (let ((right (rxc-emit-expr (car rest) env)))
         (rxc-emit-chain mnemonic (cdr rest)
           (append code
             (list (list 'push 'r0))
             right
             (list (list 'mov 'r1 'r0)
                   (list 'pop 'r0)
-                  (list mnemonic 'r0 'r0 'r1)))))))
+                  (list mnemonic 'r0 'r0 'r1)))
+          env))))
 
-(define (rxc-emit-into expr)
+(define (rxc-emit-expr expr env)
   (cond
     ((number? expr)
      (list (list 'lda 'r0 expr)))
+    ((symbol? expr)
+     (let ((slot (rxc-env-find expr env)))
+       (if (null? slot)
+           (rxc-error (string-append "unknown variable: "
+                                     (write-to-string expr)))
+           (list (list 'ldl 'r0 slot)))))
     ((and (pair? expr) (equal? (car expr) '-) (= (length expr) 2))
-     (let ((operand (rxc-emit-into (nth 1 expr))))
+     (let ((operand (rxc-emit-expr (nth 1 expr) env)))
        (append operand
          (list (list 'push 'r0)
                (list 'lda 'r1 0)
@@ -45,10 +60,14 @@
     ((and (pair? expr) (rxc-binary? (car expr)) (>= (length expr) 3))
      (rxc-emit-chain (rxc-op-mnemonic (car expr))
                      (cdr (cdr expr))
-                     (rxc-emit-into (nth 1 expr))))
+                     (rxc-emit-expr (nth 1 expr) env)
+                     env))
     (else
      (rxc-error (string-append "unsupported expression: "
                                (write-to-string expr))))))
+
+(define (rxc-emit-into expr)
+  (rxc-emit-expr expr nil))
 
 (define (rxc-compile expr)
   (let ((body (rxc-emit-into expr)))
@@ -56,3 +75,69 @@
       (append body
         (list (list 'print 'r0)
               (list 'halt))))))
+
+; ---------------------------------------------------------------- programs
+
+(define (rxc-statement? form kind)
+  (and (pair? form) (equal? (car form) kind)))
+
+(define (rxc-count-defines forms)
+  (if (null? forms)
+      0
+      (+ (if (rxc-statement? (car forms) 'define) 1 0)
+         (rxc-count-defines (cdr forms)))))
+
+(define (rxc-emit-program forms env next-slot)
+  (if (null? forms)
+      (list nil env next-slot)
+      (let ((form (car forms)))
+        (cond
+          ((rxc-statement? form 'define)
+           (if (not (and (= (length form) 3) (symbol? (nth 1 form))))
+               (rxc-error "define expects (define name expression)"))
+           (let ((name (nth 1 form)))
+             (if (not (null? (rxc-env-find name env)))
+                 (rxc-error (string-append "duplicate variable: "
+                                           (write-to-string name))))
+             (let ((code (rxc-emit-expr (nth 2 form) env)))
+               (let* ((env2 (append env (list (list name next-slot))))
+                      (rest (rxc-emit-program (cdr forms) env2 (+ next-slot 1))))
+                 (list (append code (list (list 'stl next-slot 'r0))
+                               (nth 0 rest))
+                       (nth 1 rest) (nth 2 rest))))))
+          ((rxc-statement? form 'set!)
+           (if (not (and (= (length form) 3) (symbol? (nth 1 form))))
+               (rxc-error "set! expects (set! name expression)"))
+           (let ((slot (rxc-env-find (nth 1 form) env)))
+             (if (null? slot)
+                 (rxc-error (string-append "unknown variable: "
+                                           (write-to-string (nth 1 form)))))
+             (let ((code (rxc-emit-expr (nth 2 form) env)))
+               (let ((rest (rxc-emit-program (cdr forms) env next-slot)))
+                 (list (append code (list (list 'stl slot 'r0)) (nth 0 rest))
+                       (nth 1 rest) (nth 2 rest))))))
+          ((rxc-statement? form 'print)
+           (if (not (= (length form) 2))
+               (rxc-error "print expects (print expression)"))
+           (let ((code (rxc-emit-expr (nth 1 form) env)))
+             (let ((rest (rxc-emit-program (cdr forms) env next-slot)))
+               (list (append code (list (list 'print 'r0)) (nth 0 rest))
+                     (nth 1 rest) (nth 2 rest)))))
+          (else
+           (let ((code (rxc-emit-expr form env)))
+             (let ((rest (rxc-emit-program (cdr forms) env next-slot)))
+               (list (append code (nth 0 rest))
+                     (nth 1 rest) (nth 2 rest)))))))))
+
+(define (rxc-compile-program forms)
+  (if (not (or (null? forms) (pair? forms)))
+      (rxc-error "program must be a list of forms"))
+  (let* ((slots (rxc-count-defines forms))
+         (compiled (rxc-emit-program forms nil 0))
+         (body (nth 0 compiled)))
+    (cons 'asm
+      (append
+        (if (> slots 0) (list (list 'enter slots)) nil)
+        body
+        (if (> slots 0) (list (list 'leave)) nil)
+        (list (list 'halt))))))

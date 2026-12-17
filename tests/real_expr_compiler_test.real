@@ -35,4 +35,32 @@
 (rxc-check '(+ (- 3) (* 2.5 4) (/ 9 2)))
 (rxc-test-check (pair? (rxc-compile '(+ 1 1))) "compile did not return a program")
 
+; Programs: variables in frame locals, assignment, print statements.
+(define variable-program
+  (rxc-compile-program
+    '((define x 10)
+      (define y 32)
+      (set! x (+ x y))
+      (print x)
+      (print (- x 2))
+      (print (* x y)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble variable-program)) (list 42 40 1344))
+  "Variable/frame-local program produced wrong output")
+
+(define variable-program2
+  (rxc-compile-program
+    '((define a 2)
+      (define b (* a 3))
+      (set! b (+ a b))
+      (print (+ a b)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble variable-program2)) (list 10))
+  "Second variable program produced wrong output")
+
+; Unknown variables must fail at compile time.
+(let ((bad (try-eval '(rxc-compile-program ((print nope))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Unknown variable was accepted"))
+
 (define (update) nil)

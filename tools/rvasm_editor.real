@@ -373,6 +373,10 @@
     (entity-set rve-state "debug-active" #f)
     (entity-set rve-state "debug-bytecode" nil)
     (entity-set rve-state "debug-snapshot" nil)
+    (entity-set rve-state "file-picker-open" #f)
+    (entity-set rve-state "file-picker-files" nil)
+    (entity-set rve-state "file-picker-selected" 0)
+    (entity-set rve-state "file-picker-scroll" 0)
     (entity-set rve-state "preview" "")
     (entity-set rve-state "status" "Select a line or start a new line.")
     (edit-set-text (entity-get rve-state "value-field") "")
@@ -925,6 +929,115 @@
                      (rve-status (string-append "Saved " path)))
               (rve-status (string-append "Could not write " path)))))))
 
+(define (rve-real-file? name)
+  (let ((len (string-byte-length name)))
+    (and (>= len 5)
+         (equal? (string-byte-drop name (- len 5)) ".real"))))
+
+(define (rve-assembly-files)
+  (filter rve-real-file? (dir-list "examples/asm")))
+
+(define (rve-open-file-picker)
+  (entity-set rve-state "file-picker-files" (rve-assembly-files))
+  (entity-set rve-state "file-picker-selected" 0)
+  (entity-set rve-state "file-picker-scroll" 0)
+  (entity-set rve-state "file-picker-open" #t)
+  (rve-status "Choose an assembly file to load, or use the typed path."))
+
+(define (rve-close-file-picker)
+  (entity-set rve-state "file-picker-open" #f))
+
+(define (rve-picker-files) (entity-get rve-state "file-picker-files"))
+(define (rve-picker-selected)
+  (ui-clamp (entity-get rve-state "file-picker-selected") 0
+            (ui-max 0 (- (length (rve-picker-files)) 1))))
+
+(define (rve-picker-select index)
+  (let ((count (length (rve-picker-files))))
+    (if (= count 0)
+        nil
+        (let ((next (ui-clamp index 0 (- count 1)))
+              (row 12))
+          (entity-set rve-state "file-picker-selected" next)
+          (let* ((scroll (entity-get rve-state "file-picker-scroll"))
+                 (max-scroll (ui-max 0 (- count row)))
+                 (wanted (if (< next scroll) next
+                             (if (>= next (+ scroll row)) (- next (- row 1)) scroll))))
+            (entity-set rve-state "file-picker-scroll"
+              (ui-clamp wanted 0 max-scroll)))))))
+
+(define (rve-pick-file index)
+  (let ((files (rve-picker-files)))
+    (if (or (null? files) (< index 0) (>= index (length files)))
+        (rve-status "No assembly file selected.")
+        (let ((path (string-append "examples/asm/" (nth index files))))
+          (edit-set-text (entity-get rve-state "path-field") path)
+          (rve-close-file-picker)
+          (rve-load)))))
+
+(define (rve-picker-row-hit mx my)
+  (if (and (>= mx 436) (< mx 1088) (>= my 200) (< my 488))
+      (let ((index (+ (entity-get rve-state "file-picker-scroll")
+                      (ui-floor (/ (- my 200) 24)))))
+        (if (< index (length (rve-picker-files))) index nil))
+      nil))
+
+(define (rve-picker-press mx my)
+  (cond
+    ((ui-hit? 432 526 110 30 mx my) (rve-close-file-picker) #t)
+    ((ui-hit? 560 526 170 30 mx my)
+     (rve-close-file-picker)
+     (rve-load)
+     #t)
+    ((rve-picker-row-hit mx my)
+     (rve-picker-select (rve-picker-row-hit mx my))
+     (rve-pick-file (rve-picker-row-hit mx my))
+     #t)
+    (else #t)))
+
+(define (rve-picker-key key)
+  (cond
+    ((= key KEY-ESCAPE) (rve-close-file-picker))
+    ((= key KEY-UP) (rve-picker-select (- (rve-picker-selected) 1)))
+    ((= key KEY-DOWN) (rve-picker-select (+ (rve-picker-selected) 1)))
+    ((= key KEY-ENTER) (rve-pick-file (rve-picker-selected)))
+    (else nil)))
+
+(define (rve-draw-picker)
+  (if (not (entity-get rve-state "file-picker-open"))
+      nil
+      (begin
+        (renderer-draw-rect 420 150 700 430 25 28 36 255 1)
+        (renderer-draw-rect 420 150 700 36 38 44 55 255 1)
+        (ui-draw-label 436 156 "Load assembly file — examples/asm" 600 26 "left" 0.85 #f)
+        (let ((files (rve-picker-files))
+              (scroll (entity-get rve-state "file-picker-scroll"))
+              (selected (rve-picker-selected)))
+          (if (null? files)
+              (draw-text-box "No .real files found in examples/asm." 436 204 640 40 "left" 0.75)
+              (begin
+                (rve-draw-picker-rows files scroll selected 0)
+                (let ((max-scroll (ui-max 0 (- (length files) 12))))
+                  (if (> max-scroll 0)
+                      (ui-draw-scrollbar 1092 200 12 288 scroll max-scroll 12 (length files))
+                      nil)))))
+        (rve-draw-button 432 526 110 30 "picker-cancel" "Cancel")
+        (rve-draw-button 560 526 170 30 "picker-path" "Use typed path")
+        (align-left 748 532 "Up/Down + Enter or click a file" 0.65)
+        nil)))
+
+(define (rve-draw-picker-rows files scroll selected local-row)
+  (if (or (null? files) (>= local-row 12)) nil
+      (let* ((index (+ scroll local-row))
+             (y (+ 200 (* local-row 24))))
+        (if (>= index (length files))
+            nil
+            (let ((name (nth index files)))
+              (if (= index selected)
+                  (renderer-draw-rect 432 y 656 22 55 75 110 255 1))
+              (align-left 444 (+ y 3) name 0.75)
+              (rve-draw-picker-rows files scroll selected (+ local-row 1)))))))
+
 (define (rve-load)
   (let ((raw (edit-text (entity-get rve-state "path-field"))))
     (if (= (string-byte-length raw) 0)
@@ -1004,7 +1117,7 @@
     ((= key KEY-ESCAPE) (rve-clear-editing))
     (else (rve-option-key key))))
 
-(define (on-key-pressed key)
+(define (rve-editor-key-pressed key)
   (let ((focus (entity-get rve-state "focus")))
     (cond
       ((equal? focus "path")
@@ -1042,7 +1155,17 @@
              ((= key KEY-DOWN) (rve-select-index (+ (rve-selected) 1)))
              (else nil)))))))
 
+(define (on-key-pressed key)
+  (if (entity-get rve-state "file-picker-open")
+      (rve-picker-key key)
+      (rve-editor-key-pressed key)))
+
 (define (on-text-input text)
+  (if (entity-get rve-state "file-picker-open")
+      nil
+      (rve-editor-text-input text)))
+
+(define (rve-editor-text-input text)
   (let ((focus (entity-get rve-state "focus")))
     (cond
       ((equal? focus "path")
@@ -1187,7 +1310,7 @@
     ((equal? name "down") (rve-move-line "down"))
     ((equal? name "finish") (rve-finish-line))
     ((equal? name "cancel") (rve-clear-editing))
-    ((equal? name "load") (rve-load))
+    ((equal? name "load") (rve-open-file-picker))
     ((equal? name "save") (rve-save))
     ((equal? name "run") (rve-assemble-and-run))
     ((equal? name "debug-start") (rve-debug-start))
@@ -1247,7 +1370,7 @@
                 (equal? (nth (- (length sentence) 1) sentence) "addr")
                 (equal? (nth (- (length sentence) 1) sentence) "label"))))))
 
-(define (on-mouse-button-pressed button mx my)
+(define (rve-editor-mouse-pressed button mx my)
   (if (= button MOUSE-LEFT)
       (cond
         ((ui-hit? 32 60 480 32 mx my) (rve-set-focus "path"))
@@ -1287,9 +1410,9 @@
          (rve-set-focus "sentence")
          (rve-click-option (rve-option-at mx my))
          #t)
-        ((ui-hit? 822 146 90 28 mx my) (rve-debug-start) #t)
-        ((ui-hit? 918 146 100 28 mx my) (rve-debug-continue) #t)
-        ((ui-hit? 1024 146 80 28 mx my) (rve-debug-reset) #t)
+        ((rve-action-hit "debug-start" 822 146 90 28 mx my) nil)
+        ((rve-action-hit "debug-continue" 918 146 100 28 mx my) nil)
+        ((rve-action-hit "debug-reset" 1024 146 80 28 mx my) nil)
         ((rve-action-hit "load" 530 60 80 32 mx my) nil)
         ((rve-action-hit "save" 620 60 80 32 mx my) nil)
         ((rve-action-hit "run" 710 60 170 32 mx my) nil)
@@ -1300,6 +1423,13 @@
         ((rve-action-hit "finish" 424 462 130 28 mx my) nil)
         ((rve-action-hit "cancel" 562 462 100 28 mx my) nil)
         (else nil))))
+
+(define (on-mouse-button-pressed button mx my)
+  (if (= button MOUSE-LEFT)
+      (if (entity-get rve-state "file-picker-open")
+          (rve-picker-press mx my)
+          (rve-editor-mouse-pressed button mx my))
+      nil))
 
 (define (on-mouse-button-released button mx my)
   (if (= button MOUSE-LEFT)
@@ -1462,6 +1592,9 @@
 
 (define (on-mouse-move mx my)
   (cond
+    ((entity-get rve-state "file-picker-open")
+     (let ((row (rve-picker-row-hit mx my)))
+       (if row (rve-picker-select row) nil)))
     ((not (null? (entity-get rve-state "line-drag-index")))
      (if (> (abs-ish (- my (entity-get rve-state "line-drag-start"))) 4)
          (entity-set rve-state "line-dragging" #t))
@@ -1652,7 +1785,8 @@
   (rve-draw-button 822 146 90 28 "debug-start" "Debug")
   (rve-draw-button 918 146 100 28 "debug-continue" "Continue")
   (rve-draw-button 1024 146 80 28 "debug-reset" "Reset")
-  (rve-draw-debug-snapshot))
+  (rve-draw-debug-snapshot)
+  (rve-draw-picker))
 
 (define (ui-min a b) (if (<= a b) a b))
 
