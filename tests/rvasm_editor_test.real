@@ -33,6 +33,16 @@
                 "Mouse click did not select the add opcode")
 (rve-clear-editing)
 
+; Options list must scroll when more than 16 entries are present.
+(rve-start-add)
+(rve-test-check (> (rve-option-max-scroll) 0)
+                "Opcode list should require a scrollbar")
+(rve-set-option-scroll (rve-option-max-scroll))
+(rve-test-check
+  (equal? (car (nth (rve-option-at 700 329) (rve-options))) "op-inc")
+  "Scrolled option hit test did not reach inc")
+(rve-clear-editing)
+
 ; Incomplete add must not crash the preview with string-append errors.
 (rve-start-add)
 (rve-choose-option "op-add")

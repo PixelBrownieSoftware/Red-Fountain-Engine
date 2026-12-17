@@ -287,6 +287,8 @@
     (entity-set rve-state "output" "")
     (entity-set rve-state "options" nil)
     (entity-set rve-state "option-complete" #f)
+    (entity-set rve-state "option-scroll" 0)
+    (entity-set rve-state "option-dragging" #f)
     (entity-set rve-state "preview" "")
     (entity-set rve-state "status" "Select a line or start a new line.")
     (edit-set-text (entity-get rve-state "value-field") "")
@@ -377,6 +379,33 @@
   (let ((count (length (rve-options))))
     (if (= count 0) 0
         (ui-clamp (entity-get rve-state "option-selected") 0 (- count 1)))))
+
+(define rve-option-page-rows 8)
+
+(define (rve-option-row-count)
+  (let ((count (length (rve-options))))
+    (ui-floor (/ (+ count 1) 2))))
+
+(define (rve-option-max-scroll)
+  (ui-max 0 (- (rve-option-row-count) rve-option-page-rows)))
+
+(define (rve-option-scroll)
+  (ui-clamp (entity-get rve-state "option-scroll") 0 (rve-option-max-scroll)))
+
+(define (rve-set-option-scroll value)
+  (let ((next (ui-clamp value 0 (rve-option-max-scroll))))
+    (entity-set rve-state "option-scroll" next)
+    next))
+
+(define (rve-keep-option-visible)
+  (let* ((selected (rve-option-selected))
+         (row (ui-floor (/ selected 2)))
+         (scroll (rve-option-scroll))
+         (next (if (< row scroll) row
+                   (if (>= row (+ scroll rve-option-page-rows))
+                       (- row (- rve-option-page-rows 1))
+                       scroll))))
+    (rve-set-option-scroll next)))
 
 (define (rve-sentence-complete?)
   (and (entity-get rve-state "editing")
@@ -480,6 +509,7 @@
   (entity-set rve-state "edit-index" nil)
   (entity-set rve-state "sentence" nil)
   (entity-set rve-state "option-selected" 0)
+  (entity-set rve-state "option-scroll" 0)
   (edit-set-text (entity-get rve-state "value-field") "")
   (edit-set-text (entity-get rve-state "address-field") "")
   (edit-set-text (entity-get rve-state "label-field") "")
@@ -491,6 +521,7 @@
   (entity-set rve-state "edit-index" nil)
   (entity-set rve-state "sentence" nil)
   (entity-set rve-state "option-selected" 0)
+  (entity-set rve-state "option-scroll" 0)
   (edit-set-text (entity-get rve-state "value-field") "")
   (edit-set-text (entity-get rve-state "address-field") "")
   (edit-set-text (entity-get rve-state "label-field") "")
@@ -570,6 +601,7 @@
                 (entity-set rve-state "edit-index" (rve-selected))
                 (entity-set rve-state "sentence" tokens)
                 (entity-set rve-state "option-selected" 0)
+                (entity-set rve-state "option-scroll" 0)
                 (edit-set-text (entity-get rve-state "value-field")
                   (rve-literal-text line))
                 (edit-set-text (entity-get rve-state "address-field")
@@ -615,12 +647,14 @@
               (entity-set rve-state "sentence"
                 (ip-back (rve-words) (rve-rules) sentence nil))
               (entity-set rve-state "option-selected" 0)
+              (entity-set rve-state "option-scroll" 0)
               (rve-refresh-line-cache)
               (rve-status "Removed last choice.")))
         (begin
           (entity-set rve-state "sentence"
             (ip-select (rve-words) (rve-rules) sentence nil id))
           (entity-set rve-state "option-selected" 0)
+          (entity-set rve-state "option-scroll" 0)
           (rve-refresh-line-cache)
           (if (equal? id "imm")
               (begin (rve-set-focus "value")
@@ -791,11 +825,15 @@
     (if (= count 0)
         nil
         (if (= key KEY-UP)
-            (entity-set rve-state "option-selected"
-              (ui-menu-move (rve-option-selected) count "up"))
+            (begin
+              (entity-set rve-state "option-selected"
+                (ui-menu-move (rve-option-selected) count "up"))
+              (rve-keep-option-visible))
             (if (= key KEY-DOWN)
-                (entity-set rve-state "option-selected"
-                  (ui-menu-move (rve-option-selected) count "down"))
+                (begin
+                  (entity-set rve-state "option-selected"
+                    (ui-menu-move (rve-option-selected) count "down"))
+                  (rve-keep-option-visible))
                 (if (= key KEY-ENTER)
                     (rve-click-option (rve-option-selected))))))))
 
@@ -888,13 +926,37 @@
     ((equal? name "run") (rve-assemble-and-run))
     (else nil)))
 
+(define (rve-option-col mx)
+  (if (and (>= mx 636) (< mx 916)) 0
+      (if (and (>= mx 926) (< mx 1206)) 1 nil)))
+
 (define (rve-option-at mx my)
-  (if (and (>= mx 636) (< mx 1236) (>= my 184) (< my 364))
-      (let* ((col (ui-floor (/ (- mx 636) 300)))
-             (row (ui-floor (/ (- my 184) 20)))
+  (if (and (>= my 184) (< my (+ 184 (* rve-option-page-rows 20)))
+           (not (null? (rve-option-col mx))))
+      (let* ((col (rve-option-col mx))
+             (row (+ (rve-option-scroll) (ui-floor (/ (- my 184) 20))))
              (index (+ (* row 2) col)))
         (if (< index (length (rve-options))) index nil))
       nil))
+
+(define (rve-option-scrollbar-x) 1214)
+(define (rve-option-scrollbar-y) 184)
+(define (rve-option-scrollbar-w) 12)
+(define (rve-option-scrollbar-h) (* rve-option-page-rows 20))
+
+(define (rve-option-scrollbar-hit? mx my)
+  (and (> (rve-option-max-scroll) 0)
+       (ui-hit? (rve-option-scrollbar-x) (rve-option-scrollbar-y)
+                (rve-option-scrollbar-w) (rve-option-scrollbar-h) mx my)))
+
+(define (rve-option-scrollbar-set my)
+  (let ((maximum (rve-option-max-scroll)))
+    (if (> maximum 0)
+        (rve-set-option-scroll
+          (ui-floor (+ 0.5 (ui-scrollbar-value-at
+                             my (rve-option-scrollbar-y)
+                             (rve-option-scrollbar-h) maximum))))
+        nil)))
 
 (define (rve-line-scrollbar-click my)
   (let ((count (rve-line-count)))
@@ -941,6 +1003,11 @@
          (let ((row (rve-line-row-hit mx my)))
            (if (< row (rve-line-count)) (rve-select-index row)))
          #t)
+        ((rve-option-scrollbar-hit? mx my)
+         (rve-set-focus "sentence")
+         (entity-set rve-state "option-dragging" #t)
+         (rve-option-scrollbar-set my)
+         #t)
         ((rve-option-at mx my)
          (rve-set-focus "sentence")
          (rve-click-option (rve-option-at mx my))
@@ -958,12 +1025,27 @@
         ((rve-action-hit "cancel" 776 474 100 30 mx my) nil)
         (else nil))))
 
+(define (on-mouse-button-released button mx my)
+  (if (= button MOUSE-LEFT)
+      (begin
+        (if (entity-get rve-state "option-dragging")
+            (rve-option-scrollbar-set my)
+            nil)
+        (entity-set rve-state "option-dragging" #f))))
+
 (define (on-mouse-wheel dx dy)
   (let ((pos (renderer-mouse-pos)))
     (if (and (not (= dy 0)) (>= (car pos) 32) (< (car pos) 616))
         (let ((max-scroll (ui-max 0 (- (rve-line-count) rve-page-size))))
           (entity-set rve-state "scroll"
-            (ui-clamp (+ (entity-get rve-state "scroll") (- dy)) 0 max-scroll))))))
+            (ui-clamp (+ (entity-get rve-state "scroll") (- dy)) 0 max-scroll)))
+        (if (and (not (= dy 0)) (entity-get rve-state "editing")
+                 (>= (car pos) 636) (< (car pos) 1236)
+                 (>= (nth 1 pos) 184) (< (nth 1 pos)
+                                        (+ 184 (* rve-option-page-rows 20))))
+            (begin
+              (rve-set-option-scroll (+ (rve-option-scroll) (- dy)))
+              (rve-keep-option-visible))))))
 
 (define (rve-draw-button x y width height name label)
   (let ((pos (renderer-mouse-pos)))
@@ -983,16 +1065,37 @@
           (align-left 40 (+ y 4) (string-take text 60) 0.75))
         (rve-draw-lines (+ index 1) end scroll))))
 
-(define (rve-draw-options options index selected)
-  (if (null? options) nil
-      (let ((col (if (= (mod-ish index 2) 0) 0 1))
-            (row (ui-floor (/ index 2))))
-        (let ((x (+ 636 (* col 300)))
-              (y (+ 184 (* row 20))))
+(define (rve-option-at-index options index)
+  (if (or (null? options) (< index 0)) nil
+      (if (= index 0) (car options)
+          (rve-option-at-index (cdr options) (- index 1)))))
+
+(define (rve-draw-option-cell options index selected scroll local-row col)
+  (let ((item (rve-option-at-index options index)))
+    (if (null? item) nil
+        (let ((x (+ 636 (* col 290)))
+              (y (+ 184 (* local-row 20))))
           (if (= index selected)
-              (renderer-draw-rect x y 292 19 55 75 110 255 1))
-          (align-left (+ x 8) (+ y 2) (nth 1 (car options)) 0.7)
-          (rve-draw-options (cdr options) (+ index 1) selected)))))
+              (renderer-draw-rect x y 280 19 55 75 110 255 1))
+          (align-left (+ x 8) (+ y 2) (nth 1 item) 0.7)))))
+
+(define (rve-draw-option-rows options selected scroll local-row)
+  (if (>= local-row rve-option-page-rows) nil
+      (let ((row (+ scroll local-row))
+            (base (* (+ scroll local-row) 2)))
+        (rve-draw-option-cell options base selected scroll local-row 0)
+        (rve-draw-option-cell options (+ base 1) selected scroll local-row 1)
+        (rve-draw-option-rows options selected scroll (+ local-row 1)))))
+
+(define (rve-draw-options options index selected)
+  (rve-draw-option-rows options selected (rve-option-scroll) 0)
+  (let ((maximum (rve-option-max-scroll)))
+    (if (> maximum 0)
+        (ui-draw-scrollbar (rve-option-scrollbar-x) (rve-option-scrollbar-y)
+                           (rve-option-scrollbar-w) (rve-option-scrollbar-h)
+                           (rve-option-scroll) maximum
+                           rve-option-page-rows (rve-option-row-count))
+        nil)))
 
 (define (mod-ish a b)
   (- a (* b (ui-floor (/ a b)))))
@@ -1038,10 +1141,14 @@
 
 (define (on-mouse-move mx my)
   (if (entity-get rve-state "editing")
-      (let ((index (rve-option-at mx my)))
-        (if index
-            (entity-set rve-state "option-selected" index)
-            nil))
+      (if (entity-get rve-state "option-dragging")
+          (rve-option-scrollbar-set my)
+          (let ((index (rve-option-at mx my)))
+            (if index
+                (begin
+                  (entity-set rve-state "option-selected" index)
+                  (rve-keep-option-visible))
+                nil)))
       nil))
 
 (define (render)
@@ -1086,7 +1193,7 @@
           (string-append "Preview: " (entity-get rve-state "preview"))
           590 22 "left" 0.8 #f)
         (rve-draw-options (rve-options) 0 (rve-option-selected))
-        (draw-text-box (rve-help-text) 636 368 590 44 "left" 0.72)
+        (draw-text-box (rve-help-text) 636 350 590 54 "left" 0.72)
         (ui-draw-label 632 416 "Value (lda)" 150 16 "left" 0.65 #f)
         (edit-draw (entity-get rve-state "value-field") 636 438 160 28 0.8
                    (equal? (entity-get rve-state "focus") "value"))
