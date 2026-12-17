@@ -1,0 +1,501 @@
+; examples/lib/text-ui.real
+; Text and UI utilities built in REAL on top of the renderer bindings.
+; Sizing, wrapping and alignment math are pure; the draw helpers need the
+; renderer module to be loaded by the host.
+;
+; Text is measured with the host's font via (measure-text text scale) -> (w h),
+; so layout is correct for the proportional TrueType font the renderer loads.
+; The char-based wrap helpers (wrap-text, max-chars) remain as a fixed-width
+; estimate; draw-text-box uses pixel-based wrap-pixels.
+
+; ============================ NUMERIC HELPERS ============================
+
+; Truncate toward zero by counting whole-unit steps. Bounded so a bad caller
+; cannot spin forever; UI coordinates are far smaller than the limit.
+(define (ui-trunc x acc)
+  (if (>= x 1)
+      (ui-trunc (- x 1) (+ acc 1))
+      (if (<= x -1)
+          (ui-trunc (+ x 1) (- acc 1))
+          acc)))
+
+(define (ui-floor x)
+  (if (or (< x -100000) (> x 100000))
+      (error "UI floor argument is out of range")
+      (floor x)))
+
+; ============================ TEXT MEASUREMENT ============================
+
+(define (char-width scale)
+  (* 8 scale))
+
+; Byte length is a storage detail; wrapping and layout use code points.
+(define (string-char-length s)
+  (if (or (null? s) (= (string-byte-length s) 0))
+      0
+      (string-utf8-length s)))
+
+; Pixel width of a string at the given scale, from the host's font metrics.
+(define (string-width str scale)
+  (car (measure-text str scale)))
+
+; Pixel line height at the given scale (a string with ascender and descender).
+(define (line-height scale)
+  (nth 1 (measure-text "Ag" scale)))
+
+; Maximum whole characters that fit in max-width pixels at the given scale.
+; This is the fixed-width estimate, kept for the char-based wrap helpers.
+(define (max-chars max-width scale)
+  (if (or (<= scale 0) (<= max-width 0))
+      0
+      (ui-floor (/ max-width (* 8 scale)))))
+
+; ============================ UTF-8 CHARACTER HELPERS ============================
+; string-utf8-first-char and string-utf8-rest are interpreter builtins. They
+; inspect the front of a string; string-utf8-pop removes the last code point.
+
+(define (string-take-helper str n acc)
+  (if (= n 0)
+      acc
+      (string-take-helper (string-utf8-rest str) (- n 1)
+                          (string-append acc (string-utf8-first-char str)))))
+
+; First n code points of a string.
+(define (string-take str n)
+  (if (or (null? str) (<= n 0))
+      ""
+      (if (>= n (string-char-length str))
+          str
+          (string-utf8-take str n))))
+
+(define (string-drop-helper str n)
+  (if (= n 0)
+      str
+      (string-drop-helper (string-utf8-rest str) (- n 1))))
+
+; String without its first n code points.
+(define (string-drop str n)
+  (if (or (null? str) (<= n 0))
+      str
+      (if (>= n (string-char-length str))
+          ""
+          (string-utf8-drop str n))))
+
+; ============================ TEXT WRAPPING ============================
+
+(define (wrap-one str max-chars)
+  (if (or (null? str) (= (string-byte-length str) 0) (<= max-chars 0))
+      (list "")
+      (wrap-one-helper str max-chars (list))))
+
+(define (wrap-one-helper str max-chars lines)
+  (if (= (string-byte-length str) 0)
+      (reverse lines)
+      (let ((chunk (string-take str max-chars))
+            (rest (string-drop str max-chars)))
+        (wrap-one-helper rest max-chars (cons chunk lines)))))
+
+; Split on newlines, then wrap each line into at most max-chars code points.
+(define (split-lines-helper str acc part)
+  (if (or (null? str) (= (string-byte-length str) 0))
+      (reverse (cons part acc))
+      (let ((ch (string-utf8-first-char str))
+            (rest (string-drop str 1)))
+        (if (equal? ch "\n")
+            (split-lines-helper rest (cons part acc) "")
+            (split-lines-helper rest acc (string-append part ch))))))
+
+(define (wrap-lines lines max-chars acc)
+  (if (null? lines)
+      acc
+      (wrap-lines (cdr lines) max-chars
+                  (append acc (wrap-one (car lines) max-chars)))))
+
+(define (wrap-text str max-chars)
+  (if (or (null? str) (= (string-byte-length str) 0))
+      (list "")
+      (wrap-lines (split-lines-helper str (list) "") max-chars (list))))
+
+; ============================ TEXT ALIGNMENT ============================
+
+(define (align-left x y line scale)
+  (renderer-draw-text line x y 255 255 255 255 scale))
+
+(define (align-center x y line scale width)
+  (let ((offset (ui-floor (/ (- width (string-width line scale)) 2))))
+    (renderer-draw-text line (+ x offset) y 255 255 255 255 scale)))
+
+(define (align-right x y line scale width)
+  (renderer-draw-text line (+ x (- width (string-width line scale))) y
+                      255 255 255 255 scale))
+
+; ============================ MULTI-LINE TEXT BOX ============================
+
+; Largest prefix length (code points) whose measured width fits max-width,
+; never less than one code point so wrapping always makes progress.
+(define (wrap-fit str max-width scale n)
+  (if (<= n 1)
+      1
+      (if (<= (car (measure-text (string-take str n) scale)) max-width)
+          n
+          (wrap-fit str max-width scale (- n 1)))))
+
+; Greedy pixel-based wrap: split str into lines that fit max-width pixels.
+(define (wrap-pixels str max-width scale acc)
+  (if (= (string-byte-length str) 0)
+      (reverse acc)
+      (let ((n (wrap-fit str max-width scale (string-char-length str))))
+        (let ((chunk (string-take str n))
+              (rest (string-drop str n)))
+          (wrap-pixels rest max-width scale (cons chunk acc))))))
+
+(define text-box-layout-cache (entity-create "text-box-layout-cache"))
+(entity-set text-box-layout-cache "values" (entity-create "text-box-layout-values"))
+(entity-set text-box-layout-cache "count" 0)
+
+(define (text-box-cached-lines text width scale)
+  (let ((values (entity-get text-box-layout-cache "values"))
+        (key (list width scale)))
+    (let ((entry (entity-get values text)))
+      (if (and entry (equal? key (car entry)))
+          (nth 1 entry)
+          (let ((lines (wrap-pixels text width scale nil)))
+            (if (and (null? entry) (>= (entity-get text-box-layout-cache "count") 64))
+                (begin
+                  (entity-set text-box-layout-cache "values" (entity-create "text-box-layout-values"))
+                  (entity-set text-box-layout-cache "count" 0)
+                  (entity-set (entity-get text-box-layout-cache "values") text (list key lines)))
+                (entity-set values text (list key lines)))
+            (if (null? entry)
+                (entity-set text-box-layout-cache "count"
+                            (+ 1 (entity-get text-box-layout-cache "count"))))
+            lines)))))
+
+; (draw-text-box text x y width height align scale)
+;   align: "left", "center", or "right" (anything else falls back to left).
+;   Lines wrap at the pixel width and below the box are skipped.
+(define (draw-text-box text x y width height align scale)
+  (if (<= scale 0)
+      nil
+      (let ((line-h (line-height scale)))
+        (let ((lines (text-box-cached-lines text width scale)))
+          (draw-text-box-lines lines x y (+ y height) align scale width line-h)))))
+
+(define (draw-text-box-lines lines x y bottom align scale width line-h)
+  (if (or (null? lines) (>= y bottom))
+      nil
+      (let ((line (car lines))
+            (rest (cdr lines)))
+        (if (equal? align "left")
+            (align-left x y line scale)
+            (if (equal? align "center")
+                (align-center x y line scale width)
+                (if (equal? align "right")
+                    (align-right x y line scale width)
+                    (align-left x y line scale))))
+        (draw-text-box-lines rest x (+ y line-h) bottom align scale width line-h))))
+
+; ============================ UI PRIMITIVES ============================
+
+; Filled button with centered text. Returns whether the mouse is over it;
+; click detection still belongs to the host because only position is exposed.
+; Named ui-draw-button so it does not replace the ui-button model in ui.real.
+(define (ui-draw-button x y width height text scale)
+  (let ((pos (renderer-mouse-pos)))
+    (let ((mx (car pos))
+          (my (car (cdr pos))))
+      (let ((hover (and (>= mx x) (< mx (+ x width))
+                        (>= my y) (< my (+ y height)))))
+        (renderer-draw-rect x y width height
+                            (if hover 80 50) (if hover 100 70)
+                            (if hover 140 90) 255 1)
+        (align-center x (+ y (/ (- height (line-height scale)) 2)) text scale width)
+        hover))))
+
+; Renderer text accepts one colour per draw call; rich text is composed from
+; REAL-owned text/color runs without a markup parser or browser dependency.
+(define (ui-draw-colored-text text x y red green blue alpha scale)
+  (renderer-draw-text text x y red green blue alpha scale))
+
+(define (ui-draw-rich-text-runs runs x y scale)
+  (if (null? runs)
+      x
+      (let ((run (car runs))
+            (text (nth 0 (car runs))))
+        (renderer-draw-text text x y
+          (nth 1 run) (nth 2 run) (nth 3 run) (nth 4 run) scale)
+        (ui-draw-rich-text-runs (cdr runs)
+          (+ x (string-width text scale)) y scale))))
+
+(define (ui-draw-scrollbar x y width height value maximum page-size content-size)
+  (let ((thumb-height (ui-scrollbar-thumb-size height content-size page-size))
+        (thumb-y (+ y
+          (ui-scrollbar-thumb-position value maximum height
+            (ui-scrollbar-thumb-size height content-size page-size)))))
+    (renderer-draw-rect x y width height 32 37 48 255 1)
+    (renderer-draw-rect x thumb-y width thumb-height 105 130 164 255 1)
+    (list x thumb-y width thumb-height)))
+
+; Label with optional background rectangle and left/center/right alignment.
+(define (ui-draw-label x y text width height align scale bg)
+  (if bg
+      (renderer-draw-rect x y width height 30 34 42 255 1))
+  (if (equal? align "center")
+      (align-center x (+ y (/ (- height (line-height scale)) 2)) text scale width)
+      (if (equal? align "right")
+          (align-right x (+ y (/ (- height (line-height scale)) 2)) text scale width)
+          (align-left (+ x 8) (+ y 8) text scale))))
+
+; Immutable field from arbiter/real/ui.real: (text max-bytes).
+; The host owns focus and keyboard events; this only draws the value and a
+; caret when focused. Selection/IME are deliberately not claimed here.
+(define (ui-max a b)
+  (if (>= a b) a b))
+
+(define (ui-draw-caret x y height scale)
+  (renderer-draw-rect x (+ y (/ (- height (line-height scale)) 2))
+                      (ui-max 2 scale) (line-height scale) 230 230 240 255 1))
+
+(define (ui-draw-text-field field x y width height scale focused)
+  (renderer-draw-rect x y width height
+                      (if focused 55 30) (if focused 75 34)
+                      (if focused 110 42) 255 1)
+  (align-left (+ x 8) (+ y (/ (- height (line-height scale)) 2)) (car field) scale)
+  (if focused
+      (ui-draw-caret (+ x 8 (string-width (car field) scale)) y height scale)))
+
+; Checkbox/radio/slider/select/progress/textarea are intentionally simple
+; compositions of rect/text primitives. REAL owns state, focus, and actions.
+(define (ui-draw-checkbox x y label checked focused scale)
+  (renderer-draw-rect x y 24 24
+                      (if focused 85 120) (if focused 145 130)
+                      (if focused 220 145) 255 0)
+  (if checked
+      (renderer-draw-rect (+ x 5) (+ y 5) 14 14 95 205 135 255 1))
+  (align-left (+ x 34) (+ y (/ (- 24 (line-height scale)) 2)) label scale))
+
+(define (ui-draw-radio x y label selected focused scale)
+  (renderer-draw-rect x y 24 24
+                      (if focused 85 120) (if focused 145 130)
+                      (if focused 220 145) 255 0)
+  (if selected
+      (renderer-draw-rect (+ x 6) (+ y 6) 12 12 110 190 245 255 1))
+  (align-left (+ x 34) (+ y (/ (- 24 (line-height scale)) 2)) label scale))
+
+(define (ui-draw-slider x y width label value minimum maximum focused scale)
+  (let ((track-x (+ x 150))
+        (track-width (- width 170))
+        (ratio (if (<= maximum minimum)
+                   0
+                   (/ (- value minimum) (- maximum minimum)))))
+    (align-left x (+ y (/ (- 24 (line-height scale)) 2)) label scale)
+    (renderer-draw-rect track-x (+ y 9) track-width 6 80 88 104 255 1)
+    (renderer-draw-rect track-x (+ y 9)
+                        (* track-width ratio) 6
+                        85 165 235 255 1)
+    (renderer-draw-rect (- (+ track-x (* track-width ratio)) 7) (+ y 2)
+                        14 20
+                        (if focused 255 205) (if focused 205 215)
+                        (if focused 105 225) 255 1)
+    (ui-draw-label (+ track-x track-width 8) y
+                   (write-to-string value) 70 24 "left" scale #f)))
+
+(define (ui-draw-select x y width label options selected focused scale)
+  (align-left x (+ y (/ (- 32 (line-height scale)) 2)) label scale)
+  (renderer-draw-rect (+ x 150) y (- width 150) 32
+                      (if focused 55 35) (if focused 75 40)
+                      (if focused 110 50) 255 0)
+  (align-left (+ x 160) (+ y (/ (- 32 (line-height scale)) 2))
+              (ui-select-value options selected) scale)
+  (align-right (+ x 150) (+ y (/ (- 32 (line-height scale)) 2))
+               "< >" scale (- width 150)))
+
+(define (ui-draw-dropdown-rows options selected active x y width scale index)
+  (if (null? options)
+      nil
+      (let ((row-height (ui-dropdown-row-height)))
+        (if (= index active)
+            (renderer-draw-rect x y width row-height 55 75 110 255 1)
+            (if (= index selected)
+                (renderer-draw-rect x y width row-height 42 51 68 255 1)
+                nil))
+        (align-left (+ x 10) (+ y (/ (- row-height (line-height scale)) 2))
+                    (car options) scale)
+        (ui-draw-dropdown-rows (cdr options) selected active x
+                               (+ y row-height) width scale (+ index 1)))))
+
+; Open dropdown options are drawn directly below the trigger. Hosts should
+; draw an open dropdown after overlapping widgets so its list stays on top.
+(define (ui-draw-dropdown x y width label dropdown focused scale)
+  (let ((fx (+ x 150))
+        (fw (- width 150))
+        (options (ui-dropdown-options dropdown))
+        (open (ui-dropdown-open? dropdown)))
+    (align-left x (+ y (/ (- (ui-dropdown-trigger-height) (line-height scale)) 2))
+                label scale)
+    (renderer-draw-rect fx y fw (ui-dropdown-trigger-height)
+                        (if (or focused open) 55 35)
+                        (if (or focused open) 75 40)
+                        (if (or focused open) 110 50) 255 0)
+    (align-left (+ fx 10)
+                (+ y (/ (- (ui-dropdown-trigger-height) (line-height scale)) 2))
+                (ui-dropdown-value dropdown) scale)
+    (align-right fx
+                 (+ y (/ (- (ui-dropdown-trigger-height) (line-height scale)) 2))
+                 (if open "^" "v") scale (- fw 10))
+    (if open
+        (let ((py (+ y (ui-dropdown-trigger-height)))
+              (row-height (ui-dropdown-row-height)))
+          (renderer-draw-rect fx py fw (* row-height (length options))
+                              25 27 35 255 1)
+          (ui-draw-dropdown-rows options (ui-dropdown-selected dropdown)
+                                 (ui-dropdown-active dropdown)
+                                 fx py fw scale 0)))))
+
+(define (ui-draw-progress x y width label value maximum scale)
+  (let ((ratio (if (<= maximum 0) 0 (/ value maximum))))
+    (align-left x y label scale)
+    (renderer-draw-rect (+ x 150) (+ y 2) (- width 150) 20 40 44 54 255 1)
+    (renderer-draw-rect (+ x 150) (+ y 2) (* (- width 150) ratio) 20
+                        75 175 120 255 1)
+    (align-left (+ x 158) (+ y 3)
+                (string-append (write-to-string value) " / "
+                               (write-to-string maximum))
+                scale)))
+
+(define (ui-draw-text-area field x y width height scale focused)
+  (renderer-draw-rect x y width height
+                      (if focused 50 32) (if focused 60 38)
+                      (if focused 85 48) 255 0)
+  (draw-text-box (car field) (+ x 8) (+ y 8) (- width 16) (- height 16)
+                 "left" scale))
+
+; Visual selection from arbiter/real/ui.real: code-point offsets (start end).
+; Copy/cut/clipboard and gesture handling remain the host's responsibility.
+(define (ui-draw-selection text selection x y height scale)
+  (let ((start (car selection))
+        (end (car (cdr selection))))
+    (if (> end start)
+        (let ((prefix (string-take text start))
+              (selected (string-take (string-drop text start) (- end start))))
+          (renderer-draw-rect (+ x 8 (string-width prefix scale))
+                              (+ y (/ (- height (line-height scale)) 2))
+                              (string-width selected scale) (line-height scale)
+                              55 75 110 255 1))
+        nil)))
+
+; ============================ CLIPBOARD ============================
+
+(define (ui-selection-text text selection)
+  (let ((start (car selection))
+        (end (car (cdr selection))))
+    (string-take (string-drop text start) (- end start))))
+
+(define (ui-copy field selection)
+  (clipboard-set-text (ui-selection-text (car field) selection))
+  selection)
+
+(define (ui-cut field selection)
+  (let ((text (car field))
+        (start (car selection))
+        (end (car (cdr selection))))
+    (let ((copied (ui-selection-text text selection)))
+      (clipboard-set-text copied)
+      (list (string-append (string-take text start) (string-drop text end))
+            (nth 1 field)))))
+
+(define (ui-paste field selection)
+  (let ((text (car field))
+        (start (car selection))
+        (end (car (cdr selection)))
+        (insert (clipboard-get-text)))
+    (let ((next (string-append (string-append (string-take text start) insert)
+                               (string-drop text end))))
+      (if (> (string-byte-length next) (nth 1 field))
+          nil
+          (list next (nth 1 field))))))
+
+; Replace the selected range with text; returns (field selection) or nil.
+(define (ui-replace-selection field selection text)
+  (let ((start (car selection))
+        (end (car (cdr selection)))
+        (value (car field)))
+    (let ((next (string-append (string-append (string-take value start) text)
+                               (string-drop value end)))
+          (caret (+ start (string-char-length text))))
+      (if (> (string-byte-length next) (nth 1 field))
+          nil
+          (list (list next (nth 1 field)) (list caret caret))))))
+
+; Code-point offset under a horizontal pointer position inside a text field.
+(define (ui-text-offset-helper text x width scale mx offset limit)
+  (if (>= offset limit)
+      limit
+      (if (< mx (+ x (string-width (string-take text (+ offset 1)) scale)))
+          offset
+          (ui-text-offset-helper text x width scale mx (+ offset 1) limit))))
+
+(define (ui-text-offset-at text x width scale mx)
+  (if (<= mx x)
+      0
+      (ui-text-offset-helper text x width scale mx 0 (string-char-length text))))
+
+; ============================ ACCESSIBILITY DESCRIPTIONS ============================
+; Pure text descriptions a host can route to a screen reader or log. They are
+; data, not native accessibility support (no OS AT bridge is claimed).
+
+(define (ui-describe-button text)
+  (string-append "Button: " text))
+
+(define (ui-describe-field label value focused)
+  (string-append label ": " value (if focused " (focused)" "")))
+
+(define (ui-describe-menu title selected)
+  (string-append "Menu " title ": selected " selected))
+
+; ============================ MENUS ============================
+
+; Pure hit test. Hosts combine this with mouse-button-pressed? to route clicks.
+(define (ui-hit? x y width height mx my)
+  (and (>= mx x) (< mx (+ x width))
+       (>= my y) (< my (+ y height))))
+
+; Description is (list title (list "Option" ...)), as used by ui_menu_from_lisp.
+(define (ui-draw-menu-rows options selected hovered x y width row-height scale index)
+  (if (null? options)
+      nil
+      (let ((label (car options)))
+        (if (= index hovered)
+            (renderer-draw-rect (+ x 2) y (- width 4) row-height 76 94 124 255 1)
+            (if (= index selected)
+                (renderer-draw-rect (+ x 2) y (- width 4) row-height 55 75 110 255 1)
+                nil))
+        (align-left (+ x 8) (+ y (/ (- row-height (line-height scale)) 2)) label scale)
+        (ui-draw-menu-rows (cdr options) selected hovered x (+ y row-height)
+                           width row-height scale (+ index 1)))))
+
+(define (ui-draw-menu description selected x y width row-height scale)
+  (let ((title (car description))
+        (options (car (cdr description)))
+        (header-height (+ (line-height scale) (* 12 scale))))
+    (let ((pos (renderer-mouse-pos)))
+      (let ((hovered (ui-menu-hit description x y width row-height scale
+                                  (car pos) (car (cdr pos)))))
+        (renderer-draw-rect x y width (+ header-height (* (length options) row-height))
+                            25 27 35 255 1)
+        (align-left (+ x 8) (+ y (* 6 scale)) title scale)
+        (ui-draw-menu-rows options selected hovered x (+ y header-height)
+                           width row-height scale 0)))))
+
+; Returns the row index under the pointer, or nil when outside the menu.
+(define (ui-menu-hit-rows options x y width row-height index mx my)
+  (if (null? options)
+      nil
+      (if (ui-hit? x y width row-height mx my)
+          index
+          (ui-menu-hit-rows (cdr options) x (+ y row-height)
+                            width row-height (+ index 1) mx my))))
+
+(define (ui-menu-hit description x y width row-height scale mx my)
+  (ui-menu-hit-rows (car (cdr description)) x (+ y (line-height scale) (* 12 scale))
+                    width row-height 0 mx my))

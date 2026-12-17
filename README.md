@@ -1,0 +1,220 @@
+# RedFountainEngine
+
+REAL means **Red Energy Auxiliary Language/Lisp**. RedFountainEngine is a
+work-in-progress 2D game engine with an SDL3 platform layer, a portable REAL
+runtime, hot reload, and a REAL-on-REAL development workflow (REALITY).
+
+- **Anima** (C + SDL3) supplies windowing, input, rendering, file I/O, audio
+  hooks and OS primitives.
+- **Arbiter** (C + REAL) is the REAL interpreter/runtime. Game logic, UI
+  policy, project navigation, tools and data live in `.real` files.
+
+The engine repository is engine-only. Games and worlds live in separate
+external project folders; see [Worlds and manifests](#worlds-and-manifests).
+
+## Build pipeline (CMake)
+
+CMake is the single build pipeline. `CMakePresets.json` is the only tracked
+JSON file; there are no `build.sh`/`Makefile` scripts. SDL3 and SDL3_ttf are
+fetched at pinned versions with CMake FetchContent when not found locally.
+
+Requirements: CMake 3.21+, a C17 compiler, and (for graphical builds) SDL3
+3.2+ / SDL3_ttf 3.2+ or network access for FetchContent. Headless builds need
+no SDL. On Linux, a FetchContent SDL build needs SDL's usual windowing
+development packages (X11/Wayland/OpenGL; see SDL's `README-linux.md`), while
+a distro SDL3/SDL3_ttf package avoids that build step. CMake uses a local
+SDL3/SDL3_ttf install when available and falls back to the pinned FetchContent
+versions otherwise.
+
+```sh
+# Build and run on Linux (graphical)
+cmake --preset linux-debug
+cmake --build --preset linux-debug --parallel
+ctest --test-dir build/linux-debug --output-on-failure
+./build/linux-debug/game
+
+# Lightweight Linux build without SDL
+cmake --preset linux-headless
+cmake --build --preset linux-headless --parallel
+./build/linux-headless/game --headless --ticks 1 tests/real_language_test.real
+```
+
+Other presets: `linux-release`, `macos-debug`, `macos-release`,
+`windows-msvc`, `web`. On macOS use the matching macOS presets; on Windows
+open a Developer Command Prompt and use `windows-msvc` (Visual Studio 2022,
+x64). To use locally installed SDL instead of FetchContent, set
+`CMAKE_PREFIX_PATH` or pass `-DSDL3_DIR=... -DSDL3_ttf_DIR=...` at configure
+time.
+
+## Running
+
+```sh
+./build/linux-debug/game                              # REAL project launcher
+./build/linux-debug/game examples/game/ui_showcase.real
+./build/linux-debug/game examples/game/turn_rpg.real
+./build/linux-debug/game character-editor/main.real
+./build/linux-debug/game examples/game/image_demo.real
+./build/linux-debug/game --headless --seed 42 --ticks 10 examples/game/main.real
+```
+
+F1 opens the global command overlay in the launcher and any project. Escape
+closes the overlay; Escape with it closed quits. Interactive projects are
+event-driven: the host polls input and file changes and calls REAL hooks; it
+does not schedule simulation ticks. Headless mode calls `update` once per
+`--ticks` (or for `--duration-us`), using deterministic `simulation-time-us`
+and `random-u32`. See `REAL_REFERENCE.md` for the REAL language and APIs.
+
+Run from the engine repository root so engine-relative `load-file` paths and
+`fonts/DejaVuSans.ttf` resolve.
+
+## Worlds and manifests
+
+External worlds are discovered through the `REDEN_WORLDS_DIR` environment
+variable, a colon-separated list on Linux/macOS (`;` on Windows). Each world
+is a folder containing `manifest.real`:
+
+```lisp
+(project
+  (id "my-world")
+  (title "My World")
+  (version "0.1.0")
+  (entry "main.real")
+  (files ("lib.real" "main.real"))
+  (save (schema 1)))
+```
+
+- `id` is a safe identifier (`A-Z`, `a-z`, `0-9`, `-`, `_`) used for saves.
+- `files` lists project-relative source files in load order.
+- Engine files keep engine-root-relative paths, e.g.
+  `(load-file "arbiter/real/ui.real")`.
+- Project-local data and assets resolve relative to the project folder:
+  `(project-file "areas.real")`, `(project-file "assets/hero.png")`.
+- Launch a world from the launcher after setting `REDEN_WORLDS_DIR`, or run
+  `./build/linux-debug/game --project /path/to/world` (a directory or
+  `manifest.real` path).
+- For world checks, pass both the project context and the test file:
+  `./build/linux-debug/game --headless --ticks 1 --project /path/to/world /path/to/world/tests/test.real`.
+
+The engine watches the manifest and its listed files and reloads the whole
+project atomically on change. The engine repository never contains world
+content or private names; use external folders such as a local
+`RedFountainWorlds` directory and initialize a git repo per world when wanted.
+
+## Saves and `.resvsl`
+
+Saves use encrypted, authenticated binary **Red Energy Soul Vessels**
+(`.resvsl`). The C engine layer exposes them to REAL:
+
+```lisp
+(vessel-save "slot" (write-to-string save-data)) ; #t / #f
+(vessel-load "slot")                             ; string or nil
+(vessel-exists? "slot")
+(vessel-delete "slot")
+(vessel-path "slot")
+```
+
+Format: `RESVSL1` magic, version, manifest schema, project id, salt, nonce,
+ciphertext length, XChaCha20-Poly1305 ciphertext/tag (Monocypher) with BLAKE2b
+key derivation from obfuscated application key material and the project id.
+The header is authenticated; tampering, corruption, wrong project id or wrong
+schema fail cleanly. Writes are atomic (`*.tmp` + rename) with owner-only
+permissions where supported.
+
+This is a portable **keylock** against casual text editing, not DRM: the key
+exists in the public binary and memory editing is always possible. There is no
+OS keychain dependency.
+
+Default save location is the platform user data folder under
+`RedFountainVessels/<project-id>/<slot>.resvsl` (via `SDL_GetPrefPath`, with
+XDG/HOME/APPDATA fallbacks for headless builds). Set `REDEN_SAVE_DIR` to
+override the base folder for tests or portable saves. Browser builds are
+player-focused; their virtual filesystem is temporary, and portable
+`.resvsl` files are the intended save transport.
+
+## WebAssembly (player-focused)
+
+Browser builds are for playing worlds, not authoring them. Emscripten builds
+preload only public engine content, plus optionally one external world folder:
+
+```sh
+# Activate emsdk first, then from the engine root:
+cmake -S . -B build/web-worlds/my-world \
+  -DCMAKE_TOOLCHAIN_FILE="$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DREDEN_WEB_WORLD="/path/to/RedFountainWorlds/my-world"
+cmake --build build/web-worlds/my-world --parallel
+python3 tools/serve_web.py build/web-worlds/my-world
+```
+
+The output is a standalone per-world page/bundle (`index.html` plus `.js`,
+`.wasm`, `.data` sidecars) — not a single base64-inlined HTML file. Omit
+`REDEN_WEB_WORLD` to build the general launcher instead (`cmake --preset web`
+uses `build/web`). `play-web.sh` / `play-web.bat` serve a local build with
+Python 3. Browsers cannot scan arbitrary local folders or run untrusted
+uploaded `.real` projects; bundle selected worlds at build time.
+
+## Mobile
+
+Mobile is a future player-first target, like WebAssembly: worlds are authored
+on desktop and played through touch-friendly builds with bounded content and
+import/export saves. Keep core logic and input abstractions portable; do not
+add desktop-only features to project runtime code.
+
+## Character editor and images
+
+The character appearance editor (`character-editor/main.real`) edits layered
+looks, palette colour swaps, imported image layers, transforms, zoom/pan and
+the inverse-parser command panel. Looks and models are passive `.real` data;
+the PNG kit sheets in `character-editor/assets/` are intentional public
+engine assets. Image paths are references, not embedded pixels. `mila.real`
+and `leon.real` are example character looks. The procedural colour-picker
+gradient atlas is generated at runtime by C and cached as a texture; no
+gradient PNG is required.
+
+REAL can load and draw PNGs via the renderer texture API. The image demo uses
+the Red Fountain logo (`redenfountaininteractivelogo.png`); keep image/license
+details in `REAL_REFERENCE.md` and `docs/RENDERER.md`.
+
+## REALITY and REAL source workflow
+
+REALITY is the REAL-on-REAL development workflow, not a separate C
+application. `examples/lib/source.real` provides format-preserving span edits
+and the structural source tree; `arbiter/real/reality.real` provides a REAL
+document model (open, save, validate, select, replace/insert/delete, undo/redo,
+reload, evaluate) and scratch REPL; `arbiter/real/syntax.real` and
+`examples/lib/syntax_rules.real` provide syntax metadata, macros and modules;
+`examples/lib/format_migrate.real` handles versioned data migrations. Inline C
+is retired: C supplies platform primitives; REAL owns application behavior.
+
+## Interactive fiction controller
+
+`interactive-fiction/core.real` is a reusable inverse-parser action controller.
+Worlds provide actions/targets/world state and build on engine libraries such
+as `arbiter/real/inverse_parser.real`, `links.real`, `zones.real`,
+`colours.real`, `autonomy.real`, `devices.real`, `dreams.real`, `grids.real`
+and `themes.real`. See `interactive-fiction/README.md`.
+
+## Platform notes and accessibility
+
+- **Linux:** primary tested desktop/headless platform.
+- **macOS:** CMake presets and file-time support are present; CI/verification
+  on a Mac is planned and should be reported as untested until exercised.
+- **Windows:** native MSVC preset is provided with portable platform helpers;
+  WSL2/WSLg remains an alternative. Report untested surfaces honestly.
+- **Web:** experimental Emscripten player; canvas input/accessibility remains
+  limited and browser storage is temporary.
+- **Fonts:** `REDEN_GAME_FONT` selects a desktop font file;
+  `REDEN_UI_FONT` selects an editor/UI font. Private fonts belong in ignored
+  `fonts/local/`.
+
+## Assets and licenses
+
+Engine code is MIT licensed (`LICENSE`). DejaVu Sans is separately licensed
+(`fonts/DejaVu-LICENSE.txt`). Monocypher is dual BSD-2-Clause/CC0
+(`third_party/monocypher/LICENCE.md`). The Red Fountain logo and
+`character-editor/assets/` artwork are original project assets included with
+the engine; confirm terms before redistributing them separately.
+
+See `REAL_REFERENCE.md` for the language/API reference and `AGENTS.md` for
+contributor and AI-agent workflows. Third-party licenses are retained with
+their respective files.

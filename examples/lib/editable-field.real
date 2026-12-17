@@ -1,0 +1,248 @@
+; Reusable single-line field. Load input.real, ui.real and text-ui.real first.
+; The caller starts/stops input-text-mode when focus changes.
+(define (edit-field text max-bytes accepts?)
+  (if (and (string? text) (integer? max-bytes) (>= max-bytes 0)
+           (<= (string-byte-length text) max-bytes) (callable? accepts?) (accepts? text))
+      (let ((field (entity-create "editable-field")))
+        (entity-set field "value" (list text max-bytes))
+        (entity-set field "caret" (string-char-length text))
+        (entity-set field "anchor" (string-char-length text))
+        (entity-set field "accepts" accepts?)
+        (entity-set field "undo" nil)
+        (entity-set field "redo" nil)
+        (entity-set field "dragging" #f)
+        field)
+      (error "Editable field: invalid initial value")))
+
+(define (edit-text field) (car (entity-get field "value")))
+
+(define (edit-selection field)
+  (let ((a (entity-get field "anchor")) (b (entity-get field "caret")))
+    (if (< a b) (list a b) (list b a))))
+
+(define (edit-snapshot field)
+  (list (entity-get field "value") (entity-get field "caret") (entity-get field "anchor")))
+
+(define (edit-take items count)
+  (if (or (null? items) (<= count 0)) nil
+      (cons (car items) (edit-take (cdr items) (- count 1)))))
+
+(define (edit-restore field snapshot)
+  (entity-set field "value" (nth 0 snapshot))
+  (entity-set field "caret" (nth 1 snapshot))
+  (entity-set field "anchor" (nth 2 snapshot)))
+
+(define (edit-set-text field text)
+  (if (and (string? text)
+           (<= (string-byte-length text) (nth 1 (entity-get field "value")))
+           ((entity-get field "accepts") text))
+      (begin
+        (entity-set field "value" (list text (nth 1 (entity-get field "value"))))
+        (entity-set field "caret" (string-char-length text))
+        (entity-set field "anchor" (string-char-length text))
+        (entity-set field "undo" nil)
+        (entity-set field "redo" nil))
+      (error "Editable field: invalid replacement value")))
+
+(define (edit-replace field text)
+  (let ((result (ui-replace-selection (entity-get field "value") (edit-selection field) text)))
+    (if (and result ((entity-get field "accepts") (car (car result))))
+        (begin
+          (if (not (equal? (car (car result)) (edit-text field)))
+              (begin
+                (entity-set field "undo" (cons (edit-snapshot field) (edit-take (entity-get field "undo") 63)))
+                (entity-set field "redo" nil)))
+          (entity-set field "value" (car result))
+          (entity-set field "caret" (car (nth 1 result)))
+          (entity-set field "anchor" (car (nth 1 result)))
+          #t)
+        #f)))
+
+(define (edit-history field from to)
+  (let ((history (entity-get field from)))
+    (if (null? history) #f
+        (begin
+          (entity-set field to (cons (edit-snapshot field) (edit-take (entity-get field to) 63)))
+          (edit-restore field (car history))
+          (entity-set field from (cdr history))
+          #t))))
+
+(define (edit-select field anchor caret)
+  (let ((limit (string-char-length (edit-text field))))
+    (entity-set field "anchor" (ui-clamp anchor 0 limit))
+    (entity-set field "caret" (ui-clamp caret 0 limit))))
+
+(define (edit-move field target extend?)
+  (let ((new (ui-clamp target 0 (string-char-length (edit-text field)))))
+    (if (not extend?) (entity-set field "anchor" new))
+    (entity-set field "caret" new)))
+
+(define (edit-next-cluster cps caret n)
+  (if (>= n (length cps)) (length cps)
+      (if (> (ui-cluster-start cps (+ n 1)) caret) n
+          (edit-next-cluster cps caret (+ n 1)))))
+
+(define (edit-delete field backward?)
+  (let ((selection (edit-selection field)) (caret (entity-get field "caret")))
+    (if (= (car selection) (nth 1 selection))
+        (let ((cps (string-utf8-codepoints (edit-text field))))
+          (if backward?
+              (edit-select field (ui-cluster-start cps caret) caret)
+              (edit-select field caret (edit-next-cluster cps caret caret)))))
+    (edit-replace field "")))
+
+(define (edit-key? key)
+  (or (key-pressed? key) (key-repeated? key)))
+
+(define (edit-shortcut-held?)
+  (or (key-held? KEY-LCTRL) (key-held? KEY-RCTRL) (key-pressed? KEY-LCTRL) (key-pressed? KEY-RCTRL)
+      (key-held? KEY-LGUI) (key-held? KEY-RGUI) (key-pressed? KEY-LGUI) (key-pressed? KEY-RGUI)))
+
+(define (edit-shift-held?)
+  (or (key-held? KEY-LSHIFT) (key-held? KEY-RSHIFT)
+      (key-pressed? KEY-LSHIFT) (key-pressed? KEY-RSHIFT)))
+
+; Returns #f when an insertion is rejected by the field's validator/size.
+(define (edit-handle-keys field)
+  (let ((selection (edit-selection field)) (shift (edit-shift-held?)))
+    (if (edit-shortcut-held?)
+        (cond
+          ((key-pressed? KEY-A) (begin (edit-select field 0 (string-char-length (edit-text field))) #t))
+          ((key-pressed? KEY-C)
+           (begin (if (< (car selection) (nth 1 selection))
+                      (clipboard-set-text (ui-selection-text (edit-text field) selection)))
+                  #t))
+          ((key-pressed? KEY-X)
+           (if (< (car selection) (nth 1 selection))
+               (begin (clipboard-set-text (ui-selection-text (edit-text field) selection))
+                      (edit-replace field ""))
+               #t))
+          ((key-pressed? KEY-V)
+           (let ((text (clipboard-get-text)))
+             (if (= (string-byte-length text) 0) #f (edit-replace field text))))
+          ((and (key-pressed? KEY-Z) shift) (begin (edit-history field "redo" "undo") #t))
+          ((key-pressed? KEY-Z) (begin (edit-history field "undo" "redo") #t))
+          ((key-pressed? KEY-Y) (begin (edit-history field "redo" "undo") #t))
+          (else #t))
+        (cond
+          ((edit-key? KEY-LEFT)
+           (begin (edit-move field (if (and (not shift) (< (car selection) (nth 1 selection)))
+                                      (car selection) (- (entity-get field "caret") 1)) shift) #t))
+          ((edit-key? KEY-RIGHT)
+           (begin (edit-move field (if (and (not shift) (< (car selection) (nth 1 selection)))
+                                      (nth 1 selection) (+ (entity-get field "caret") 1)) shift) #t))
+          ((edit-key? KEY-HOME) (begin (edit-move field 0 shift) #t))
+          ((edit-key? KEY-END) (begin (edit-move field (string-char-length (edit-text field)) shift) #t))
+          ((edit-key? KEY-BACKSPACE) (edit-delete field #t))
+          ((edit-key? KEY-DELETE) (edit-delete field #f))
+          (else
+            (let ((text (input-text)))
+               (if (> (string-byte-length text) 0) (edit-replace field text) #t)))))))
+
+; Event-driven counterpart for REAL on-key-pressed handlers. Text insertion is
+; delivered separately through on-text-input so SDL handles layout/IME input.
+(define (edit-handle-key field key)
+  (let ((selection (edit-selection field)) (shift (edit-shift-held?)))
+    (if (edit-shortcut-held?)
+        (cond
+          ((= key KEY-A) (begin (edit-select field 0 (string-char-length (edit-text field))) #t))
+          ((= key KEY-C)
+           (begin (if (< (car selection) (nth 1 selection))
+                      (clipboard-set-text (ui-selection-text (edit-text field) selection)))
+                  #t))
+          ((= key KEY-X)
+           (if (< (car selection) (nth 1 selection))
+               (begin (clipboard-set-text (ui-selection-text (edit-text field) selection))
+                      (edit-replace field ""))
+               #t))
+          ((= key KEY-V)
+           (let ((text (clipboard-get-text)))
+             (if (= (string-byte-length text) 0) #f (edit-replace field text))))
+          ((and (= key KEY-Z) shift) (begin (edit-history field "redo" "undo") #t))
+          ((= key KEY-Z) (begin (edit-history field "undo" "redo") #t))
+          ((= key KEY-Y) (begin (edit-history field "redo" "undo") #t))
+          (else #t))
+        (cond
+          ((= key KEY-LEFT)
+           (begin (edit-move field (if (and (not shift) (< (car selection) (nth 1 selection)))
+                                      (car selection) (- (entity-get field "caret") 1)) shift) #t))
+          ((= key KEY-RIGHT)
+           (begin (edit-move field (if (and (not shift) (< (car selection) (nth 1 selection)))
+                                      (nth 1 selection) (+ (entity-get field "caret") 1)) shift) #t))
+          ((= key KEY-HOME) (begin (edit-move field 0 shift) #t))
+          ((= key KEY-END) (begin (edit-move field (string-char-length (edit-text field)) shift) #t))
+          ((= key KEY-BACKSPACE) (edit-delete field #t))
+          ((= key KEY-DELETE) (edit-delete field #f))
+          (else #t)))))
+
+(define (edit-handle-text field text)
+  (if (> (string-byte-length text) 0) (edit-replace field text) #t))
+
+(define (edit-window-start text caret width scale start)
+  (if (or (>= start caret)
+          (<= (string-width (string-take (string-drop text start) (- caret start)) scale) width))
+      start
+      (edit-window-start text caret width scale (+ start 1))))
+
+(define (edit-window-count-uncached text width scale count)
+  (if (or (>= count (string-char-length text))
+          (> (string-width (string-take text (+ count 1)) scale) width))
+      count
+      (edit-window-count-uncached text width scale (+ count 1))))
+
+(define-persistent edit-window-cache (entity-create "editable-window-cache"))
+(entity-set edit-window-cache "values" (entity-create "editable-window-values"))
+(entity-set edit-window-cache "count" 0)
+(define edit-visible-generation (entity-create "editable-visible-generation"))
+
+(define (edit-window-count text width scale count)
+  (let ((values (entity-get edit-window-cache "values"))
+        (key (list width scale count)))
+    (let ((entry (entity-get values text)))
+      (if (and entry (equal? key (car entry)))
+          (nth 1 entry)
+          (let ((result (edit-window-count-uncached text width scale count)))
+            (if (and (null? entry) (>= (entity-get edit-window-cache "count") 64))
+                (begin
+                  (entity-set edit-window-cache "values" (entity-create "editable-window-values"))
+                  (entity-set edit-window-cache "count" 0)
+                  (entity-set (entity-get edit-window-cache "values") text (list key result)))
+                (entity-set values text (list key result)))
+            (if (null? entry)
+                (entity-set edit-window-cache "count" (+ 1 (entity-get edit-window-cache "count"))))
+            result)))))
+
+(define (edit-visible field width scale)
+  (let ((text (edit-text field)) (caret (entity-get field "caret")))
+    (let ((key (list text caret width scale)))
+      (if (and (eq? edit-visible-generation (entity-get field "visible-generation"))
+               (equal? key (entity-get field "visible-key")))
+          (entity-get field "visible-value")
+          (let ((start (edit-window-start text caret (- width 16) scale 0)))
+            (let ((tail (string-drop text start)))
+              (let ((visible (list start (string-take tail
+                                    (edit-window-count tail (- width 16) scale 0)))))
+                (entity-set field "visible-key" key)
+                (entity-set field "visible-value" visible)
+                (entity-set field "visible-generation" edit-visible-generation)
+                visible)))))))
+
+(define (edit-hit-offset field x width scale mx)
+  (let ((visible (edit-visible field width scale)))
+    (+ (car visible) (ui-text-offset-at (nth 1 visible) (+ x 8) (- width 16) scale mx))))
+
+(define (edit-draw field x y width height scale focused?)
+  (let ((visible (edit-visible field width scale)) (selection (edit-selection field)))
+    (let ((start (car visible)) (text (nth 1 visible)))
+      (let ((end (+ start (string-char-length text))))
+        (renderer-draw-rect x y width height
+          (if focused? 55 30) (if focused? 75 34) (if focused? 110 42) 255 1)
+        (ui-draw-selection text
+          (list (- (ui-clamp (car selection) start end) start)
+                (- (ui-clamp (nth 1 selection) start end) start))
+          x y height scale)
+        (align-left (+ x 8) (+ y (/ (- height (line-height scale)) 2)) text scale)
+        (if focused?
+            (ui-draw-caret
+              (+ x 8 (string-width (string-take text (- (entity-get field "caret") start)) scale))
+              y height scale))))))

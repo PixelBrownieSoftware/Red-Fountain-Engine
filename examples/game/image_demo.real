@@ -1,0 +1,17 @@
+(load-file "examples/lib/text-ui.real")
+
+(define-persistent image-demo-state (entity-create "image-demo"))
+
+(define (update) nil)
+
+(define (render)
+  (if (not (entity-get image-demo-state "texture"))
+      (let ((texture (renderer-load-texture "redenfountaininteractivelogo.png")))
+        (if texture
+            (entity-set image-demo-state "texture" texture)
+            (error "Could not load redenfountaininteractivelogo.png"))))
+  (renderer-clear 0 0 0 255)
+  (ui-draw-label 40 35 "Red Fountain - a PNG image loaded by REAL" 1100 32 "left" 1 #f)
+  (if (not (renderer-draw-texture (entity-get image-demo-state "texture")
+                                  500 220 270 270))
+      (error "Could not draw Red Fountain image")))

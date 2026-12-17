@@ -1,0 +1,185 @@
+; A word is (id label predicate-or-nil). A rule is
+; (slot candidate-id ((earlier-slot required-id) ...)).
+; The reserved candidate "@end" represents a complete sentence.
+
+(define (ip-find-word words id)
+  (if (null? words)
+      nil
+      (if (equal? (car (car words)) id)
+          (car words)
+          (ip-find-word (cdr words) id))))
+
+(define (ip-list? value)
+  (or (null? value) (and (pair? value) (ip-list? (cdr value)))))
+
+(define (ip-check-words words)
+  (if (null? words)
+      #t
+      (let ((word (car words)))
+        (if (and (ip-list? word) (= (length word) 3)
+                 (string? (car word)) (string? (nth 1 word))
+                 (or (null? (nth 2 word)) (callable? (nth 2 word))))
+            (ip-check-words (cdr words))
+            (error "Inverse parser: invalid word")))))
+
+(define (ip-check-unique words)
+  (if (null? words)
+      #t
+      (if (null? (ip-find-word (cdr words) (car (car words))))
+          (ip-check-unique (cdr words))
+          (error "Inverse parser: duplicate word id"))))
+
+(define (ip-check-anchors anchors slot words)
+  (if (null? anchors)
+      #t
+      (let ((anchor (car anchors)))
+        (if (and (ip-list? anchor) (= (length anchor) 2)
+                 (integer? (car anchor)) (>= (car anchor) 0) (< (car anchor) slot)
+                 (string? (nth 1 anchor))
+                 (not (equal? (nth 1 anchor) "@end"))
+                 (not (null? (ip-find-word words (nth 1 anchor)))))
+            (ip-check-anchors (cdr anchors) slot words)
+            (error "Inverse parser: invalid grammar anchor")))))
+
+(define (ip-check-rules rules words)
+  (if (null? rules)
+      #t
+      (let ((rule (car rules)))
+        (if (and (ip-list? rule) (= (length rule) 3)
+                 (integer? (car rule)) (>= (car rule) 0)
+                 (string? (nth 1 rule))
+                 (not (null? (ip-find-word words (nth 1 rule))))
+                 (ip-list? (nth 2 rule))
+                 (ip-check-anchors (nth 2 rule) (car rule) words))
+            (ip-check-rules (cdr rules) words)
+            (error "Inverse parser: invalid grammar rule")))))
+
+(define (ip-validate words rules)
+  (if (and (ip-list? words) (ip-list? rules))
+      (begin
+        (ip-check-words words)
+        (ip-check-unique words)
+        (if (null? (ip-find-word words "@end"))
+            (error "Inverse parser: vocabulary needs @end")
+            (ip-check-rules rules words)))
+      (error "Inverse parser: vocabulary and grammar must be lists")))
+
+(define (ip-anchors-match? anchors sentence)
+  (if (null? anchors)
+      #t
+      (and (< (car (car anchors)) (length sentence))
+           (equal? (nth (car (car anchors)) sentence) (nth 1 (car anchors)))
+           (ip-anchors-match? (cdr anchors) sentence))))
+
+(define (ip-grammar-allows? rules sentence id)
+  (if (null? rules)
+      #f
+      (let ((rule (car rules)))
+        (or (and (= (car rule) (length sentence))
+                 (equal? (nth 1 rule) id)
+                 (ip-anchors-match? (nth 2 rule) sentence))
+            (ip-grammar-allows? (cdr rules) sentence id)))))
+
+(define (ip-allowed? rules sentence context word)
+  (and (ip-grammar-allows? rules sentence (car word))
+       (if (null? (nth 2 word))
+           #t
+           ((nth 2 word) sentence context))))
+
+(define (ip-options words rules sentence context)
+  (if (equal? sentence (ip-refresh words rules sentence context))
+      (ip-options-refreshed words rules sentence context)
+      (error "Inverse parser: sentence is invalid or stale")))
+
+(define (ip-options-refreshed words rules sentence context)
+  (filter (lambda (word)
+            (and (not (equal? (car word) "@end"))
+                 (ip-allowed? rules sentence context word)))
+          words))
+
+(define (ip-complete? words rules sentence context)
+  (if (equal? sentence (ip-refresh words rules sentence context))
+      (ip-complete-refreshed? words rules sentence context)
+      (error "Inverse parser: sentence is invalid or stale")))
+
+(define (ip-complete-refreshed? words rules sentence context)
+  (let ((end (ip-find-word words "@end")))
+    (if (null? end) #f (ip-allowed? rules sentence context end))))
+
+(define (ip-refresh-from words rules remaining prefix context)
+  (if (null? remaining)
+      prefix
+      (let ((word (ip-find-word words (car remaining))))
+        (if (and (not (null? word))
+                 (not (equal? (car word) "@end"))
+                 (ip-allowed? rules prefix context word))
+            (ip-refresh-from words rules (cdr remaining)
+                             (append prefix (list (car remaining))) context)
+            prefix))))
+
+(define (ip-refresh words rules sentence context)
+  (begin
+    (ip-validate words rules)
+    (if (ip-list? sentence)
+        (ip-refresh-from words rules sentence nil context)
+        (error "Inverse parser: sentence must be a list"))))
+
+(define (ip-select words rules sentence context id)
+  (if (equal? sentence (ip-refresh words rules sentence context))
+      (ip-select-refreshed words rules sentence context id)
+      (error "Inverse parser: invalid or stale selection")))
+
+(define (ip-select-refreshed words rules sentence context id)
+  (let ((word (ip-find-word words id)))
+    (if (and (not (null? word))
+             (not (equal? id "@end"))
+             (ip-allowed? rules sentence context word))
+        (append sentence (list id))
+        (error "Inverse parser: invalid or stale selection"))))
+
+(define (ip-autofill words rules sentence context)
+  (let ((choices (ip-options words rules sentence context)))
+    (if (and (not (ip-complete? words rules sentence context))
+             (= (length choices) 1))
+        (ip-autofill words rules
+                     (ip-select words rules sentence context (car (car choices)))
+                     context)
+        sentence)))
+
+(define (ip-back words rules sentence context)
+  (if (null? sentence)
+      (error "Inverse parser: no word to remove")
+      (let ((prefix (reverse (cdr (reverse sentence)))))
+        (if (and (not (null? prefix))
+                 (not (ip-complete? words rules prefix context))
+                 (= (length (ip-options words rules prefix context)) 1))
+            (ip-back words rules prefix context)
+            prefix))))
+
+(define (ip-take sentence count)
+  (if (= count 0)
+      nil
+      (if (null? sentence)
+          (error "Inverse parser: replacement position is out of range")
+          (cons (car sentence) (ip-take (cdr sentence) (- count 1))))))
+
+(define (ip-replace words rules sentence context position id)
+  (if (and (number? position) (>= position 0) (< position (length sentence))
+           (string? (nth position sentence)))
+      (ip-select words rules (ip-take sentence position) context id)
+      (error "Inverse parser: replacement position is out of range")))
+
+(define (ip-sentence-text words sentence)
+  (if (null? sentence)
+      ""
+      (let ((word (ip-find-word words (car sentence))))
+        (if (null? word)
+            (error "Inverse parser: sentence contains an unknown word")
+            (if (null? (cdr sentence))
+                (nth 1 word)
+                (string-append (nth 1 word) " "
+                               (ip-sentence-text words (cdr sentence))))))))
+
+(define (ip-option-labels words rules sentence context)
+  (map (lambda (word) (nth 1 word))
+       (ip-options words rules sentence context)))

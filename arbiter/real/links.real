@@ -1,0 +1,233 @@
+; Reusable normalized links between locations.
+; A link record is (from direction to [kind]). Default kind is "door".
+; Links live in their own list/section rather than inside room records.
+
+(define links-default-kind "door")
+(define links-kinds
+  (list "door" "road" "hidden" "dream" "one-way"))
+
+(define (links-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (links-proper-list? (cdr value)))
+        (else #f)))
+
+(define (links-nonempty-string? value)
+  (and (string? value) (> (string-byte-length value) 0)))
+
+(define (links-list-in? value items)
+  (cond ((null? items) #f)
+        ((equal? value (car items)) #t)
+        (else (links-list-in? value (cdr items)))))
+
+(define (links-kind? kind)
+  (and (string? kind) (links-list-in? kind links-kinds)))
+
+(define (links-link from direction to kind)
+  (let ((kind (if (string? kind) kind links-default-kind)))
+    (cond
+      ((not (links-nonempty-string? from))
+       (error "Links: source id must be non-empty text"))
+      ((not (links-nonempty-string? direction))
+       (error "Links: direction must be non-empty text"))
+      ((not (links-nonempty-string? to))
+       (error "Links: destination id must be non-empty text"))
+      ((not (links-kind? kind))
+       (error "Links: unknown link kind"))
+      ((equal? kind links-default-kind) (list from direction to))
+      (else (list from direction to kind)))))
+
+(define (links-valid? link)
+  (and (links-proper-list? link)
+       (or (= (length link) 3) (= (length link) 4))
+       (links-nonempty-string? (nth 0 link))
+       (links-nonempty-string? (nth 1 link))
+       (links-nonempty-string? (nth 2 link))
+       (if (= (length link) 4) (links-kind? (nth 3 link)) #t)))
+
+(define (links-from link) (nth 0 link))
+(define (links-direction link) (nth 1 link))
+(define (links-to link) (nth 2 link))
+(define (links-kind link)
+  (if (= (length link) 4) (nth 3 link) links-default-kind))
+
+(define (links-find links from direction)
+  (cond
+    ((null? links) nil)
+    ((and (equal? from (nth 0 (car links)))
+          (equal? direction (nth 1 (car links))))
+     (car links))
+    (else (links-find (cdr links) from direction))))
+
+(define (links-destination links from direction)
+  (let ((link (links-find links from direction)))
+    (if (null? link) nil (nth 2 link))))
+
+(define (links-kind-of links from direction)
+  (let ((link (links-find links from direction)))
+    (if (null? link) nil (links-kind link))))
+
+(define (links-outgoing links from)
+  (filter (lambda (link) (equal? from (nth 0 link))) links))
+
+(define (links-incoming links to)
+  (filter (lambda (link) (equal? to (nth 2 link))) links))
+
+(define (links-remove links from direction)
+  (cond
+    ((null? links) nil)
+    ((and (equal? from (nth 0 (car links)))
+          (equal? direction (nth 1 (car links))))
+     (cdr links))
+    (else (cons (car links)
+                (links-remove (cdr links) from direction)))))
+
+(define (links-set links from direction to kind)
+  (append (links-remove links from direction)
+          (list (links-link from direction to kind))))
+
+(define (links-remove-room links room-id)
+  (filter (lambda (link)
+            (and (not (equal? room-id (nth 0 link)))
+                 (not (equal? room-id (nth 2 link)))))
+          links))
+
+(define (links-from-room-exits from exits)
+  (if (null? exits)
+      nil
+      (let ((exit (car exits)))
+        (if (and (links-proper-list? exit)
+                 (or (= (length exit) 2) (= (length exit) 3)))
+            (cons (links-link from (nth 0 exit) (nth 1 exit)
+                    (if (= (length exit) 3) (nth 2 exit) links-default-kind))
+                  (links-from-room-exits from (cdr exits)))
+            (links-from-room-exits from (cdr exits))))))
+
+(define (links-format link)
+  (let ((base (string-append (nth 1 link) ":" (nth 2 link))))
+    (let ((kind (links-kind link)))
+      (if (equal? kind links-default-kind)
+          base
+          (string-append base ":" kind)))))
+
+(define (links-format-outgoing links from)
+  (let ((outgoing (links-outgoing links from)))
+    (links-format-list outgoing)))
+
+(define (links-format-list links)
+  (cond
+    ((null? links) "")
+    ((null? (cdr links)) (links-format (car links)))
+    (else (string-append (links-format (car links)) ", "
+                         (links-format-list (cdr links))))))
+
+(define (links-problem links room-ids)
+  (links-problem-records links room-ids nil))
+
+(define (links-problem-records links room-ids seen)
+  (cond
+    ((not (links-proper-list? links)) "Links must be a proper list.")
+    ((null? links) nil)
+    ((not (links-valid? (car links)))
+     (string-append "Invalid link record: " (write-data (car links))))
+    ((not (links-list-in? (nth 0 (car links)) room-ids))
+     (string-append "Link starts at unknown room: " (nth 0 (car links))))
+    ((not (links-list-in? (nth 2 (car links)) room-ids))
+     (string-append "Link ends at unknown room: " (nth 2 (car links))))
+    ((links-list-in? (links-key (car links)) seen)
+     (string-append "Duplicate link from room/direction: "
+                    (nth 0 (car links)) " " (nth 1 (car links))))
+    (else
+      (links-problem-records (cdr links) room-ids
+        (cons (links-key (car links)) seen)))))
+
+(define (links-key link)
+  (string-append (nth 0 link) ":" (nth 1 link)))
+
+; ------------------------------------------------------------------ graph helpers
+
+(define (links-unique-append items acc)
+  (cond
+    ((null? items) acc)
+    ((links-list-in? (car items) acc)
+     (links-unique-append (cdr items) acc))
+    (else
+     (links-unique-append (cdr items) (append acc (list (car items)))))))
+
+; Undirected adjacent rooms, used for distance/leash checks.
+(define (links-undirected-neighbors links room)
+  (links-collect-neighbors links room nil))
+
+(define (links-collect-neighbors links room acc)
+  (if (null? links)
+      acc
+      (let ((link (car links)))
+        (let ((next
+                (cond
+                  ((equal? (nth 0 link) room)
+                   (links-unique-append (list (nth 2 link)) acc))
+                  ((equal? (nth 2 link) room)
+                   (links-unique-append (list (nth 0 link)) acc))
+                  (else acc))))
+          (links-collect-neighbors (cdr links) room next)))))
+
+(define (links-direct-neighbors links room)
+  (map (lambda (link) (nth 2 link)) (links-outgoing links room)))
+
+; Shortest directed path as a list of room ids, or nil when unreachable.
+(define (links-path links from to)
+  (if (equal? from to)
+      (list from)
+      (links-path-search links
+        (list (list from (list from))) (list from) to)))
+
+(define (links-path-search links queue visited to)
+  (if (null? queue)
+      nil
+      (let* ((entry (car queue))
+             (room (nth 0 entry))
+             (path (nth 1 entry)))
+        (if (equal? room to)
+            path
+            (let ((fresh
+                    (links-unique-append
+                      (filter
+                        (lambda (id) (not (links-list-in? id visited)))
+                        (links-direct-neighbors links room))
+                      nil)))
+              (let ((new-visited (append visited fresh))
+                    (new-queue
+                      (append (cdr queue)
+                        (map (lambda (id)
+                               (list id (append path (list id))))
+                             fresh))))
+                (links-path-search links new-queue new-visited to)))))))
+
+; Shortest undirected distance in edges, or nil when disconnected.
+(define (links-distance links from to)
+  (if (equal? from to)
+      0
+      (links-distance-search links (list from) (list from) 1 to)))
+
+(define (links-distance-search links frontier visited distance to)
+  (let ((next (links-next-frontier links frontier visited)))
+    (if (null? next)
+        nil
+        (if (links-list-in? to next)
+            distance
+            (links-distance-search links next
+              (append visited next) (+ distance 1) to)))))
+
+(define (links-next-frontier links frontier visited)
+  (links-expand-frontier links frontier visited nil))
+
+(define (links-expand-frontier links frontier visited acc)
+  (if (null? frontier)
+      acc
+      (let ((candidates
+              (filter
+                (lambda (id)
+                  (and (not (links-list-in? id visited))
+                       (not (links-list-in? id acc))))
+                (links-undirected-neighbors links (car frontier)))))
+        (links-expand-frontier links (cdr frontier) visited
+          (append acc candidates)))))

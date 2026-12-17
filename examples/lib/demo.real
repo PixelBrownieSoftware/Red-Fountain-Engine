@@ -1,0 +1,71 @@
+(load-file "examples/lib/input.real")
+(load-file "examples/lib/input-map.real")
+(load-file "examples/lib/save.real")
+
+(define player (quote (("name" "Hero") ("health" 100) ("x" 100) ("y" 100))))
+
+(define caar (lambda (x) (car (car x))))
+(define cadr (lambda (x) (car (cdr x))))
+
+(define assoc
+  (lambda (key alist)
+    (if (null? alist)
+        nil
+        (if (equal? key (caar alist))
+            (car alist)
+            (assoc key (cdr alist))))))
+
+(define assoc-set
+  (lambda (alist key val)
+    (if (null? alist)
+        (list (list key val))
+        (if (equal? key (caar alist))
+            (cons (list key val) (cdr alist))
+            (cons (car alist) (assoc-set (cdr alist) key val))))))
+
+(define (get-player key)
+  (let ((found (assoc key player)))
+    (if found (cadr found) 0)))
+
+(define (set-player key val)
+  (set! player (assoc-set player key val)))
+
+(define show-save-menu #f)
+(define save-message "")
+(define save-timer 0)
+
+(define (demo-update)
+  (cond
+    ((and show-save-menu (> save-timer 0))
+     (set! save-timer (- save-timer 1)))
+    (show-save-menu
+     (begin (set! show-save-menu #f) (set! save-message "Saved!")))
+    (#t
+     (handle-input))))
+
+(define (handle-input)
+  (cond
+    ((action-pressed? "move-left")
+     (set-player "x" (- (get-player "x") 4)))
+    ((action-pressed? "move-right")
+     (set-player "x" (+ (get-player "x") 4)))
+    ((action-pressed? "move-up")
+     (set-player "y" (- (get-player "y") 4)))
+    ((action-pressed? "move-down")
+     (set-player "y" (+ (get-player "y") 4)))
+    ((action-pressed? "confirm")
+     (begin (save-game "demo-save" player) (set! show-save-menu #t) (set! save-timer 60)))
+    ((action-pressed? "cancel")
+     (let ((loaded (load-game "demo-save")))
+       (if loaded
+           (set! player loaded)
+           (print "No save found"))))))
+
+(define (demo-draw)
+  (print "Player: " (get-player "name") " at (" (get-player "x") "," (get-player "y") ") health=" (get-player "health")))
+  (if show-save-menu
+      (print save-message))
+
+(define (update)
+  (demo-update)
+  (demo-draw))

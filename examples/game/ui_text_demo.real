@@ -1,0 +1,189 @@
+; examples/game/ui_text_demo.real
+; Run with: ./build/linux-debug/game examples/game/ui_text_demo.real
+; Requires the renderer and input modules selected by engine.real.
+; All state, layout, styling and event policy are in REAL; C only polls input
+; and presents the frame.
+;
+; Keys: type letters/digits/space, Backspace deletes one grapheme-like cluster,
+;       Shift+Left/Right extend selection, Home/End move the caret,
+;       Ctrl+C/X/V copy/cut/paste, Tab switches focus, Enter activates.
+; Mouse: click/drag in the field to select, click a menu row to select it,
+;       click Activate to run the highlighted action.
+
+(load-file "examples/lib/input.real")
+(load-file "arbiter/real/ui.real")
+(load-file "examples/lib/text-ui.real")
+
+(define ui-demo (entity-create "text-ui-demo"))
+(entity-set ui-demo "field" (ui-text-field 64))
+(entity-set ui-demo "selection" (list 0 0))
+(entity-set ui-demo "menu-selected" 0)
+(entity-set ui-demo "focus-field" #t)
+(entity-set ui-demo "mouse-dragging" #f)
+(entity-set ui-demo "status" "Type, Shift+arrows select, Ctrl+C/X/V, Tab, Enter")
+
+(define (demo-menu)
+  (list "Demo actions" (list "Say hello" "Clear field" "Status only")))
+
+(define (shift-held?)
+  (or (key-held? KEY-LSHIFT) (key-held? KEY-RSHIFT)))
+
+(define (ctrl-held?)
+  (or (key-held? KEY-LCTRL) (key-held? KEY-RCTRL)))
+
+(define (set-selection selection)
+  (entity-set ui-demo "selection"
+              (ui-selection-clamp selection (string-char-length (car (entity-get ui-demo "field"))))))
+
+(define (set-caret selection offset)
+  (set-selection (list offset offset)))
+
+(define (activate)
+  (let ((selected (entity-get ui-demo "menu-selected"))
+        (field (entity-get ui-demo "field")))
+    (if (= selected 0)
+        (entity-set ui-demo "status" (string-append "Hello, " (car field)))
+        (if (= selected 1)
+            (begin
+              (entity-set ui-demo "field" (ui-text-clear field))
+              (set-caret (entity-get ui-demo "selection") 0)
+              (entity-set ui-demo "status" "Field cleared"))
+            (entity-set ui-demo "status" "Use Escape to quit the game")))))
+
+(define (handle-clipboard field selection key)
+  (if (and (ctrl-held?) (= key KEY-C))
+      (begin (ui-copy field selection) #t)
+      (if (and (ctrl-held?) (= key KEY-X))
+          (let ((cut (ui-cut field selection)))
+            (if cut
+                (begin
+                  (entity-set ui-demo "field" cut)
+                  (set-caret selection (car selection)))
+                (entity-set ui-demo "status" "Cut failed"))
+            #t)
+          (if (and (ctrl-held?) (= key KEY-V))
+              (let ((pasted (ui-paste field selection)))
+                (if pasted
+                    (begin
+                      (entity-set ui-demo "field" pasted)
+                      (set-caret selection (car (cdr selection))))
+                    (entity-set ui-demo "status" "Paste would exceed the field limit"))
+                #t)
+              #f))))
+
+(define (handle-insert-text selection text)
+  (let ((replaced (ui-replace-selection (entity-get ui-demo "field")
+                                       selection text)))
+    (if replaced
+        (begin
+          (entity-set ui-demo "field" (car replaced))
+          (set-selection (car (cdr replaced))))
+        (entity-set ui-demo "status" "Field is full"))))
+
+(define (handle-backspace field selection key)
+  (if (= key KEY-BACKSPACE)
+      (begin
+        (entity-set ui-demo "field" (ui-text-backspace field))
+        (set-caret selection (car selection)))
+      nil))
+
+(define (handle-move field selection key)
+  (let ((limit (string-char-length (car field)))
+        (start (car selection))
+        (end (car (cdr selection))))
+    (if (= key KEY-LEFT)
+        (if (shift-held?)
+            (set-selection (list start (if (> end 0) (- end 1) 0)))
+            (set-caret selection (if (> start 0) (- start 1) 0))))
+    (if (= key KEY-RIGHT)
+        (if (shift-held?)
+            (set-selection (list start (if (< end limit) (+ end 1) limit)))
+            (set-caret selection (if (< end limit) (+ end 1) limit))))
+    (if (= key KEY-HOME)
+        (set-caret selection 0))
+    (if (= key KEY-END)
+        (set-caret selection limit))))
+
+(define (handle-field-mouse mx my clicked)
+  (if (ui-hit? 20 110 320 32 mx my)
+      (let ((offset (ui-text-offset-at (car (entity-get ui-demo "field")) 20 320 1 mx))
+            (selection (entity-get ui-demo "selection")))
+        (if clicked
+            (begin
+              (set-caret selection offset)
+              (entity-set ui-demo "selection-anchor" offset))
+            (if (entity-get ui-demo "mouse-dragging")
+                (set-selection (list (car selection) offset))))
+      nil)))
+
+(define (on-key-pressed key)
+  (if (= key KEY-TAB)
+      (begin
+        (entity-set ui-demo "focus-field" (not (entity-get ui-demo "focus-field")))
+        (input-text-mode (entity-get ui-demo "focus-field"))))
+  (if (entity-get ui-demo "focus-field")
+      (let ((field (entity-get ui-demo "field"))
+            (selection (entity-get ui-demo "selection")))
+        (if (not (handle-clipboard field selection key))
+            (begin
+              (handle-backspace field selection key)
+              (handle-move field selection key))))
+      (begin
+        (if (= key KEY-UP)
+            (entity-set ui-demo "menu-selected"
+              (ui-menu-move (entity-get ui-demo "menu-selected") 3 "up")))
+        (if (= key KEY-DOWN)
+            (entity-set ui-demo "menu-selected"
+              (ui-menu-move (entity-get ui-demo "menu-selected") 3 "down")))))
+  (if (= key KEY-ENTER) (activate)))
+
+(define (on-text-input text)
+  (if (entity-get ui-demo "focus-field")
+      (handle-insert-text (entity-get ui-demo "selection") text)))
+
+(define (on-window-exposed)
+  (if (entity-get ui-demo "focus-field") (input-text-mode #t)))
+
+(define (on-mouse-move mx my)
+  (if (entity-get ui-demo "focus-field")
+      (handle-field-mouse mx my #f))
+  (let ((hit (ui-menu-hit (demo-menu) 20 190 300 24 1 mx my)))
+    (if hit (entity-set ui-demo "menu-selected" hit))))
+
+(define (on-mouse-button-pressed button mx my)
+  (if (= button MOUSE-LEFT)
+      (begin
+        (if (ui-hit? 20 110 320 32 mx my)
+            (begin
+              (entity-set ui-demo "focus-field" #t)
+              (input-text-mode #t)
+              (entity-set ui-demo "mouse-dragging" #t)
+              (handle-field-mouse mx my #t))
+            (begin
+              (entity-set ui-demo "mouse-dragging" #f)
+              (if (not (ui-hit? 20 190 300 72 mx my))
+                  (begin
+                    (entity-set ui-demo "focus-field" #f)
+                    (input-text-mode #f)))))
+        (let ((hit (ui-menu-hit (demo-menu) 20 190 300 24 1 mx my)))
+          (if hit (entity-set ui-demo "menu-selected" hit)))
+        (if (ui-hit? 340 190 160 32 mx my) (activate)))))
+
+(define (on-mouse-button-released button mx my)
+  (if (= button MOUSE-LEFT)
+      (entity-set ui-demo "mouse-dragging" #f)))
+
+(define (update) nil)
+
+(define (render)
+  (draw-text-box "REAL owns this window's layout, text and event policy."
+                 20 20 600 44 "left" 1)
+  (ui-draw-label 20 80 "Text field (Tab to toggle focus):" 280 24 "left" 1 #f)
+  (ui-draw-selection (car (entity-get ui-demo "field"))
+                     (entity-get ui-demo "selection") 20 110 32 1)
+  (ui-draw-text-field (entity-get ui-demo "field") 20 110 320 32 1
+                      (entity-get ui-demo "focus-field"))
+  (ui-draw-menu (demo-menu) (entity-get ui-demo "menu-selected")
+                20 190 300 24 1)
+  (ui-draw-button 340 190 160 32 "Activate" 1)
+  (ui-draw-label 20 300 (entity-get ui-demo "status") 600 24 "left" 1 #f))

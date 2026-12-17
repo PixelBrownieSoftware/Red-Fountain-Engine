@@ -1,0 +1,141 @@
+; Red Fountain Pull — engine bootstrapper.
+; The C host loads this file first, then the selected project. Keep engine-wide
+; startup policy, action-key bindings, and global REAL services here.
+
+(load-file "examples/config/keybindings.real")
+
+(load-file "examples/lib/global_command.real")
+(load-file "examples/lib/real_macros.real")
+(load-file "examples/lib/syntax_rules.real")
+(load-file "examples/lib/prelude.real")
+(load-file "examples/lib/format_migrate.real")
+(load-file "examples/lib/pretty.real")
+
+; Optional project event hooks. Projects may define any of these in place of
+; the legacy per-input update callback.
+(define on-input-event nil)
+(define on-key-pressed nil)
+(define on-key-released nil)
+(define on-text-input nil)
+(define on-mouse-move nil)
+(define on-mouse-hover nil)
+(define on-mouse-button-pressed nil)
+(define on-mouse-button-released nil)
+(define on-mouse-wheel nil)
+(define on-window-resized nil)
+(define on-window-exposed nil)
+(define on-gamepad-connected nil)
+(define on-gamepad-disconnected nil)
+(define on-gamepad-button-pressed nil)
+(define on-gamepad-button-released nil)
+(define on-gamepad-axis-changed nil)
+(define on-quit nil)
+
+(define (engine-project-has-event-hooks?)
+  (or (callable? on-input-event)
+      (callable? on-key-pressed)
+      (callable? on-key-released)
+      (callable? on-text-input)
+      (callable? on-mouse-move)
+      (callable? on-mouse-hover)
+      (callable? on-mouse-button-pressed)
+      (callable? on-mouse-button-released)
+      (callable? on-mouse-wheel)
+      (callable? on-window-resized)
+      (callable? on-window-exposed)
+      (callable? on-gamepad-connected)
+      (callable? on-gamepad-disconnected)
+      (callable? on-gamepad-button-pressed)
+      (callable? on-gamepad-button-released)
+      (callable? on-gamepad-axis-changed)
+      (callable? on-quit)))
+
+(define (engine-dispatch-input-event event)
+  (let ((kind (car event)))
+    (if (callable? on-input-event) (on-input-event event))
+    (if (equal? kind "key-pressed")
+        (if (callable? on-key-pressed) (on-key-pressed (nth 1 event))))
+    (if (equal? kind "key-released")
+        (if (callable? on-key-released) (on-key-released (nth 1 event))))
+    (if (equal? kind "text-input")
+        (if (callable? on-text-input) (on-text-input (nth 1 event))))
+    (if (equal? kind "mouse-move")
+        (begin
+          (if (callable? on-mouse-move)
+              (on-mouse-move (nth 1 event) (nth 2 event)))
+          (if (callable? on-mouse-hover)
+              (on-mouse-hover (nth 1 event) (nth 2 event)))))
+    (if (equal? kind "mouse-button-pressed")
+        (if (callable? on-mouse-button-pressed)
+            (on-mouse-button-pressed (nth 1 event) (nth 2 event) (nth 3 event))))
+    (if (equal? kind "mouse-button-released")
+        (if (callable? on-mouse-button-released)
+            (on-mouse-button-released (nth 1 event) (nth 2 event) (nth 3 event))))
+    (if (equal? kind "mouse-wheel")
+        (if (callable? on-mouse-wheel)
+            (on-mouse-wheel (nth 1 event) (nth 2 event))))
+    (if (equal? kind "window-resized")
+        (if (callable? on-window-resized)
+            (on-window-resized (nth 1 event) (nth 2 event))))
+    (if (equal? kind "window-exposed")
+        (if (callable? on-window-exposed) (on-window-exposed)))
+    (if (equal? kind "gamepad-connected")
+        (if (callable? on-gamepad-connected) (on-gamepad-connected (nth 1 event))))
+    (if (equal? kind "gamepad-disconnected")
+        (if (callable? on-gamepad-disconnected) (on-gamepad-disconnected (nth 1 event))))
+    (if (equal? kind "gamepad-button-pressed")
+        (if (callable? on-gamepad-button-pressed)
+            (on-gamepad-button-pressed (nth 1 event) (nth 2 event))))
+    (if (equal? kind "gamepad-button-released")
+        (if (callable? on-gamepad-button-released)
+            (on-gamepad-button-released (nth 1 event) (nth 2 event))))
+    (if (equal? kind "gamepad-axis-changed")
+        (if (callable? on-gamepad-axis-changed)
+            (on-gamepad-axis-changed (nth 1 event) (nth 2 event)
+                                     (/ (nth 3 event) 1000))))
+    (if (equal? kind "quit")
+        (if (callable? on-quit) (on-quit) (request-quit)))))
+
+(define (engine-dispatch-input-events events)
+  (if (null? events)
+      nil
+      (begin
+        (engine-dispatch-input-event (car events))
+        (engine-dispatch-input-events (cdr events)))))
+
+; These are the only application callbacks the C loop invokes. All dispatch,
+; overlay priority, and quit policy are REAL.
+(define (engine-startup-project)
+  (engine-current-project))
+
+(define (engine-launch-project path)
+  ; Reset optional handlers so a previous project's hooks cannot leak across
+  ; project switches, then load the new project's event declarations.
+  (load-file "examples/lib/events.real")
+  (launch-project path))
+
+(define (engine-start)
+  ; Warm the global command choices before the user first opens F1.
+  (engine-command-refresh-menu)
+  (engine-launch-project (engine-startup-project)))
+
+(define (engine-reload-project)
+  (engine-command-refresh-menu)
+  (engine-launch-project (engine-startup-project)))
+
+(define (engine-update)
+  (let ((events (input-events)))
+    (if (engine-command-update)
+        nil
+        (begin
+          ; Dispatch normalized callbacks first (including the default quit
+          ; event). Legacy update remains a one-batch compatibility fallback.
+          (engine-dispatch-input-events events)
+          (if (or (null? events)
+                  (not (engine-project-has-event-hooks?)))
+              (if (callable? update) (update) nil)
+              nil)))))
+
+(define (engine-render)
+  (if (callable? render) (render) nil)
+  (engine-command-render))

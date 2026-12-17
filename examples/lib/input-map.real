@@ -1,0 +1,45 @@
+(define input-actions
+  (quote ((jump   (key KEY-SPACE) (key KEY-UP)   (pad 0 GAMEPAD-A))
+          (move-left  (key KEY-LEFT)  (key KEY-A)  (pad 0 GAMEPAD-DPAD-LEFT))
+          (move-right (key KEY-RIGHT) (key KEY-D) (pad 0 GAMEPAD-DPAD-RIGHT))
+          (move-up    (key KEY-W)     (key KEY-UP)    (pad 0 GAMEPAD-DPAD-UP))
+          (move-down  (key KEY-S)     (key KEY-DOWN)  (pad 0 GAMEPAD-DPAD-DOWN))
+          (cancel     (key KEY-ESCAPE) (key KEY-BACKSPACE) (pad 0 GAMEPAD-BACK))
+          (confirm    (key KEY-ENTER) (key KEY-SPACE) (pad 0 GAMEPAD-START))
+          (interact   (key KEY-E) (mouse MOUSE-LEFT)))))
+
+(define (find-action name map)
+  (if (null? map)
+      nil
+      (if (equal? name (caar map))
+          (cdar map)
+          (find-action name (cdr map)))))
+
+(define (binding-pressed? binding)
+  (let ((type (car binding)))
+    (cond
+      ((equal? type "key")
+       (key-pressed? (cadr binding)))
+      ((equal? type "mouse")
+       (mouse-button-pressed? (cadr binding)))
+      ((equal? type "pad")
+       (gamepad-button-pressed? (cadr binding) (caddr binding)))
+      ((equal? type "axis")
+       (if (equal? (caddr binding) GAMEPAD-LX)
+           (and (> (gamepad-axis (cadr binding) GAMEPAD-LX) (cadddr binding)))
+           (if (equal? (caddr binding) GAMEPAD-LY)
+               (and (> (gamepad-axis (cadr binding) GAMEPAD-LY) (cadddr binding)))
+               #f)))
+      (#t #f))))
+
+(define (action-pressed? name)
+  (let ((bindings (find-action name input-actions)))
+    (if (null? bindings)
+        #f
+        (any-pressed? bindings))))
+
+(define (any-pressed? bindings)
+  (if (null? bindings)
+      #f
+      (or (binding-pressed? (car bindings))
+          (any-pressed? (cdr bindings)))))

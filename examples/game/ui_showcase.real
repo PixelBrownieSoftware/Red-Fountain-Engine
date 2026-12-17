@@ -1,0 +1,210 @@
+; examples/game/ui_showcase.real
+; A visible test of the REAL UI/text layer. Run:
+;   ./build/linux-debug/game examples/game/ui_showcase.real
+;
+; Left column: wrapped and aligned text (left/center/right).
+; Right column: a text field (type, Backspace, Shift+arrows, Ctrl+C/X/V),
+;               a menu (arrows/Enter or click), and a button (click).
+; Bottom: live mouse position, simulation time, click count and focus.
+; Escape quits. Everything here — layout, styling, event policy — is REAL.
+
+(load-file "examples/lib/input.real")
+(load-file "arbiter/real/ui.real")
+(load-file "examples/lib/text-ui.real")
+
+(define showcase (entity-create "ui-showcase"))
+(entity-set showcase "field" (ui-text-field 40))
+(entity-set showcase "selection" (list 0 0))
+(entity-set showcase "focus-field" #t)
+(entity-set showcase "mouse-dragging" #f)
+(entity-set showcase "menu-selected" 0)
+(entity-set showcase "clicks" 0)
+(entity-set showcase "status" "Type in the field; Tab switches focus; Escape quits")
+
+(define (showcase-menu)
+  (list "Actions" (list "Say hello" "Clear field" "Reset counter")))
+
+(define (shift-held?)
+  (or (key-held? KEY-LSHIFT) (key-held? KEY-RSHIFT)))
+
+(define (ctrl-held?)
+  (or (key-held? KEY-LCTRL) (key-held? KEY-RCTRL)))
+
+(define (set-selection selection)
+  (entity-set showcase "selection"
+              (ui-selection-clamp selection
+                                  (string-char-length (car (entity-get showcase "field"))))))
+
+(define (set-caret selection offset)
+  (set-selection (list offset offset)))
+
+(define (activate)
+  (let ((selected (entity-get showcase "menu-selected"))
+        (field (entity-get showcase "field")))
+    (if (= selected 0)
+        (entity-set showcase "status" (string-append "Hello, " (car field)))
+        (if (= selected 1)
+            (begin
+              (entity-set showcase "field" (ui-text-clear field))
+              (set-caret (entity-get showcase "selection") 0)
+              (entity-set showcase "status" "Field cleared"))
+            (begin
+              (entity-set showcase "clicks" 0)
+              (entity-set showcase "status" "Counter reset"))))))
+
+(define (handle-clipboard field selection key)
+  (if (and (ctrl-held?) (= key KEY-C))
+      (begin (ui-copy field selection) #t)
+      (if (and (ctrl-held?) (= key KEY-X))
+          (let ((cut (ui-cut field selection)))
+            (if cut
+                (begin
+                  (entity-set showcase "field" cut)
+                  (set-caret selection (car selection)))
+                (entity-set showcase "status" "Cut failed"))
+            #t)
+          (if (and (ctrl-held?) (= key KEY-V))
+              (let ((pasted (ui-paste field selection)))
+                (if pasted
+                    (begin
+                      (entity-set showcase "field" pasted)
+                      (set-caret selection (car (cdr selection))))
+                    (entity-set showcase "status" "Paste would exceed the field limit"))
+                #t)
+              #f))))
+
+(define (handle-insert-text selection text)
+  (let ((replaced (ui-replace-selection (entity-get showcase "field")
+                                       selection text)))
+    (if replaced
+        (begin
+          (entity-set showcase "field" (car replaced))
+          (set-selection (car (cdr replaced))))
+        (entity-set showcase "status" "Field is full"))))
+
+(define (handle-backspace field selection key)
+  (if (= key KEY-BACKSPACE)
+      (begin
+        (entity-set showcase "field" (ui-text-backspace field))
+        (set-caret selection (car selection)))
+      nil))
+
+(define (handle-move field selection key)
+  (let ((limit (string-char-length (car field)))
+        (start (car selection))
+        (end (car (cdr selection))))
+    (if (= key KEY-LEFT)
+        (if (shift-held?)
+            (set-selection (list start (if (> end 0) (- end 1) 0)))
+            (set-caret selection (if (> start 0) (- start 1) 0))))
+    (if (= key KEY-RIGHT)
+        (if (shift-held?)
+            (set-selection (list start (if (< end limit) (+ end 1) limit)))
+            (set-caret selection (if (< end limit) (+ end 1) limit))))
+    (if (= key KEY-HOME)
+        (set-caret selection 0))
+    (if (= key KEY-END)
+        (set-caret selection limit))))
+
+(define (handle-field-mouse mx my clicked)
+  (if (ui-hit? 640 100 320 32 mx my)
+      (let ((offset (ui-text-offset-at (car (entity-get showcase "field")) 640 320 1 mx))
+            (selection (entity-get showcase "selection")))
+        (if clicked
+            (set-caret selection offset)
+            (if (entity-get showcase "mouse-dragging")
+                (set-selection (list (car selection) offset)))))
+      nil))
+
+(define (on-key-pressed key)
+  (if (= key KEY-ESCAPE) (request-quit))
+  (if (= key KEY-TAB)
+      (begin
+        (entity-set showcase "focus-field" (not (entity-get showcase "focus-field")))
+        (input-text-mode (entity-get showcase "focus-field"))))
+  (if (entity-get showcase "focus-field")
+      (let ((field (entity-get showcase "field"))
+            (selection (entity-get showcase "selection")))
+        (if (not (handle-clipboard field selection key))
+            (begin
+              (handle-backspace field selection key)
+              (handle-move field selection key))))
+      (begin
+        (if (= key KEY-UP)
+            (entity-set showcase "menu-selected"
+              (ui-menu-move (entity-get showcase "menu-selected") 3 "up")))
+        (if (= key KEY-DOWN)
+            (entity-set showcase "menu-selected"
+              (ui-menu-move (entity-get showcase "menu-selected") 3 "down")))))
+  (if (= key KEY-ENTER) (activate)))
+
+(define (on-text-input text)
+  (if (entity-get showcase "focus-field")
+      (handle-insert-text (entity-get showcase "selection") text)))
+
+(define (on-window-exposed)
+  (if (entity-get showcase "focus-field") (input-text-mode #t)))
+
+(define (on-mouse-move mx my)
+  (if (entity-get showcase "focus-field")
+      (handle-field-mouse mx my #f))
+  (let ((hit (ui-menu-hit (showcase-menu) 640 190 320 24 1 mx my)))
+    (if hit (entity-set showcase "menu-selected" hit))))
+
+(define (on-mouse-button-pressed button mx my)
+  (if (= button MOUSE-LEFT)
+      (begin
+        (if (ui-hit? 640 100 320 32 mx my)
+            (begin
+              (entity-set showcase "focus-field" #t)
+              (input-text-mode #t)
+              (entity-set showcase "mouse-dragging" #t)
+              (handle-field-mouse mx my #t))
+            (begin
+              (entity-set showcase "mouse-dragging" #f)
+              (if (not (ui-hit? 640 190 320 72 mx my))
+                  (begin
+                    (entity-set showcase "focus-field" #f)
+                    (input-text-mode #f)))))
+        (let ((hit (ui-menu-hit (showcase-menu) 640 190 320 24 1 mx my)))
+          (if hit (entity-set showcase "menu-selected" hit)))
+        (if (ui-hit? 640 400 160 32 mx my)
+            (begin
+              (entity-set showcase "clicks" (+ (entity-get showcase "clicks") 1))
+              (entity-set showcase "status" "Button clicked"))))))
+
+(define (on-mouse-button-released button mx my)
+  (if (= button MOUSE-LEFT)
+      (entity-set showcase "mouse-dragging" #f)))
+
+(define (update) nil)
+
+(define (render)
+  (ui-draw-label 20 16 "REAL UI showcase — type, click, Tab, arrows, Enter; Escape quits"
+                 640 24 "left" 1 #f)
+  (ui-draw-label 20 64 "Wrapped text (left)" 560 20 "left" 1 #f)
+  (draw-text-box "This paragraph wraps onto several lines because the box is narrow."
+                 20 90 560 64 "left" 1)
+  (ui-draw-label 20 168 "Centered" 560 20 "left" 1 #f)
+  (draw-text-box "short" 20 194 560 32 "center" 1)
+  (ui-draw-label 20 240 "Right-aligned" 560 20 "left" 1 #f)
+  (draw-text-box "right" 20 266 560 32 "right" 1)
+
+  (ui-draw-label 640 64 "Text field (Tab)" 320 20 "left" 1 #f)
+  (ui-draw-selection (car (entity-get showcase "field"))
+                     (entity-get showcase "selection") 640 100 32 1)
+  (ui-draw-text-field (entity-get showcase "field") 640 100 320 32 1
+                      (entity-get showcase "focus-field"))
+  (ui-draw-label 640 156 "Menu (arrows/Enter or click)" 320 20 "left" 1 #f)
+  (ui-draw-menu (showcase-menu) (entity-get showcase "menu-selected")
+                640 190 320 24 1)
+  (ui-draw-button 640 400 160 32 "Click me" 1)
+
+  (let ((pos (renderer-mouse-pos)))
+    (let ((info (string-append
+                  "mouse " (write-to-string (car pos)) ","
+                  (write-to-string (car (cdr pos)))
+                  "   clicks " (write-to-string (entity-get showcase "clicks"))
+                  "   focus " (if (entity-get showcase "focus-field") "field" "menu"))))
+      (ui-draw-label 20 660 info 1200 20 "left" 1 #f)))
+  (ui-draw-label 20 300 (entity-get showcase "status") 1200 20 "left" 1 #f))

@@ -1,0 +1,72 @@
+; Reusable enum models: a validated list of (value label) options and
+; helpers for lookup, labels, clamping and cyclic navigation.
+
+(define (enums-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (enums-proper-list? (cdr value)))
+        (else #f)))
+
+(define (enums-nonempty-string? value)
+  (and (string? value) (> (string-byte-length value) 0)))
+
+(define (enums-list-in? value items)
+  (cond ((null? items) #f)
+        ((equal? value (car items)) #t)
+        (else (enums-list-in? value (cdr items)))))
+
+(define (enums-option value label)
+  (if (and (enums-nonempty-string? value)
+           (enums-nonempty-string? label))
+      (list value label)
+      (error "Enums: option needs non-empty value and label strings")))
+
+(define (enums-valid? options)
+  (and (enums-proper-list? options)
+       (enums-valid-records? options nil)))
+
+(define (enums-valid-records? options seen)
+  (cond
+    ((null? options) #t)
+    ((not (and (enums-proper-list? (car options))
+               (= (length (car options)) 2)
+               (enums-nonempty-string? (nth 0 (car options)))
+               (enums-nonempty-string? (nth 1 (car options)))
+               (not (enums-list-in? (nth 0 (car options)) seen))))
+     #f)
+    (else (enums-valid-records? (cdr options)
+            (cons (nth 0 (car options)) seen)))))
+
+(define (enums-index options value)
+  (cond
+    ((null? options) nil)
+    ((equal? value (nth 0 (car options))) 0)
+    (else
+      (let ((rest (enums-index (cdr options) value)))
+        (if (null? rest) nil (+ rest 1))))))
+
+(define (enums-has? options value)
+  (not (null? (enums-index options value))))
+
+(define (enums-label options value)
+  (let ((index (enums-index options value)))
+    (if (null? index)
+        (if (string? value) value "")
+        (nth 1 (nth index options)))))
+
+(define (enums-value-at options index)
+  (cond
+    ((null? options) nil)
+    ((< index 0) (nth 0 (car options)))
+    ((>= index (length options)) (nth 0 (car options)))
+    (else (nth 0 (nth index options)))))
+
+(define (enums-values options)
+  (map (lambda (option) (nth 0 option)) options))
+
+(define (enums-step options value direction)
+  (if (null? options)
+      value
+      (let ((index (enums-index options value)))
+        (if (null? index)
+            (enums-value-at options (if (< direction 0) -1 0))
+            (enums-value-at options (+ index direction))))))

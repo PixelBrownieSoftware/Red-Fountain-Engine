@@ -1,0 +1,336 @@
+; REALITY document model and editing helpers, written in REAL.
+; Load examples/lib/source.real, examples/lib/input.real/ui.real/text-ui.real first
+; when using the interactive parts. This file itself needs only the REAL runtime
+; and file-I/O primitives.
+
+(load-file "examples/lib/source.real")
+
+(define (reality-clamp value low high)
+  (if (< value low)
+      low
+      (if (> value high) high value)))
+
+(define (reality-path-string path)
+  (if (string? path) path ""))
+
+(define (reality-validate-source source)
+  (try-eval (list 'source-forms source)))
+
+(define (reality-result-ok? result)
+  (and (pair? result) (equal? (car result) #t)))
+
+(define (reality-result-message result)
+  (if (reality-result-ok? result)
+      (let ((value (nth 1 result)))
+        (if (null? value)
+            "nil"
+            (write-data value)))
+      (let ((message (nth 1 result))
+            (line (nth 4 result))
+            (column (nth 5 result)))
+        (if (and (number? line) (> line 0))
+            (string-append message
+              " (line " (write-to-string line)
+              ", column " (write-to-string column) ")")
+            message))))
+
+(define (reality-document path)
+  (let ((doc (entity-create "reality-document")))
+    (begin
+      (entity-set doc "kind" "reality-document")
+      (entity-set doc "path" (reality-path-string path))
+      (entity-set doc "source" "")
+      (entity-set doc "clean-source" "")
+      (entity-set doc "selected" 0)
+      (entity-set doc "cursor" 0)
+      (entity-set doc "undo" nil)
+      (entity-set doc "redo" nil)
+      (entity-set doc "status" "")
+      (entity-set doc "last-result" nil)
+      (entity-set doc "exists" #f)
+      doc)))
+
+(define (reality-doc-valid? doc)
+  (reality-result-ok? (reality-validate-source (entity-get doc "source"))))
+
+(define (reality-doc-syntax-result doc)
+  (reality-validate-source (entity-get doc "source")))
+
+(define (reality-doc-form-count doc)
+  (let ((result (try-eval (list 'source-count (entity-get doc "source")))))
+    (if (reality-result-ok? result) (nth 1 result) 0)))
+
+(define (reality-doc-spans doc)
+  (try-eval (list 'source-forms (entity-get doc "source"))))
+
+(define (reality-doc-tree doc)
+  (try-eval (list 'source-tree (entity-get doc "source"))))
+
+(define (reality-doc-dirty? doc)
+  (not (equal? (entity-get doc "source")
+               (entity-get doc "clean-source"))))
+
+(define (reality-doc-cursor-clamp doc value)
+  (let ((length (string-byte-length (entity-get doc "source"))))
+    (reality-clamp value 0 length)))
+
+(define (reality-doc-selected-clamp doc value)
+  (let ((count (reality-doc-form-count doc)))
+    (reality-clamp value 0 (if (= count 0) 0 (- count 1)))))
+
+(define (reality-doc-open path)
+  (let ((doc (reality-document path)))
+    (if (file-exists? path)
+        (let ((source (file-read path)))
+          (if (string? source)
+              (let ((validation (reality-validate-source source)))
+                (begin
+                  (entity-set doc "source" source)
+                  (entity-set doc "clean-source" source)
+                  (entity-set doc "exists" #t)
+                  (entity-set doc "status"
+                    (if (reality-result-ok? validation)
+                        (string-append "Opened " path)
+                        (string-append "Syntax error: "
+                          (reality-result-message validation))))
+                  doc))
+              (begin
+                (entity-set doc "status" "Could not read file")
+                doc)))
+        (begin
+          (entity-set doc "status" "New file")
+          doc))))
+
+(define (reality-doc-remember doc)
+  (let ((snapshot (list (entity-get doc "source")
+                        (entity-get doc "selected")
+                        (entity-get doc "cursor"))))
+    (entity-set doc "undo" (cons snapshot (entity-get doc "undo")))
+    (entity-set doc "redo" nil)))
+
+(define (reality-doc-commit doc new-source selected cursor status)
+  (let ((validation (reality-validate-source new-source)))
+    (if (not (reality-result-ok? validation))
+        (begin
+          (entity-set doc "last-result" validation)
+          (entity-set doc "status"
+            (string-append "Syntax error: " (reality-result-message validation)))
+          #f)
+        (begin
+          (reality-doc-remember doc)
+          (entity-set doc "source" new-source)
+          (let ((safe-selected (reality-clamp selected 0
+                                (let ((count (source-count new-source)))
+                                  (if (= count 0) 0 (- count 1))))))
+            (entity-set doc "selected" safe-selected))
+          (let ((length (string-byte-length new-source)))
+            (entity-set doc "cursor" (reality-clamp cursor 0 length)))
+          (entity-set doc "status" status)
+          (entity-set doc "last-result" (list #t status))
+          #t))))
+
+(define (reality-doc-set-source doc source)
+  (reality-doc-commit doc source
+    (entity-get doc "selected")
+    (entity-get doc "cursor")
+    "Source updated"))
+
+(define (reality-doc-set-cursor doc offset)
+  (entity-set doc "cursor" (reality-doc-cursor-clamp doc offset))
+  (entity-get doc "cursor"))
+
+(define (reality-doc-select doc index)
+  (let ((clamped (reality-doc-selected-clamp doc index)))
+    (entity-set doc "selected" clamped)
+    (let ((spans-result (reality-doc-spans doc)))
+      (if (reality-result-ok? spans-result)
+          (let ((spans (nth 1 spans-result)))
+            (if (< clamped (length spans))
+                (let ((span (nth clamped spans)))
+                  (entity-set doc "cursor" (reality-clamp (nth 0 span) 0
+                    (string-byte-length (entity-get doc "source"))))
+                  (entity-get doc "cursor"))
+                (entity-get doc "cursor")))
+          (entity-get doc "cursor")))))
+
+(define (reality-doc-select-next doc)
+  (reality-doc-select doc (+ (entity-get doc "selected") 1)))
+
+(define (reality-doc-select-prev doc)
+  (reality-doc-select doc (- (entity-get doc "selected") 1)))
+
+(define (reality-doc-selected-form-text doc)
+  (let ((text-result (try-eval (list 'source-form-text
+                                (entity-get doc "source")
+                                (entity-get doc "selected")))))
+    (if (reality-result-ok? text-result)
+        (let ((value (nth 1 text-result)))
+          (if (null? value) "" value))
+        "")))
+
+(define (reality-doc-replace-form doc index expression)
+  (let ((new-source (source-replace-form
+                      (entity-get doc "source") index expression)))
+    (if (equal? new-source (entity-get doc "source"))
+        (begin
+          (entity-set doc "status" "Could not replace expression")
+          #f)
+        (reality-doc-commit doc new-source index 0 "Expression replaced"))))
+
+(define (reality-doc-insert-after doc index expression)
+  (let ((source (entity-get doc "source")))
+    (let ((new-source (source-insert-after source index expression)))
+      (let ((new-selected (if (= (source-count source) 0) 0 (+ index 1))))
+        (reality-doc-commit doc new-source new-selected 0 "Expression inserted")))))
+
+(define (reality-doc-delete-form doc index)
+  (let ((source (entity-get doc "source")))
+    (if (null? (source-forms source))
+        (begin
+          (entity-set doc "status" "No expression to delete")
+          #f)
+        (let ((new-source (source-delete-form source index)))
+          (reality-doc-commit doc new-source index 0 "Expression deleted")))))
+
+(define (reality-doc-replace-node doc node expression)
+  (let ((new-source (source-replace-node
+                      (entity-get doc "source") node expression)))
+    (reality-doc-commit doc new-source
+      (entity-get doc "selected")
+      (entity-get doc "cursor")
+      "Node replaced")))
+
+(define (reality-doc-undo doc)
+  (let ((undo (entity-get doc "undo")))
+    (if (null? undo)
+        (begin
+          (entity-set doc "status" "Nothing to undo")
+          #f)
+        (let ((snapshot (car undo)))
+          (begin
+            (entity-set doc "redo"
+              (cons (list (entity-get doc "source")
+                          (entity-get doc "selected")
+                          (entity-get doc "cursor"))
+                    (entity-get doc "redo")))
+            (entity-set doc "undo" (cdr undo))
+            (entity-set doc "source" (nth 0 snapshot))
+            (entity-set doc "selected" (nth 1 snapshot))
+            (entity-set doc "cursor" (nth 2 snapshot))
+            (entity-set doc "status" "Undo")
+            #t)))))
+
+(define (reality-doc-redo doc)
+  (let ((redo (entity-get doc "redo")))
+    (if (null? redo)
+        (begin
+          (entity-set doc "status" "Nothing to redo")
+          #f)
+        (let ((snapshot (car redo)))
+          (begin
+            (entity-set doc "undo"
+              (cons (list (entity-get doc "source")
+                          (entity-get doc "selected")
+                          (entity-get doc "cursor"))
+                    (entity-get doc "undo")))
+            (entity-set doc "redo" (cdr redo))
+            (entity-set doc "source" (nth 0 snapshot))
+            (entity-set doc "selected" (nth 1 snapshot))
+            (entity-set doc "cursor" (nth 2 snapshot))
+            (entity-set doc "status" "Redo")
+            #t)))))
+
+(define (reality-doc-save doc)
+  (let ((path (entity-get doc "path")))
+    (if (= (string-byte-length path) 0)
+        (begin
+          (entity-set doc "status" "No file path")
+          #f)
+        (let ((written (file-write path (entity-get doc "source"))))
+          (if written
+              (begin
+                (entity-set doc "clean-source" (entity-get doc "source"))
+                (entity-set doc "exists" #t)
+                (entity-set doc "status" (string-append "Saved " path))
+                #t)
+              (begin
+                (entity-set doc "status" "Could not save file")
+                #f))))))
+
+(define (reality-doc-save-as doc path)
+  (begin
+    (entity-set doc "path" (reality-path-string path))
+    (reality-doc-save doc)))
+
+(define (reality-doc-reload doc)
+  (let ((path (entity-get doc "path")))
+    (if (not (file-exists? path))
+        (begin
+          (entity-set doc "status" "File does not exist")
+          #f)
+        (let ((source (file-read path)))
+          (if (not (string? source))
+              (begin
+                (entity-set doc "status" "Could not read file")
+                #f)
+              (let ((validation (reality-validate-source source)))
+                (if (not (reality-result-ok? validation))
+                    (begin
+                      (entity-set doc "status"
+                        (string-append "Syntax error: "
+                          (reality-result-message validation)))
+                      #f)
+                    (begin
+                      (entity-set doc "source" source)
+                      (entity-set doc "clean-source" source)
+                      (entity-set doc "exists" #t)
+                      (entity-set doc "status" (string-append "Reloaded " path))
+                      #t))))))))
+
+(define (reality-eval-text doc text)
+  (let ((result (try-eval-global (list 'load-string-global text))))
+    (entity-set doc "last-result" result)
+    (entity-set doc "status" (string-append "Eval: " (reality-result-message result)))
+    result))
+
+(define (reality-doc-eval-selected doc)
+  (let ((text (reality-doc-selected-form-text doc)))
+    (if (= (string-byte-length text) 0)
+        (begin
+          (entity-set doc "status" "No expression selected")
+          (list #f "No expression selected" "runtime" "" 0 0))
+        (reality-eval-text doc text))))
+
+(define (reality-doc-eval-all doc)
+  (reality-eval-text doc (entity-get doc "source")))
+
+(define (reality-repl-create)
+  (let ((repl (entity-create "reality-repl")))
+    (begin
+      (entity-set repl "kind" "reality-repl")
+      (entity-set repl "history" nil)
+      (entity-set repl "status" "")
+      (entity-set repl "last-result" nil)
+      repl)))
+
+(define (reality-repl-record repl text result)
+  (begin
+    (entity-set repl "last-result" result)
+    (entity-set repl "history"
+      (cons (list text result) (entity-get repl "history")))
+    (entity-set repl "status" (reality-result-message result))
+    result))
+
+(define (reality-repl-eval repl text)
+  (reality-repl-record repl text
+    (try-eval-global (list 'load-string-global text))))
+
+(define (reality-repl-clear repl)
+  (begin
+    (entity-set repl "history" nil)
+    (entity-set repl "last-result" nil)
+    (entity-set repl "status" "")
+    #t))
+
+(define (reality-repl-history repl)
+  (reverse (entity-get repl "history")))

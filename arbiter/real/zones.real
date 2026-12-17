@@ -1,0 +1,173 @@
+; Reusable named groupings of locations: zones (formerly "super rooms").
+; A zone record is (id label members), where members is a list of location ids.
+; Zones are pure data so stories and editors can share validation and lookup.
+
+(define (zones-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (zones-proper-list? (cdr value)))
+        (else #f)))
+
+(define (zones-nonempty-string? value)
+  (and (string? value) (> (string-byte-length value) 0)))
+
+(define (zones-list-in? value items)
+  (cond ((null? items) #f)
+        ((equal? value (car items)) #t)
+        (else (zones-list-in? value (cdr items)))))
+
+(define (zones-members-valid? members seen)
+  (cond
+    ((not (zones-proper-list? members)) #f)
+    ((null? members) #t)
+    ((not (zones-nonempty-string? (car members))) #f)
+    ((zones-list-in? (car members) seen) #f)
+    (else (zones-members-valid? (cdr members)
+            (cons (car members) seen)))))
+
+(define (zones-record-valid? zone)
+  (and (zones-proper-list? zone)
+       (= (length zone) 3)
+       (zones-nonempty-string? (nth 0 zone))
+       (zones-nonempty-string? (nth 1 zone))
+       (zones-members-valid? (nth 2 zone) nil)))
+
+(define (zones-zone id label members)
+  (let ((zone (list id label members)))
+    (if (zones-record-valid? zone)
+        zone
+        (error "Zones: invalid zone record"))))
+
+(define (zones-id zone) (nth 0 zone))
+(define (zones-label-of zone) (nth 1 zone))
+(define (zones-members-of zone) (nth 2 zone))
+
+(define (zones-find zones id)
+  (cond
+    ((null? zones) nil)
+    ((equal? id (nth 0 (car zones))) (car zones))
+    (else (zones-find (cdr zones) id))))
+
+(define (zones-label zones id)
+  (let ((zone (zones-find zones id)))
+    (if (null? zone) id (nth 1 zone))))
+
+(define (zones-members zones id)
+  (let ((zone (zones-find zones id)))
+    (if (null? zone) nil (nth 2 zone))))
+
+(define (zones-ids zones)
+  (if (null? zones)
+      nil
+      (cons (nth 0 (car zones)) (zones-ids (cdr zones)))))
+
+(define (zones-location-in-zone? zones zone-id location-id)
+  (and (zones-list-in? location-id (zones-members zones zone-id)) #t))
+
+(define (zones-zone-for zones location-id)
+  (cond
+    ((null? zones) nil)
+    ((zones-list-in? location-id (nth 2 (car zones)))
+     (nth 0 (car zones)))
+    (else (zones-zone-for (cdr zones) location-id))))
+
+(define (zones-default location-ids)
+  (list (zones-zone "default" "Default" location-ids)))
+
+(define (zones-remove-location-from-zone zone location-id)
+  (let ((members (filter
+                   (lambda (id) (not (equal? id location-id)))
+                   (nth 2 zone))))
+    (list (nth 0 zone) (nth 1 zone) members)))
+
+(define (zones-remove-location zones location-id)
+  (if (null? zones)
+      nil
+      (cons (zones-remove-location-from-zone (car zones) location-id)
+            (zones-remove-location (cdr zones) location-id))))
+
+(define (zones-append-member zones zone-id location-id)
+  (if (null? zones)
+      (list (zones-zone zone-id zone-id (list location-id)))
+      (let ((zone (car zones)))
+        (if (equal? zone-id (nth 0 zone))
+            (cons (list (nth 0 zone) (nth 1 zone)
+                        (append (nth 2 zone) (list location-id)))
+                  (cdr zones))
+            (cons zone (zones-append-member (cdr zones) zone-id location-id))))))
+
+(define (zones-assign zones zone-id location-id)
+  (if (not (zones-nonempty-string? zone-id))
+      (error "Zones: zone id must be non-empty text")
+      (zones-append-member
+        (zones-remove-location zones location-id)
+        zone-id location-id)))
+
+(define (zones-shape-problem zones seen-ids seen-members)
+  (cond
+    ((not (zones-proper-list? zones)) "Zones must be a proper list.")
+    ((null? zones) nil)
+    ((not (zones-record-valid? (car zones)))
+     (string-append "Invalid zone record: " (write-data (car zones))))
+    ((zones-list-in? (nth 0 (car zones)) seen-ids)
+     (string-append "Duplicate zone id: " (nth 0 (car zones))))
+    (else
+      (let ((zone (car zones)))
+        (let ((member-problem
+                (zones-member-ref-problem zone (nth 2 zone)
+                  seen-members nil)))
+          (if (not (null? member-problem))
+              member-problem
+              (zones-shape-problem (cdr zones)
+                (cons (nth 0 zone) seen-ids)
+                (append (nth 2 zone) seen-members))))))))
+
+(define (zones-member-ref-problem zone members seen-zone seen-local)
+  (cond
+    ((null? members) nil)
+    ((zones-list-in? (car members) seen-local)
+     (string-append "Zone " (nth 0 zone)
+                    " lists duplicate member: " (car members)))
+    ((zones-list-in? (car members) seen-zone)
+     (string-append "Location belongs to more than one zone: "
+                    (car members)))
+    (else (zones-member-ref-problem zone (cdr members)
+            seen-zone (cons (car members) seen-local)))))
+
+(define (zones-unassigned-problem location-ids zones)
+  (cond
+    ((null? location-ids) nil)
+    ((null? (zones-zone-for zones (car location-ids)))
+     (string-append "Location is not assigned to a zone: "
+                    (car location-ids)))
+    (else (zones-unassigned-problem (cdr location-ids) zones))))
+
+(define (zones-problem zones location-ids)
+  (let ((shape (zones-shape-problem zones nil nil)))
+    (if (not (null? shape))
+        shape
+        (if (null? zones)
+            "At least one zone is required."
+            (let ((unknown
+                    (zones-unknown-member-problem zones location-ids)))
+              (if (not (null? unknown))
+                  unknown
+                  (zones-unassigned-problem location-ids zones)))))))
+
+(define (zones-unknown-member-problem zones location-ids)
+  (if (null? zones)
+      nil
+      (let ((problem
+              (zones-check-members-in-list (nth 0 (car zones))
+                (nth 2 (car zones)) location-ids)))
+        (if (not (null? problem))
+            problem
+            (zones-unknown-member-problem (cdr zones) location-ids)))))
+
+(define (zones-check-members-in-list zone-id members location-ids)
+  (cond
+    ((null? members) nil)
+    ((not (zones-list-in? (car members) location-ids))
+     (string-append "Zone " zone-id " has unknown location: "
+                    (car members)))
+    (else (zones-check-members-in-list zone-id (cdr members)
+            location-ids))))

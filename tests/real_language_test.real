@@ -1,0 +1,401 @@
+; Headless checks for the REAL language foundation.
+; Run: ./build/game --headless --ticks 1 tests/real_language_test.real
+
+(define (real-test-check condition message)
+  (if condition #t (error message)))
+
+(define (real-test-sum-list xs)
+  (if (null? xs)
+      0
+      (+ (car xs) (real-test-sum-list (cdr xs)))))
+
+(define (real-test-sum-all &rest xs)
+  (real-test-sum-list xs))
+
+(define (real-test-loop n acc)
+  (if (= n 0) acc (real-test-loop (- n 1) (+ acc 1))))
+
+(define (real-test-optional a &optional (b 10) c)
+  (list a b c))
+
+(define (real-test-destructure (a b) &optional (c (+ a b)))
+  (+ a b c))
+
+(defmacro (real-test-destructure-macro (a b) value)
+  `(+ ,a ,b ,value))
+
+(define-syntax real-test-when2
+  (syntax-rules ()
+    ((real-test-when2 test body ...)
+     (if test (begin body ...) nil))))
+
+(define-syntax real-test-swap!
+  (syntax-rules ()
+    ((real-test-swap! a b)
+     (let ((tmp a))
+       (set! a b)
+       (set! b tmp)))))
+
+(define-syntax real-test-literal
+  (syntax-rules (else)
+    ((real-test-literal else value) value)
+    ((real-test-literal test value) (if test value 0))))
+
+(define (real-test-hygiene-helper x) (+ x 1))
+
+(define-syntax real-test-hygiene-call
+  (syntax-rules ()
+    ((real-test-hygiene-call value) (real-test-hygiene-helper value))))
+
+(define-syntax real-test-hygiene-add
+  (syntax-rules ()
+    ((real-test-hygiene-add a b) (+ a b))))
+
+(define-module real-test-util (export double add)
+  (define (helper x) (* x 2))
+  (define (double x) (helper x))
+  (define (add x y) (+ x y)))
+
+(define-module real-test-outer (export (inner.double twice))
+  (define-module inner (export double)
+    (define (double x) (* x 2))))
+
+(defmacro (real-test-when test &rest body)
+  `(if ,test (begin ,@body) nil))
+
+(define-macro (real-test-inc value)
+  `(+ ,value 1))
+
+(defmacro real-test-double (value)
+  `(* ,value 2))
+
+(defmacro (real-test-square-temp expression)
+  (let ((name (gensym "tmp")))
+    `(let ((,name ,expression))
+       (* ,name ,name))))
+
+(define (update)
+  ;; let* permits sequential sibling bindings; let remains parallel.
+  (real-test-check
+    (= (let* ((a 2) (b (+ a 1)) (c (* b 3))) c) 9)
+    "let* did not support sequential sibling bindings")
+  (real-test-check
+    (= (let ((a 2))
+         (let ((b (+ a 1))) b))
+       3)
+    "nested parallel let changed meaning")
+
+  ;; cond clauses may contain multiple result expressions.
+  (let ((state (entity-create "cond-state")))
+    (real-test-check
+      (= (cond
+           ((= 1 1)
+            (entity-set state "a" 4)
+            (entity-set state "b" 5)
+            (+ (entity-get state "a") (entity-get state "b")))
+           (else 0))
+         9)
+      "cond did not evaluate multiple clause expressions")
+    (real-test-check
+      (= (entity-get state "a") 4)
+      "cond clause effects were not applied"))
+
+  ;; Quasiquote, unquote and unquote-splicing.
+  (real-test-check
+    (equal? `(a ,(+ 1 2) c) '(a 3 c))
+    "quasiquote/unquote failed")
+  (let ((values (list 1 2)))
+    (real-test-check
+      (equal? `(a ,@values b) '(a 1 2 b))
+      "quasiquote unquote-splicing failed"))
+  (real-test-check
+    (equal? `(a `(b ,(+ 1 2))) '(a (quasiquote (b (unquote (+ 1 2))))))
+    "nested quasiquote failed")
+
+  ;; Macros: both definition spellings, rest arguments, quasiquote expansion,
+  ;; macroexpand, and gensym. Core macros are loaded from REAL source.
+  (real-test-check (= (when #t 4) 4) "bootstrap when macro failed")
+  (real-test-check (= (unless #f 5) 5) "bootstrap unless macro failed")
+  (real-test-check (= (real-test-inc 4) 5) "define-macro expansion failed")
+  (real-test-check (= (real-test-double 5) 10) "defmacro name/list form failed")
+  (let ((state (entity-create "macro-state")))
+    (real-test-when #t
+      (entity-set state "count" 1)
+      (entity-set state "count" (+ (entity-get state "count") 2))
+      (+ (entity-get state "count") 1))
+    (real-test-check (= (entity-get state "count") 3)
+                     "defmacro with &rest body did not expand"))
+  (real-test-check
+    (equal? (macroexpand '(real-test-inc 4)) '(+ 4 1))
+    "macroexpand did not return the expansion")
+  (real-test-check (= (real-test-square-temp (+ 1 2)) 9)
+                   "gensym macro with shadow-free temporary failed")
+  (real-test-check
+    (not (equal? (gensym) (gensym)))
+    "gensym did not produce unique symbols")
+
+  ;; Variadic &rest parameters, apply, eval and read-data.
+  (real-test-check (= (real-test-sum-all 1 2 3) 6)
+                   "&rest function arguments failed")
+  (real-test-check (= (real-test-sum-all) 0)
+                   "&rest zero extra arguments failed")
+  (real-test-check (equal? (real-test-optional 1) (list 1 10 nil))
+                   "&optional defaults failed")
+  (real-test-check (equal? (real-test-optional 1 2 3) (list 1 2 3))
+                   "&optional supplied arguments failed")
+  (real-test-check (= (real-test-destructure '(2 3)) 10)
+                   "required destructuring/default expression failed")
+  (let ((left 4) (right 5))
+    (real-test-check (= (real-test-destructure-macro (left right) 6) 15)
+                     "macro parameter destructuring failed"))
+  (real-test-check (= (apply + (list 1 2 3)) 6)
+                   "apply failed")
+  (real-test-check (= (eval '(+ 2 3)) 5)
+                   "eval did not evaluate a quoted form")
+  (real-test-check (= (eval (read-data "(+ 4 5)")) 9)
+                   "read-data/eval failed")
+
+  ;; Local macro expansion uses the current lexical environment.
+  (let ((inside (let ((base 10))
+                  (defmacro (local-add x) `(+ ,x ,base))
+                  (local-add 5))))
+    (real-test-check (= inside 15)
+                     "local macro did not capture its environment"))
+
+  ;; set! updates lexical bindings; letrec supports local recursion.
+  (let ((counter 0))
+    (let ((inc (lambda () (set! counter (+ counter 1)))))
+      (inc)
+      (inc)
+      (real-test-check (= counter 2) "set! did not update a lexical binding")
+      (real-test-check (= (set! counter 9) 9) "set! did not return its value")))
+  (real-test-check
+    (= (letrec ((fact (lambda (n) (if (= n 0) 1 (* n (fact (- n 1)))))))
+         (fact 5))
+       120)
+    "letrec did not allow local recursion")
+  (real-test-check
+    (letrec ((even? (lambda (n) (if (= n 0) #t (odd? (- n 1)))))
+             (odd? (lambda (n) (if (= n 0) #f (even? (- n 1))))))
+      (and (even? 10) (odd? 7)))
+    "letrec did not support mutual recursion")
+
+  ;; syntax-rules: pattern matching, ellipsis, literals and binder hygiene.
+  (real-test-check
+    (= (real-test-when2 #t 4 5) 5)
+    "syntax-rules literal/ellipsis macro failed")
+  (real-test-check
+    (equal? (real-test-literal else 7) 7)
+    "syntax-rules literal pattern failed")
+  (let ((tmp 1) (other 2))
+    (real-test-swap! tmp other)
+    (real-test-check
+      (equal? (list tmp other) (list 2 1))
+      "syntax-rules introduced a capturing temporary"))
+  (real-test-check
+    (equal? (macroexpand '(real-test-literal else 7)) 7)
+    "syntax-rules macroexpand failed")
+  (let ((real-test-hygiene-helper (lambda (x) 99)))
+    (real-test-check (= (real-test-hygiene-call 5) 6)
+                     "syntax-rules free identifier was captured by a local binding"))
+  (real-test-check
+    (= (let ((+ (lambda (a b) 0))) (real-test-hygiene-add 2 3)) 5)
+    "syntax-rules free identifier was captured by an operator shadow")
+  (real-test-check
+    (= (let ((base 10))
+         (define-syntax real-test-hygiene-local
+           (syntax-rules ()
+             ((real-test-hygiene-local x) (+ x base))))
+         (let ((base 100)) (real-test-hygiene-local 5)))
+       15)
+    "syntax-rules did not resolve free identifiers at the definition site")
+
+  ;; Conditions and restarts.
+  (real-test-check
+    (= (catch 'tag (lambda () (throw 'tag 5))) 5)
+    "catch/throw failed")
+  (real-test-check
+    (equal? (catch-result 'tag (lambda () 7)) (list #t 7))
+    "catch-result normal completion failed")
+  (real-test-check
+    (= (restart-case (+ 1 2) (use-value (v) v)) 3)
+    "restart-case normal completion failed")
+  (real-test-check
+    (= (restart-case (invoke-restart 'use-value 42)
+         (use-value (v) v))
+       42)
+    "restart-case recovery failed")
+  (real-test-check
+    (= (restart-case (invoke-restart 'second 9)
+         (first (v) 1)
+         (second (v) v))
+       9)
+    "nested restart propagation failed")
+  (let ((uncaught (try-eval '(throw 'unhandled 1))))
+    (real-test-check (equal? (nth 0 uncaught) #f)
+                     "uncaught throw was not caught as an error")
+    (real-test-check (equal? (nth 1 uncaught) "Uncaught thrown condition")
+                     "uncaught throw message was wrong")
+    (real-test-check (equal? (nth 2 uncaught) "condition")
+                     "uncaught throw kind was wrong"))
+
+  ;; Namespaced modules: exports are qualified; private helpers stay hidden.
+  (real-test-check (= (real-test-util.double 4) 8)
+                   "module exported function failed")
+  (real-test-check (= (real-test-util.add 2 3) 5)
+                   "module second export failed")
+  (real-test-check
+    (equal? (nth 0 (try-eval '(real-test-util.helper 1))) #f)
+    "module private helper leaked into the global namespace")
+  (real-test-check (= (real-test-outer.twice 6) 12)
+                   "nested module re-export alias failed")
+  (real-test-check
+    (equal? (nth 0 (try-eval '(real-test-outer.inner.double 2))) #f)
+    "nested module internal name leaked")
+
+  ;; Safe evaluation works without poisoning the surrounding evaluation.
+  (let ((ok (try-eval '(+ 1 2))))
+    (real-test-check (equal? (nth 0 ok) #t)
+                     "try-eval success flag failed")
+    (real-test-check (= (nth 1 ok) 3)
+                     "try-eval success value failed"))
+  (let ((failed (try-eval '(error "boom"))))
+    (real-test-check (equal? (nth 0 failed) #f)
+                     "try-eval failure flag failed")
+    (real-test-check (equal? (nth 1 failed) "boom")
+                     "try-eval did not capture the error message")
+    (real-test-check (equal? (nth 2 failed) "runtime")
+                     "try-eval did not report the error kind"))
+  (let ((syntax (try-eval '(load-string "("))))
+    (real-test-check (equal? (nth 0 syntax) #f)
+                     "syntax error was not caught")
+    (real-test-check (equal? (nth 2 syntax) "syntax")
+                     "syntax error kind was wrong")
+    (real-test-check (> (nth 4 syntax) 0)
+                     "syntax error line was not reported")
+    (real-test-check (> (nth 5 syntax) 0)
+                     "syntax error column was not reported"))
+  (let ((located (try-eval '(load-string "(+ 1 2)\n(error \"boom\")"))))
+    (real-test-check (equal? (nth 0 located) #f)
+                     "load-string runtime error was not caught")
+    (real-test-check (equal? (nth 2 located) "eval")
+                     "load-string error kind was wrong")
+    (real-test-check (equal? (nth 3 located) "<string>")
+                     "load-string error file was wrong")
+    (real-test-check (= (nth 4 located) 2)
+                     "load-string error line was wrong"))
+  (let ((nested (try-eval '(load-string "(+ 1\n   (car 5))"))))
+    (real-test-check (equal? (nth 0 nested) #f)
+                     "nested runtime error was not caught")
+    (real-test-check (= (nth 4 nested) 2)
+                     "nested runtime error line was wrong")
+    (real-test-check (= (nth 5 nested) 4)
+                     "nested runtime error column was wrong"))
+  (let ((unbound (try-eval '(set! not-defined 1))))
+    (real-test-check (equal? (nth 0 unbound) #f)
+                     "set! on an unbound symbol should fail"))
+  (real-test-check (= (load-string "(define x 10) (+ x 5)") 15)
+                   "load-string did not evaluate multiple forms")
+  (real-test-check (= (length (read-all "(+ 1 2) (+ 3 4)")) 2)
+                   "read-all did not return all forms")
+  (real-test-check (equal? (map eval (read-all "(+ 1 2) (+ 3 4)"))
+                           (list 3 7))
+                   "read-all/eval pipeline failed")
+  (real-test-check (macro? real-test-inc)
+                   "macro? did not recognize a macro")
+  (real-test-check (not (macro? (lambda (x) x)))
+                   "macro? misidentified a function")
+  (real-test-check (special-form? 'let)
+                   "special-form? did not recognize let")
+  (real-test-check (not (special-form? 'when))
+                   "special-form? misidentified a macro")
+  (real-test-check (not (null? (special-forms)))
+                   "special-forms returned no names")
+  (real-test-check (not (null? (bindings)))
+                   "bindings returned no visible names")
+
+  ;; REAL macro library: case, do, let-values and assertions.
+  (real-test-check
+    (= (case (+ 1 2) ((1 2) 10) ((3 4) 30) (else 0)) 30)
+    "case macro failed")
+  (real-test-check
+    (= (do ((i 0 (+ i 1)) (sum 0 (+ sum i)))
+           ((= i 5) sum))
+       10)
+    "do macro failed")
+  (real-test-check
+    (= (let-values (((a b) (values 3 4))
+                    ((c) (values 5)))
+         (+ a b c))
+       12)
+    "let-values macro failed")
+  (real-test-check
+    (= (call-with-values (lambda () (values 2 3)) +) 5)
+    "call-with-values failed")
+  (real-test-check
+    (= (let-destructure (((a b) (list 6 7)))
+         (+ a b))
+       13)
+    "let-destructure macro failed")
+  (real-test-check (assert-equal (+ 1 2) 3)
+                   "assert-equal macro failed")
+  (let ((local-value 7))
+    (real-test-check
+      (= (guard (lambda (result)
+                  (if (nth 0 result) (nth 1 result) -1))
+           (+ local-value 1))
+         8)
+      "guard macro failed on success or lost lexical scope")
+    (real-test-check
+      (= (guard (lambda (result)
+                  (if (nth 0 result) (nth 1 result) 99))
+           (error "guard boom"))
+         99)
+      "guard macro failed on error"))
+
+  ;; Recursion is bounded with a structured error rather than a crash.
+  (real-test-check
+    (equal? (list? (read-data "(a . b)")) #t)
+    "read-data dotted pair failed")
+  (real-test-check
+    (equal? (write-data (read-data "(a . b)")) "(a . b)")
+    "dotted pair serializer failed")
+  (real-test-check
+    (equal? (cdr (read-data "(a . b)")) 'b)
+    "dotted pair reader did not build a cons tail")
+  (real-test-check
+    (equal? (car (value-location (read-data "(+ 1 2)"))) 1)
+    "value-location did not report a line")
+
+  ;; Block comments are ignored by the reader.
+  (real-test-check
+    (= (eval (read-data "(+ 1 #| ignored |# 2)")) 3)
+    "block comment was not skipped")
+  (real-test-check
+    (= (letrec ((deep (lambda (n) (if (= n 0) 0 (+ 1 (deep (- n 1)))))))
+         (deep 5))
+       5)
+    "small recursion failed before the depth limit")
+  (real-test-check
+    (= (real-test-loop 20000 0) 20000)
+    "tail-recursive function did not run without stack growth")
+  (let ((deep (try-eval
+                '(letrec ((deep (lambda (n)
+                                  (if (= n 0) 0 (+ 1 (deep (- n 1)))))))
+                   (deep 5000)))))
+    (real-test-check (equal? (nth 0 deep) #f)
+                     "deep recursion did not fail safely")
+    (real-test-check (equal? (nth 1 deep) "Recursion limit exceeded")
+                     "deep recursion error message was wrong"))
+
+  ;; Prelude helpers written in REAL.
+  (real-test-check (= (foldl + 0 '(1 2 3 4)) 10)
+                   "prelude foldl failed")
+  (real-test-check (equal? (assoc "b" '(("a" 1) ("b" 2))) '("b" 2))
+                   "prelude assoc failed")
+  (real-test-check (equal? (member 2 '(1 2 3)) '(2 3))
+                   "prelude member failed")
+
+  (print "REAL LANGUAGE OK"))
+
+(define (render) nil)

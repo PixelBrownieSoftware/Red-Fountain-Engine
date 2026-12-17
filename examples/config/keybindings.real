@@ -1,0 +1,29 @@
+; Engine action-key configuration, written in REAL.
+; Remap an action by changing a key constant and saving this file.
+(load-file "examples/lib/input.real")
+
+(define engine-keybindings
+  (list (list "command-menu" KEY-F1)
+        (list "menu-up" KEY-UP)
+        (list "menu-down" KEY-DOWN)
+        (list "menu-confirm" KEY-ENTER)
+        (list "menu-cancel" KEY-ESCAPE)
+        (list "move-left" KEY-A)
+        (list "move-right" KEY-D)
+        (list "move-up" KEY-W)
+        (list "move-down" KEY-S)))
+
+(define (engine-keybinding-find name bindings)
+  (if (null? bindings)
+      nil
+      (if (equal? name (car (car bindings)))
+          (nth 1 (car bindings))
+          (engine-keybinding-find name (cdr bindings)))))
+
+(define (engine-action-pressed? name)
+  (let ((key (engine-keybinding-find name engine-keybindings)))
+    (if key (key-pressed? key) #f)))
+
+(define (engine-action-held? name)
+  (let ((key (engine-keybinding-find name engine-keybindings)))
+    (if key (key-held? key) #f)))

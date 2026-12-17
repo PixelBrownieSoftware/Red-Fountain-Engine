@@ -1,0 +1,192 @@
+; Phase 2c - Battle System Example
+; Demonstrates Inverse Parser + Text UI + Game Logic
+
+; ===== GAME STATE =====
+
+(define game-state
+  (entity-create "game"
+    '((turn 1)
+      (player-hp 100)
+      (player-mana 50)
+      (player-stamina 100)
+      (enemy-hp 80)
+      (enemy-name "Goblin")
+      (battle-status "fighting"))))
+
+; ===== HELPER FUNCTIONS =====
+
+(define get-state
+  (lambda (key)
+    (entity-get game-state key)))
+
+(define set-state
+  (lambda (key value)
+    (entity-set game-state key value)))
+
+; ===== ACTION SYSTEM =====
+
+; Check if player can attack
+(define can-attack?
+  (lambda ()
+    (begin
+      (define hp (get-state "player-hp"))
+      (define enemy-hp (get-state "enemy-hp"))
+      (and (> hp 0) (> enemy-hp 0)))))
+
+; Check if player has enough mana for spell
+(define can-cast-spell?
+  (lambda ()
+    (begin
+      (define mana (get-state "player-mana"))
+      (define hp (get-state "player-hp"))
+      (and (>= mana 20) (> hp 0)))))
+
+; Check if player can defend
+(define can-defend?
+  (lambda ()
+    (begin
+      (define stamina (get-state "player-stamina"))
+      (define hp (get-state "player-hp"))
+      (and (>= stamina 10) (> hp 0)))))
+
+; Check if player can flee
+(define can-flee?
+  (lambda ()
+    (begin
+      (define hp (get-state "player-hp"))
+      (> hp 30))))
+
+; ===== ACTION IMPLEMENTATIONS =====
+
+(define attack
+  (lambda ()
+    (begin
+      (print "Player attacks with sword!")
+      (define damage (+ 10 (/ (% 20 1) 1)))  ; 10-20 damage
+      (define new-enemy-hp (- (get-state "enemy-hp") damage))
+      (set-state "enemy-hp" new-enemy-hp)
+      (print "Dealt ")
+      (print damage)
+      (print " damage!"))))
+
+(define cast-spell
+  (lambda ()
+    (begin
+      (print "Player casts Fireball!")
+      (define damage 25)
+      (define new-mana (- (get-state "player-mana") 20))
+      (set-state "player-mana" new-mana)
+      (define new-enemy-hp (- (get-state "enemy-hp") damage))
+      (set-state "enemy-hp" new-enemy-hp)
+      (print "Dealt ")
+      (print damage)
+      (print " damage! Used 20 mana."))))
+
+(define defend
+  (lambda ()
+    (begin
+      (print "Player takes a defensive stance!")
+      (define new-stamina (- (get-state "player-stamina") 10))
+      (set-state "player-stamina" new-stamina)
+      (print "Reduced incoming damage by 50%"))))
+
+(define flee
+  (lambda ()
+    (begin
+      (print "Player flees from battle!")
+      (set-state "battle-status" "fled"))))
+
+; ===== MENU SYSTEM =====
+
+(define build-action-menu
+  (lambda ()
+    (begin
+      (print "")
+      (print "=== Your Turn ===")
+      (print "")
+      (print "Available Actions:")
+      
+      ; Build list of available actions based on conditions
+      (define actions
+        (begin
+          (define result (quote ()))
+          
+          ; Check each action
+          (if (can-attack?)
+            (define result (cons "Attack" result)))
+          
+          (if (can-cast-spell?)
+            (define result (cons "Cast Spell" result)))
+          
+          (if (can-defend?)
+            (define result (cons "Defend" result)))
+          
+          (if (can-flee?)
+            (define result (cons "Flee" result)))
+          
+          result))
+      
+      ; Display options
+      (define display-options
+        (map (lambda (action)
+          (begin
+            (print "  - ")
+            (print action)))
+          actions))
+      
+      actions)))
+
+; ===== DISPLAY FUNCTIONS =====
+
+(define show-status
+  (lambda ()
+    (begin
+      (print "")
+      (print "┌─ Battle Status ─────────────────┐")
+      (print "│ Player HP: ")
+      (print (get-state "player-hp"))
+      (print "/100")
+      (print "│")
+      (print "│ Player Mana: ")
+      (print (get-state "player-mana"))
+      (print "/50")
+      (print "│")
+      (print "│ Player Stamina: ")
+      (print (get-state "player-stamina"))
+      (print "/100")
+      (print "│")
+      (print "│")
+      (print "│ Enemy HP: ")
+      (print (get-state "enemy-hp"))
+      (print "/80")
+      (print "│")
+      (print "│ Enemy: ")
+      (print (get-state "enemy-name"))
+      (print "│")
+      (print "└──────────────────────────────────┘")
+      (print ""))))
+
+; ===== MAIN BATTLE LOOP =====
+
+(define battle-turn
+  (lambda ()
+    (begin
+      (show-status)
+      (build-action-menu)
+      
+      ; Note: In Phase 2c, this will integrate with inverse-parser
+      ; to filter options and get user selection
+      (print "")
+      (print "[For this example, battle logic is set up]")
+      (print "[Phase 2c will integrate text UI for interaction]"))))
+
+; ===== STARTUP =====
+
+(print "=== Reden Fountain Engine - Battle System Demo ===")
+(print "Phase 2c: Inverse Parser + Text UI Integration")
+(print "")
+(print "Game state initialized:")
+(print "- Player: 100 HP, 50 Mana, 100 Stamina")
+(print "- Enemy: Goblin (80 HP)")
+(print "")
+(battle-turn)

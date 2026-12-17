@@ -1,0 +1,44 @@
+; Versioned data-format migration helpers in REAL.
+; Readers may accept old tags and pass data through format-migrate before use.
+
+(define (format-tag data)
+  (if (and (pair? data) (string? (car data))) (car data) nil))
+
+(define (format-entry-lookup tag entries)
+  (cond
+    ((null? entries) nil)
+    ((equal? tag (car (car entries))) (car entries))
+    (else (format-entry-lookup tag (cdr entries)))))
+
+(define (format-migrate data migrations)
+  (let ((tag (format-tag data)))
+    (if (null? tag)
+        data
+        (let ((entry (format-entry-lookup tag migrations)))
+          (if (null? entry)
+              data
+              (format-migrate ((nth 1 entry) data) migrations))))))
+
+; Convert the old ("arbiter-slice-layout" menu-x menu-y) layout to v2 panels.
+(define (format-layout-v1->v2 data defaults)
+  (if (and (pair? data)
+           (equal? (car data) "arbiter-slice-layout")
+           (= (length data) 3)
+           (number? (nth 1 data))
+           (number? (nth 2 data)))
+      (let ((menu-x (nth 1 data))
+            (menu-y (nth 2 data)))
+        (let ((panels
+                (map (lambda (panel)
+                       (if (equal? (nth 0 panel) "menu")
+                           (list "menu" menu-x menu-y
+                                 (nth 3 panel) (nth 4 panel))
+                           panel))
+                     defaults)))
+          (list "arbiter-slice-layout-v2" panels)))
+      data))
+
+(define (format-migrate-layout data defaults)
+  (if (and (pair? data) (equal? (car data) "arbiter-slice-layout"))
+      (format-layout-v1->v2 data defaults)
+      data))

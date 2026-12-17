@@ -1,0 +1,1518 @@
+; Small sprite-kit editor. State and palette policy live here; the renderer
+; only loads colour-replaced textures and draws rectangular image regions.
+(load-file "examples/lib/input.real")
+(load-file "examples/lib/text-ui.real")
+(load-file "examples/lib/editable-field.real")
+(load-file "examples/lib/colour-picker.real")
+(load-file "arbiter/real/inverse_parser.real")
+(load-file "character-editor/palette-data.real")
+
+; name, cell width/height, columns, offset in the 41x64 canvas, populated cells
+(define ce-parts
+  (list
+    (list "legs" 41 64 3 0 0 (list 0 2 3 4 5 6 7 8))
+    (list "torso" 41 64 4 0 0 (list 0 1 2 3 4 5 6 7 8 9 10))
+    (list "head" 41 64 3 0 0 (list 0 1 2 3 4))
+    (list "hair" 41 64 4 0 0 (list 0 1 2 3 4 5 6 7 8 9 10))
+    (list "arms" 41 64 3 0 0 (list 0 1 2 3 4 5 6 7 8))
+    (list "facial_hair" 41 64 3 0 0 (list 0 1 2 3 4 5))))
+
+; The exact source colours in the supplied sheets, not approximate tinting.
+(define ce-colours
+  (list (list 129 0 0) (list 212 0 0) (list 255 0 0)
+        (list 238 211 154) (list 132 155 187)
+        (list 0 98 234) (list 0 150 207)
+        (list 0 255 0) (list 0 190 0) (list 0 102 0)
+        (list 96 0 127) (list 155 0 255) (list 196 0 255)
+        (list 225 225 225) (list 255 255 255)
+        (list 170 170 170) (list 0 0 0)
+        (list 0 0 255) (list 0 0 107) (list 0 0 197)))
+
+(define-persistent ce-state (entity-create "character-editor"))
+(define-persistent ce-initialized
+  (begin
+    (entity-set ce-state "part" 0)
+    (entity-set ce-state "source" 0)
+    (entity-set ce-state "rgb" (list 129 0 0))
+    (entity-set ce-state "swaps" nil)
+    (entity-set ce-state "textures" nil)
+    (entity-set ce-state "status" "Choose a part and source colour.")
+    (map (lambda (part) (entity-set ce-state (car part) 0)) ce-parts)
+    #t))
+
+(define-persistent ce-picker-initialized
+  (begin
+    (entity-set ce-state "hsv" (colour-rgb-hsv (entity-get ce-state "rgb")))
+    (entity-set ce-state "picker-drag" nil)
+    (entity-set ce-state "command" nil)
+    (entity-set ce-state "command-selected" 0)
+    (entity-set ce-state "command-focus" #f)
+    #t))
+
+(define (ce-path-characters? cps)
+  (if (null? cps) #t
+      (and (>= (car cps) 32) (ce-path-characters? (cdr cps)))))
+
+(define (ce-path-valid? text)
+  (ce-path-characters? (string-utf8-codepoints text)))
+
+(define (ce-number-value cps value)
+  (if (null? cps) value
+      (if (and (>= (car cps) 48) (<= (car cps) 57))
+          (ce-number-value (cdr cps) (+ (* value 10) (- (car cps) 48)))
+          -1)))
+
+(define (ce-rgb-valid? text)
+  (let ((value (ce-number-value (string-utf8-codepoints text) 0)))
+    (and (<= (string-char-length text) 3) (>= value 0) (<= value 255))))
+
+(define (ce-offset-value text)
+  (let ((cps (string-utf8-codepoints text)))
+    (if (and (pair? cps) (= (car cps) 45))
+        (- 0 (ce-number-value (cdr cps) 0))
+        (ce-number-value cps 0))))
+
+(define (ce-offset-valid? text)
+  (let ((cps (string-utf8-codepoints text)))
+    (and (<= (length cps) 6)
+         (if (and (pair? cps) (= (car cps) 45))
+             (and (>= (ce-number-value (cdr cps) 0) 0)
+                  (<= (ce-number-value (cdr cps) 0) 99999))
+             (and (>= (ce-number-value cps 0) 0)
+                  (<= (ce-number-value cps 0) 99999))))))
+
+; A layer is (kind source variant x y flip-x flip-y width height).
+; Part sources are kit indexes; image sources are file paths.
+(define (ce-kit-layers index)
+  (if (= index (length ce-parts)) nil
+      (let ((part (nth index ce-parts)))
+        (let ((old (entity-get ce-state (string-append "layer-" (car part)))))
+          (cons (list "part" index (entity-get ce-state (car part))
+                      (if old (nth 0 old) 0) (if old (nth 1 old) 0)
+                      (if old (nth 2 old) #f) (if old (nth 3 old) #f) 41 64)
+                (ce-kit-layers (+ index 1)))))))
+
+(define-persistent ce-editing-initialized
+  (begin
+    (entity-set ce-state "fields"
+      (list (edit-field "129" 3 ce-rgb-valid?) (edit-field "0" 3 ce-rgb-valid?)
+            (edit-field "0" 3 ce-rgb-valid?) (edit-field "character-look.real" 1024 ce-path-valid?)
+            (edit-field "0" 6 ce-offset-valid?) (edit-field "0" 6 ce-offset-valid?)
+            (edit-field "" 1024 ce-path-valid?)))
+    (entity-set ce-state "field-focus" nil)
+    (entity-set ce-state "eyedropper" #f)
+    (entity-set ce-state "preview-visible" #t)
+    #t))
+
+(define-persistent ce-layers-initialized
+  (begin
+    (entity-set ce-state "layers" (ce-kit-layers 0))
+    (entity-set ce-state "picked-extra" nil)
+    (entity-set ce-state "texture-key" nil)
+    (entity-set ce-state "layer-drag" nil)
+    #t))
+
+(define-persistent ce-view-initialized
+  (begin
+    (entity-set ce-state "view-scale" 5)
+    (entity-set ce-state "view-x" 0)
+    (entity-set ce-state "view-y" 0)
+    (entity-set ce-state "view-drag" nil)
+    #t))
+(entity-set ce-state "view-drag" nil)
+
+(define-persistent ce-new-fields-initialized
+  (begin
+    (if (= (length (entity-get ce-state "fields")) 4)
+        (entity-set ce-state "fields"
+          (append (entity-get ce-state "fields")
+                  (list (edit-field "0" 6 ce-offset-valid?) (edit-field "0" 6 ce-offset-valid?)
+                        (edit-field "" 1024 ce-path-valid?)))))
+    #t))
+
+(define (ce-field index) (nth index (entity-get ce-state "fields")))
+(define (ce-layers) (entity-get ce-state "layers"))
+(define (ce-selected-layer) (nth (entity-get ce-state "part") (ce-layers)))
+(define (ce-base-count) (or (entity-get ce-state "base-count") 0))
+(define (ce-editable-layer?)
+  (>= (entity-get ce-state "part") (ce-base-count)))
+(define (ce-set-selected-layer layer)
+  (if (ce-editable-layer?)
+      (entity-set ce-state "layers" (ce-replace (ce-layers) (entity-get ce-state "part") layer))
+      (entity-set ce-state "status" "Base layers are linked; duplicate one to edit the copy.")))
+
+(define (ce-select-layer index)
+  (entity-set ce-state "part" (ui-clamp index 0 (- (length (ce-layers)) 1)))
+  (let ((layer (ce-selected-layer)))
+    (edit-set-text (ce-field 4) (write-to-string (nth 3 layer)))
+    (edit-set-text (ce-field 5) (write-to-string (nth 4 layer)))
+    (if (equal? (nth 0 layer) "image")
+        (edit-set-text (ce-field 6) (nth 1 layer)))))
+
+(define (ce-change-layer dx dy flip-x flip-y)
+  (let ((layer (ce-selected-layer)))
+    (ce-set-selected-layer
+      (list (nth 0 layer) (nth 1 layer) (nth 2 layer)
+            (ui-clamp (+ (nth 3 layer) dx) -99999 99999)
+            (ui-clamp (+ (nth 4 layer) dy) -99999 99999)
+            (if flip-x (not (nth 5 layer)) (nth 5 layer))
+            (if flip-y (not (nth 6 layer)) (nth 6 layer))
+            (nth 7 layer) (nth 8 layer)))))
+
+(define (ce-has-index? index indices)
+  (if (null? indices) #f
+      (or (= index (car indices)) (ce-has-index? index (cdr indices)))))
+
+(define (ce-used-indices layers)
+  (if (null? layers) nil
+      (append (if (equal? (nth 0 (car layers)) "part")
+                  (nth (nth 2 (car layers)) (nth (nth 1 (car layers)) ce-cell-colours))
+                  nil)
+              (ce-used-indices (cdr layers)))))
+
+(define (ce-ordered-indices used index)
+  (if (>= index (length ce-colours)) nil
+      (if (ce-has-index? index used)
+          (cons index (ce-ordered-indices used (+ index 1)))
+          (ce-ordered-indices used (+ index 1)))))
+
+(define-persistent ce-active-colours-cache (entity-create "character-editor-palette-cache"))
+(entity-set ce-active-colours-cache "key" nil)
+
+(define (ce-active-colours)
+  (let ((key (list (ce-layers) (entity-get ce-state "picked-extra"))))
+    (if (equal? key (entity-get ce-active-colours-cache "key"))
+        (entity-get ce-active-colours-cache "value")
+        (let ((active (append (ce-ordered-indices (ce-used-indices (ce-layers)) 0)
+                              (if (entity-get ce-state "picked-extra") (list (length ce-colours)) nil))))
+          (let ((result (if (null? active) (list 0) active)))
+            (entity-set ce-active-colours-cache "key" key)
+            (entity-set ce-active-colours-cache "value" result)
+            result)))))
+
+(define (ce-position value values index)
+  (if (null? values) nil
+      (if (= value (car values)) index
+          (ce-position value (cdr values) (+ index 1)))))
+
+(define (ce-path part)
+  (string-append "character-editor/assets/" (car part) ".png"))
+
+(define (ce-layer-path layer)
+  (if (equal? (nth 0 layer) "part") (ce-path (nth (nth 1 layer) ce-parts))
+      (nth 1 layer)))
+
+(define (ce-source-key layer) (list (nth 0 layer) (nth 1 layer)))
+
+(define (ce-source-seen? key seen)
+  (if (null? seen) #f
+      (or (equal? key (car seen)) (ce-source-seen? key (cdr seen)))))
+
+(define (ce-loaded-sources layers index seen)
+  (if (null? layers) nil
+      (let ((key (ce-source-key (car layers))))
+        (if (ce-source-seen? key seen)
+            (ce-loaded-sources (cdr layers) (+ index 1) seen)
+            (cons (list (car layers) index)
+                  (ce-loaded-sources (cdr layers) (+ index 1) (cons key seen)))))))
+
+(define (ce-drop values count)
+  (if (or (= count 0) (null? values)) values
+      (ce-drop (cdr values) (- count 1))))
+
+(define (ce-source-page)
+  (let ((page (entity-get ce-state "image-page")))
+    (if page page 0)))
+
+(define (ce-use-loaded-source entry)
+  (if (not (ce-editable-layer?))
+      (entity-set ce-state "status" "Base layers are linked; duplicate one to edit the copy.")
+      (let ((source (car entry)) (layer (ce-selected-layer)))
+        (ce-set-selected-layer
+          (list (nth 0 source) (nth 1 source) (nth 2 source)
+                (nth 3 layer) (nth 4 layer) (nth 5 layer) (nth 6 layer)
+                (nth 7 source) (nth 8 source)))
+        (ce-select-layer (entity-get ce-state "part"))
+        (ce-ensure-source)
+        (entity-set ce-state "image-picker" #f)
+        (entity-set ce-state "status" "Layer image changed."))))
+
+(define (ce-source-picker-click mx my)
+  (cond
+    ((ui-hit? 300 450 140 30 mx my)
+     (begin (entity-set ce-state "image-picker" (not (entity-get ce-state "image-picker")))
+            (entity-set ce-state "image-page" 0)))
+    ((and (entity-get ce-state "image-picker") (ui-hit? 450 450 50 30 mx my))
+     (entity-set ce-state "image-page" (if (> (ce-source-page) 0) (- (ce-source-page) 1) 0)))
+    ((and (entity-get ce-state "image-picker") (ui-hit? 510 450 50 30 mx my))
+     (if (< (* (+ (ce-source-page) 1) 14)
+            (length (ce-loaded-sources (ce-layers) 0 nil)))
+         (entity-set ce-state "image-page" (+ (ce-source-page) 1))))
+    ((and (entity-get ce-state "image-picker") (ui-hit? 30 485 532 190 mx my))
+     (let ((col (ui-floor (/ (- mx 30) 76))) (row (ui-floor (/ (- my 485) 95))))
+       (let ((index (+ (* (ce-source-page) 14) col (* row 7)))
+             (sources (ce-loaded-sources (ce-layers) 0 nil)))
+         (if (and (< (- mx (+ 30 (* col 76))) 70)
+                  (< (- my (+ 485 (* row 95))) 90)
+                  (< index (length sources)))
+             (ce-use-loaded-source (nth index sources))))))))
+
+(define (ce-free textures)
+  (if (null? textures) nil
+      (begin (renderer-free-texture (car textures))
+             (ce-free (cdr textures)))))
+
+(define (ce-load layers swaps loaded)
+  (if (null? layers)
+      (reverse loaded)
+      (let ((texture (renderer-load-palette-texture (ce-layer-path (car layers)) swaps)))
+        (if texture
+            (ce-load (cdr layers) swaps (cons texture loaded))
+            (begin (ce-free loaded)
+                   (error "Character editor could not load a layer image"))))))
+
+(define (ce-rebuild swaps)
+  (let ((textures (ce-load (ce-layers) swaps nil)))
+    (ce-free (entity-get ce-state "textures"))
+    (entity-set ce-state "textures" textures)
+    (entity-set ce-state "swaps" swaps)
+    (entity-set ce-state "texture-key" (list (map ce-layer-path (ce-layers)) swaps))))
+
+(define (ce-replace values index value)
+  (if (= index 0)
+      (cons value (cdr values))
+      (cons (car values) (ce-replace (cdr values) (- index 1) value))))
+
+(define (ce-insert values index value)
+  (if (= index 0) (cons value values)
+      (cons (car values) (ce-insert (cdr values) (- index 1) value))))
+
+(define (ce-remove values index)
+  (if (= index 0) (cdr values)
+      (cons (car values) (ce-remove (cdr values) (- index 1)))))
+
+(define (ce-duplicate-layer)
+  (if (>= (length (ce-layers)) 64)
+      (entity-set ce-state "status" "Cannot add: the 64-layer limit is reached.")
+      (let ((index (ui-max (ce-base-count) (+ (entity-get ce-state "part") 1))))
+        (entity-set ce-state "layers" (ce-insert (ce-layers) index (ce-selected-layer)))
+        (ce-select-layer index)
+        (entity-set ce-state "status" "Layer duplicated."))))
+
+(define (ce-add-image)
+  (let ((path (edit-text (ce-field 6))))
+    (cond
+      ((>= (length (ce-layers)) 64)
+       (entity-set ce-state "status" "Cannot add: the 64-layer limit is reached."))
+      ((= (string-byte-length path) 0)
+       (entity-set ce-state "status" "Enter an image path first."))
+      ((not (file-exists? path))
+       (entity-set ce-state "status" "Cannot add image: file does not exist."))
+      (else
+       (let ((size (renderer-image-size path))
+             (texture (renderer-load-palette-texture path nil)))
+         (if (not texture)
+             (entity-set ce-state "status" "Cannot add image: could not load texture.")
+             (begin
+               (renderer-free-texture texture)
+               (let ((index (ui-max (ce-base-count) (+ (entity-get ce-state "part") 1))))
+                 (entity-set ce-state "layers"
+                   (ce-insert (ce-layers) index
+                     (list "image" path 0 0 0 #f #f (nth 0 size) (nth 1 size))))
+                 (ce-select-layer index)
+                 (entity-set ce-state "status" "Image layer added.")))))))))
+
+(define (ce-reorder-layer direction)
+  (let ((index (entity-get ce-state "part")))
+    (let ((target (+ index direction)))
+      (if (and (ce-editable-layer?) (>= target (ce-base-count)) (< target (length (ce-layers))))
+          (let ((layer (ce-selected-layer)))
+            (entity-set ce-state "layers" (ce-insert (ce-remove (ce-layers) index) target layer))
+            (ce-select-layer target))))))
+
+(define (ce-without-source swaps source)
+  (if (null? swaps) nil
+      (if (equal? (list (nth 0 (car swaps)) (nth 1 (car swaps)) (nth 2 (car swaps))) source)
+          (ce-without-source (cdr swaps) source)
+          (cons (car swaps) (ce-without-source (cdr swaps) source)))))
+
+(define (ce-source)
+  (if (= (entity-get ce-state "source") (length ce-colours))
+      (entity-get ce-state "picked-extra")
+      (nth (entity-get ce-state "source") ce-colours)))
+
+(define (ce-find-swap swaps source)
+  (if (null? swaps) nil
+      (if (equal? (list (nth 0 (car swaps)) (nth 1 (car swaps)) (nth 2 (car swaps))) source)
+          (car swaps)
+          (ce-find-swap (cdr swaps) source))))
+
+(define (ce-merge-swaps overrides base)
+  (if (null? overrides) base
+      (let ((swap (car overrides)))
+        (cons swap (ce-merge-swaps (cdr overrides)
+          (ce-without-source base (list (nth 0 swap) (nth 1 swap) (nth 2 swap))))))))
+
+(define (ce-sync-rgb)
+  (let ((swap (ce-find-swap (entity-get ce-state "swaps") (ce-source))))
+    (entity-set ce-state "rgb"
+      (if swap (list (nth 3 swap) (nth 4 swap) (nth 5 swap)) (ce-source)))
+    (entity-set ce-state "hsv" (colour-rgb-hsv (entity-get ce-state "rgb")))))
+
+(define (ce-ensure-source)
+  (let ((active (ce-active-colours)))
+    (if (null? active)
+        (error "Character editor: selected parts have no colours")
+        (if (not (ce-has-index? (entity-get ce-state "source") active))
+            (begin (entity-set ce-state "source" (car active)) (ce-sync-rgb))))))
+
+(define (ce-select-source direction)
+  (let ((active (ce-active-colours)))
+    (ce-ensure-source)
+    (entity-set ce-state "source"
+      (nth (ui-menu-move (ce-position (entity-get ce-state "source") active 0)
+                         (length active) direction) active))
+    (ce-sync-rgb)))
+
+(define (ce-apply-colour)
+  (if (or (= (string-byte-length (edit-text (ce-field 0))) 0)
+          (= (string-byte-length (edit-text (ce-field 1))) 0)
+          (= (string-byte-length (edit-text (ce-field 2))) 0))
+      (entity-set ce-state "status" "RGB channels need values from 0 to 255.")
+      (let ((source (ce-source)) (rgb (entity-get ce-state "rgb")))
+        (let ((swaps (ce-without-source (entity-get ce-state "swaps") source)))
+          (if (>= (length swaps) 64)
+              (entity-set ce-state "status" "Cannot apply: the 64-colour swap limit is reached.")
+              (begin
+                     (if (entity-get ce-state "base-path")
+                         (entity-set ce-state "model-swaps"
+                           (cons (append source rgb)
+                             (ce-without-source (entity-get ce-state "model-swaps") source))))
+                     (entity-set ce-state "swaps" (cons (append source rgb) swaps))
+                     (entity-set ce-state "status" "Colour applied to matching pixels in every layer.")))))))
+
+(define (ce-preview-swaps)
+  (let ((source (ce-source)) (rgb (entity-get ce-state "rgb"))
+        (swaps (entity-get ce-state "swaps")))
+    (let ((without (ce-without-source swaps source)))
+      (if (>= (length without) 64)
+          (begin (entity-set ce-state "status" "Cannot preview: the 64-colour swap limit is reached.")
+                 swaps)
+          (cons (append source rgb) without)))))
+
+(define (ce-refresh-textures)
+  (let ((swaps (ce-preview-swaps)) (paths (map ce-layer-path (ce-layers))))
+    (let ((key (list paths swaps)))
+      (if (not (equal? key (entity-get ce-state "texture-key")))
+          (let ((textures (ce-load (ce-layers) swaps nil)))
+            (ce-free (entity-get ce-state "textures"))
+            (entity-set ce-state "textures" textures)
+            (entity-set ce-state "texture-key" key))))))
+
+(define (ce-change-variant direction)
+  (let ((layer (ce-selected-layer)))
+    (if (equal? (nth 0 layer) "part")
+        (begin (ce-set-selected-layer
+                 (ce-replace layer 2 (ui-menu-move (nth 2 layer)
+                   (length (nth 6 (nth (nth 1 layer) ce-parts))) direction)))
+               (ce-ensure-source)))))
+
+(define (ce-valid-indices indices parts)
+  (if (null? parts)
+      (null? indices)
+      (and (pair? indices) (integer? (car indices)) (>= (car indices) 0)
+           (< (car indices) (length (nth 6 (car parts))))
+           (ce-valid-indices (cdr indices) (cdr parts)))))
+
+(define (ce-valid-bytes values count)
+  (if (= count 0)
+      (null? values)
+      (and (pair? values) (integer? (car values)) (>= (car values) 0)
+           (<= (car values) 255) (ce-valid-bytes (cdr values) (- count 1)))))
+
+(define (ce-valid-swaps swaps remaining)
+  (if (null? swaps) #t
+      (and (> remaining 0) (pair? swaps) (ce-valid-bytes (car swaps) 6)
+           (ce-valid-swaps (cdr swaps) (- remaining 1)))))
+
+(define (ce-valid-layers layers parts)
+  (if (null? parts) (null? layers)
+      (and (pair? layers) (ip-list? (car layers)) (= (length (car layers)) 4)
+           (integer? (nth 0 (car layers))) (>= (nth 0 (car layers)) -40) (<= (nth 0 (car layers)) 40)
+           (integer? (nth 1 (car layers))) (>= (nth 1 (car layers)) -63) (<= (nth 1 (car layers)) 63)
+           (or (equal? (nth 2 (car layers)) #t) (equal? (nth 2 (car layers)) #f))
+           (or (equal? (nth 3 (car layers)) #t) (equal? (nth 3 (car layers)) #f))
+           (ce-valid-layers (cdr layers) (cdr parts)))))
+
+(define (ce-valid-look? data)
+  (and (ip-list? data) (= (length data) 4) (equal? (car data) "character-look-v2")
+       (ce-valid-indices (nth 1 data) ce-parts) (ce-valid-swaps (nth 2 data) 64)
+       (ce-valid-layers (nth 3 data) ce-parts)))
+
+(define (ce-valid-layer? layer)
+  (and (ip-list? layer) (= (length layer) 9)
+       (integer? (nth 7 layer)) (> (nth 7 layer) 0)
+       (integer? (nth 8 layer)) (> (nth 8 layer) 0)
+       (integer? (nth 2 layer))
+       (or (and (equal? (nth 0 layer) "part") (integer? (nth 1 layer))
+                (>= (nth 1 layer) 0) (< (nth 1 layer) (length ce-parts))
+                (integer? (nth 2 layer)) (>= (nth 2 layer) 0)
+                (< (nth 2 layer) (length (nth 6 (nth (nth 1 layer) ce-parts))))
+                (= (nth 7 layer) 41) (= (nth 8 layer) 64))
+           (and (equal? (nth 0 layer) "image") (string? (nth 1 layer))
+                (> (string-byte-length (nth 1 layer)) 0)
+                (<= (string-byte-length (nth 1 layer)) 1024) (= (nth 2 layer) 0)))
+       (integer? (nth 3 layer)) (>= (nth 3 layer) -99999) (<= (nth 3 layer) 99999)
+       (integer? (nth 4 layer)) (>= (nth 4 layer) -99999) (<= (nth 4 layer) 99999)
+       (or (equal? (nth 5 layer) #t) (equal? (nth 5 layer) #f))
+       (or (equal? (nth 6 layer) #t) (equal? (nth 6 layer) #f))))
+
+(define (ce-valid-layer-list? layers remaining)
+  (if (null? layers) #t
+      (and (> remaining 0) (pair? layers) (ce-valid-layer? (car layers))
+           (ce-valid-layer-list? (cdr layers) (- remaining 1)))))
+
+(define (ce-valid-v3? data)
+  (and (ip-list? data) (= (length data) 3) (equal? (car data) "character-look-v3")
+       (pair? (nth 1 data)) (ce-valid-layer-list? (nth 1 data) 64)
+       (ce-valid-swaps (nth 2 data) 64)))
+
+(define (ce-valid-model? data)
+  (and (ip-list? data) (= (length data) 4)
+       (equal? (car data) "character-model-v1")
+       (string? (nth 1 data)) (> (string-byte-length (nth 1 data)) 0)
+       (<= (string-byte-length (nth 1 data)) 1024)
+       (ce-valid-layer-list? (nth 2 data) 64)
+       (ce-valid-swaps (nth 3 data) 64)))
+
+(define (ce-base-data? data)
+  (or (ce-valid-look? data) (ce-valid-v3? data)))
+
+(define (ce-base-layers data)
+  (if (ce-valid-look? data) (ce-v2-layers (nth 1 data) (nth 3 data) 0)
+      (nth 1 data)))
+
+(define (ce-v2-layers indices transforms index)
+  (if (null? indices) nil
+      (let ((transform (car transforms)))
+        (cons (list "part" index (car indices) (nth 0 transform) (nth 1 transform)
+                    (nth 2 transform) (nth 3 transform) 41 64)
+              (ce-v2-layers (cdr indices) (cdr transforms) (+ index 1))))))
+
+(define (ce-refresh-layer-size layer)
+  (if (equal? (nth 0 layer) "image")
+      (let ((size (renderer-image-size (nth 1 layer))))
+        (ce-replace (ce-replace layer 7 (nth 0 size)) 8 (nth 1 size)))
+      layer))
+
+(define (ce-load-layers layers swaps)
+  (let ((fresh (map ce-refresh-layer-size layers)))
+    (let ((textures (ce-load fresh swaps nil)))
+      (ce-free (entity-get ce-state "textures"))
+      (entity-set ce-state "textures" textures)
+      (entity-set ce-state "texture-key" nil)
+      (entity-set ce-state "layers" fresh)
+      (entity-set ce-state "image-page" 0)
+      (entity-set ce-state "swaps" swaps)
+      (entity-set ce-state "picked-extra" nil)
+      (ce-select-layer 0)
+      (ce-ensure-source)
+      (ce-sync-rgb)
+      (entity-set ce-state "preview-visible" #t)
+      (entity-set ce-state "status" "Look loaded."))))
+
+(define (ce-old-look? data)
+  (and (pair? data) (equal? (car data) "character-look-v1")))
+
+(define (ce-reject-old)
+  (entity-set ce-state "preview-visible" #f)
+  (entity-set ce-state "status" "Old look: load from a new location please. The old file was not changed."))
+
+(define (ce-clear-base)
+  (entity-set ce-state "base-path" nil)
+  (entity-set ce-state "base-count" 0)
+  (entity-set ce-state "model-swaps" nil))
+
+(define (ce-load-model-from-base data path base)
+  (if (not (ce-base-data? base))
+      (entity-set ce-state "status" "Load failed: linked base is not a valid base look.")
+      (let ((layers (ce-base-layers base))
+            (swaps (ce-merge-swaps (nth 3 data) (nth 2 base))))
+        (if (or (> (+ (length layers) (length (nth 2 data))) 64)
+                (> (length swaps) 64))
+            (entity-set ce-state "status" "Load failed: linked model exceeds layer or colour limits.")
+            (begin
+              (ce-load-layers (append layers (nth 2 data)) swaps)
+              (entity-set ce-state "base-path" (nth 1 data))
+              (entity-set ce-state "base-count" (length layers))
+              (entity-set ce-state "model-swaps" (nth 3 data))
+              (edit-set-text (ce-field 3) path)
+              (entity-set ce-state "status" "Linked model loaded from its base."))))))
+
+(define (ce-load-model data path)
+  (let ((base-path (nth 1 data)))
+    (if (not (file-exists? base-path))
+        (entity-set ce-state "status" "Load failed: linked base file does not exist.")
+        (ce-load-model-from-base data path (read-data-file base-path)))))
+
+(define (ce-load-look path)
+  (if (not (file-exists? path))
+      (entity-set ce-state "status" "Load failed: file does not exist.")
+      (let ((data (read-data-file path)))
+        (cond
+          ((ce-old-look? data) (ce-reject-old))
+          ((ce-valid-look? data)
+           (begin
+             (ce-load-layers (ce-v2-layers (nth 1 data) (nth 3 data) 0) (nth 2 data))
+             (ce-clear-base)
+             (edit-set-text (ce-field 3) path)))
+          ((ce-valid-v3? data)
+           (begin (ce-load-layers (nth 1 data) (nth 2 data))
+                  (ce-clear-base)
+                  (edit-set-text (ce-field 3) path)))
+          ((ce-valid-model? data) (ce-load-model data path))
+          (else (entity-set ce-state "status" "Load failed: invalid look file."))))))
+
+(define (ce-write-look path)
+  (if (file-write path
+        (write-data (if (entity-get ce-state "base-path")
+                        (list "character-model-v1" (entity-get ce-state "base-path")
+                              (ce-drop (ce-layers) (ce-base-count))
+                              (entity-get ce-state "model-swaps"))
+                        (list "character-look-v3" (ce-layers) (entity-get ce-state "swaps")))))
+      (begin
+        (if (not (equal? path (edit-text (ce-field 3))))
+            (edit-set-text (ce-field 3) path))
+        (entity-set ce-state "status" "Look saved."))
+      (entity-set ce-state "status" "Save failed: cannot write look file.")))
+
+(define (ce-real-extension? path)
+  (let ((length (string-char-length path)))
+    (if (< length 5) #f
+        (let ((suffix (string-utf8-codepoints (string-drop path (- length 5)))))
+          (and (= (nth 0 suffix) 46)
+               (or (= (nth 1 suffix) 114) (= (nth 1 suffix) 82))
+               (or (= (nth 2 suffix) 101) (= (nth 2 suffix) 69))
+               (or (= (nth 3 suffix) 97) (= (nth 3 suffix) 65))
+               (or (= (nth 4 suffix) 108) (= (nth 4 suffix) 76)))))))
+
+(define (ce-save-look)
+  (let ((entered (edit-text (ce-field 3))))
+    (if (= (string-byte-length entered) 0)
+        (entity-set ce-state "status" "Enter a look file path first.")
+        (let ((path (if (ce-real-extension? entered) entered (string-append entered ".real"))))
+          (cond
+            ((and (entity-get ce-state "base-path")
+                  (equal? path (entity-get ce-state "base-path")))
+             (entity-set ce-state "status" "Save refused: model cannot replace its base."))
+            ((> (string-byte-length path) 1024)
+             (entity-set ce-state "status" "Save failed: look path is too long with .real extension."))
+            ((file-exists? path)
+             (let ((data (read-data-file path)))
+               (cond ((ce-old-look? data) (ce-reject-old))
+                     ((if (entity-get ce-state "base-path")
+                          (ce-valid-model? data)
+                          (ce-base-data? data))
+                      (ce-write-look path))
+                     (else (entity-set ce-state "status" "Save refused: existing file is not a valid look.")))))
+            (else (ce-write-look path)))))))
+
+(define ce-command-words
+  (append (list (list "select" "Select" nil) (list "edit" "Edit" nil)
+                (list "save" "Save" nil) (list "load" "Load" nil)
+                (list "apply" "Apply colour" nil))
+          (map (lambda (part) (list (car part) (car part) nil)) ce-parts)
+          (list (list "@end" "Do it" nil))))
+
+(define ce-command-rules
+  (append
+    (map (lambda (id) (list 0 id nil)) (list "select" "edit" "save" "load" "apply"))
+    (map (lambda (id) (list 1 "@end" (list (list 0 id)))) (list "save" "apply"))
+    (map (lambda (part) (list 1 (car part) (list (list 0 "select")))) ce-parts)
+    (map (lambda (part) (list 1 (car part) (list (list 0 "edit")))) ce-parts)
+    (list (list 2 "@end" (list (list 0 "select")))
+          (list 2 "@end" (list (list 0 "edit"))))))
+
+(define (ce-load-sentence? sentence)
+  (and (pair? sentence) (equal? (car sentence) "load")))
+
+(define (ce-load-file-word? id)
+  (equal? (string-take id 5) "file:"))
+
+(define (ce-load-directory words current)
+  (if (null? words) current
+      (if (ce-load-file-word? (car words)) current
+          (ce-load-directory (cdr words) (string-drop (car words) 4)))))
+
+(define (ce-load-entry directory name)
+  (let ((path (if (equal? directory ".") name (string-append directory "/" name))))
+    (if (file-directory? path)
+        (list (string-append "dir:" path) (string-append name "/") nil)
+        (list (string-append "file:" path) name nil))))
+
+(define (ce-load-selected-words words)
+  (map (lambda (id)
+         (let ((path (string-drop id (if (ce-load-file-word? id) 5 4))))
+           (list id (if (ce-load-file-word? id) (ce-basename path "")
+                        (string-append (ce-basename path "") "/")) nil)))
+       words))
+
+(define (ce-load-selected-rules words slot)
+  (if (null? words) nil
+      (cons (list slot (car words) (list (list 0 "load")))
+            (ce-load-selected-rules (cdr words) (+ slot 1)))))
+
+(define (ce-command-refresh)
+  (let ((sentence (entity-get ce-state "command")))
+    (let ((loading (ce-load-sentence? sentence))
+          (page (or (entity-get ce-state "load-page") 0)))
+      (let ((chosen (if loading (cdr sentence) nil)))
+        (let ((finished (and (pair? chosen) (ce-load-file-word? (car (reverse chosen))))))
+          (let ((entries (if (and loading (not finished))
+                             (let ((directory (ce-load-directory chosen ".")))
+                               (cons (ce-load-entry directory "..")
+                                     (map (lambda (name) (ce-load-entry directory name))
+                                          (dir-list directory))))
+                             nil)))
+            (let ((visible (edit-take (ce-drop entries (* page 6)) 6)))
+              (let ((words (append ce-command-words (ce-load-selected-words chosen) visible))
+                    (rules (append ce-command-rules (ce-load-selected-rules chosen 1)
+                             (if finished (list (list (length sentence) "@end" (list (list 0 "load"))))
+                                 (map (lambda (word) (list (length sentence) (car word)
+                                                           (list (list 0 "load"))))
+                                      visible)))))
+                (let ((valid (ip-refresh words rules sentence nil)))
+                  (entity-set ce-state "command" valid)
+                  (entity-set ce-state "command-words" words)
+                  (entity-set ce-state "command-rules" rules)
+                  (entity-set ce-state "command-options"
+                    (append (map (lambda (word) (list (car word) (nth 1 word)))
+                                 (ip-options words rules valid nil))
+                            (if (ip-complete? words rules valid nil)
+                                (list (list "@execute" "Do it")) nil)
+                            (if (and loading (> page 0)) (list (list "@prev-page" "Previous page")) nil)
+                            (if (and loading (< (* (+ page 1) 6) (length entries)))
+                                (list (list "@next-page" "Next page")) nil)
+                            (if (null? valid) nil (list (list "@back" "Back")))))
+                  (entity-set ce-state "command-selected" 0))))))))))
+
+(define-persistent ce-command-initialized (begin (ce-command-refresh) #t))
+(define-persistent ce-load-browser-initialized (begin (ce-command-refresh) #t))
+
+; Each tab keeps its own editable state; only the active tab owns textures.
+(define ce-document-keys
+  (list "part" "source" "rgb" "swaps" "textures" "texture-key" "status"
+        "hsv" "picker-drag" "command" "command-selected" "command-focus"
+        "command-options" "command-words" "command-rules" "load-page"
+        "fields" "field-focus" "eyedropper" "preview-visible"
+        "layers" "picked-extra" "layer-drag" "image-picker" "image-page"
+        "view-scale" "view-x" "view-y" "view-drag"
+        "base-path" "base-count" "model-swaps"))
+
+(define (ce-copy-document from to keys)
+  (if (null? keys) nil
+      (begin (entity-set to (car keys) (entity-get from (car keys)))
+             (ce-copy-document from to (cdr keys)))))
+
+(define-persistent ce-tabs (entity-create "character-editor-tabs"))
+(define-persistent ce-tabs-initialized
+  (begin
+    (let ((first (entity-create "character-document")))
+      (ce-copy-document ce-state first ce-document-keys)
+      (entity-set ce-tabs "documents" (list first))
+      (entity-set ce-tabs "selected" 0))
+    #t))
+
+(define (ce-ensure-document-view doc)
+  (if (null? (entity-get doc "view-scale"))
+      (begin
+        (entity-set doc "view-scale" 5)
+        (entity-set doc "view-x" 0)
+        (entity-set doc "view-y" 0)
+        (entity-set doc "view-drag" nil))))
+
+(define-persistent ce-view-tabs-initialized
+  (begin (map ce-ensure-document-view (entity-get ce-tabs "documents")) #t))
+
+(define (ce-default-layers index)
+  (if (= index (length ce-parts)) nil
+      (cons (list "part" index 0 0 0 #f #f 41 64)
+            (ce-default-layers (+ index 1)))))
+
+(define (ce-new-document)
+  (let ((doc (entity-create "character-document")))
+    (entity-set doc "part" 0)
+    (entity-set doc "source" 0)
+    (entity-set doc "rgb" (list 129 0 0))
+    (entity-set doc "hsv" (colour-rgb-hsv (list 129 0 0)))
+    (entity-set doc "swaps" nil)
+    (entity-set doc "textures" nil)
+    (entity-set doc "texture-key" nil)
+    (entity-set doc "status" "Enter a look path and choose Load, or create a new character.")
+    (entity-set doc "fields"
+      (list (edit-field "129" 3 ce-rgb-valid?) (edit-field "0" 3 ce-rgb-valid?)
+            (edit-field "0" 3 ce-rgb-valid?) (edit-field "" 1024 ce-path-valid?)
+            (edit-field "0" 6 ce-offset-valid?) (edit-field "0" 6 ce-offset-valid?)
+            (edit-field "" 1024 ce-path-valid?)))
+    (entity-set doc "command-selected" 0)
+    (entity-set doc "preview-visible" #t)
+    (entity-set doc "view-scale" 5)
+    (entity-set doc "view-x" 0)
+    (entity-set doc "view-y" 0)
+    (entity-set doc "layers" (ce-default-layers 0))
+    doc))
+
+(define (ce-select-tab index)
+  (let ((documents (entity-get ce-tabs "documents")) (current (entity-get ce-tabs "selected")))
+    (if (and (>= index 0) (< index (length documents)) (not (= index current)))
+        (begin
+          (if (not (null? (entity-get ce-state "field-focus")))
+              (begin
+                (entity-set (ce-field (entity-get ce-state "field-focus")) "dragging" #f)
+                (input-text-mode #f)))
+          (entity-set ce-state "picker-drag" nil)
+          (entity-set ce-state "layer-drag" nil)
+          (entity-set ce-state "view-drag" nil)
+          (ce-free (entity-get ce-state "textures"))
+          (entity-set ce-state "textures" nil)
+          (entity-set ce-state "texture-key" nil)
+          (ce-copy-document ce-state (nth current documents) ce-document-keys)
+          (ce-copy-document (nth index documents) ce-state ce-document-keys)
+          (if (null? (entity-get ce-state "command-words")) (ce-command-refresh))
+          (if (not (null? (entity-get ce-state "field-focus"))) (input-text-mode #t))
+          (entity-set ce-tabs "selected" index)))))
+
+(define (ce-add-tab)
+  (let ((documents (append (entity-get ce-tabs "documents") (list (ce-new-document)))))
+    (entity-set ce-tabs "documents" documents)
+    (ce-select-tab (- (length documents) 1))
+    (ce-command-refresh)))
+
+(define (ce-add-based-tab)
+  (let ((path (edit-text (ce-field 3))))
+    (cond
+      ((entity-get ce-state "base-path")
+       (entity-set ce-state "status" "Select a saved base look, not a linked model."))
+      ((or (= (string-byte-length path) 0) (not (file-exists? path)))
+       (entity-set ce-state "status" "Save this base look before creating a linked model."))
+      (else
+       (let ((data (read-data-file path)))
+         (if (not (ce-base-data? data))
+             (entity-set ce-state "status" "Cannot create model: saved base is not a valid look.")
+             (begin
+               (ce-add-tab)
+               (ce-load-model-from-base (list "character-model-v1" path nil nil) "" data))))))))
+
+(define (ce-tab-click mx my)
+  (cond
+    ((ui-hit? 340 12 600 30 mx my)
+     (let ((index (+ (* 5 (ui-floor (/ (entity-get ce-tabs "selected") 5)))
+                     (ui-floor (/ (- mx 340) 120)))))
+       (if (< index (length (entity-get ce-tabs "documents"))) (ce-select-tab index))
+       #t))
+    ((ui-hit? 950 12 50 30 mx my)
+     (begin (ce-select-tab (- (entity-get ce-tabs "selected") 1)) #t))
+    ((ui-hit? 1005 12 50 30 mx my)
+     (begin (ce-select-tab (+ (entity-get ce-tabs "selected") 1)) #t))
+    ((ui-hit? 1060 12 85 30 mx my)
+     (begin (ce-add-tab) #t))
+    ((ui-hit? 1150 12 125 30 mx my)
+     (begin (ce-add-based-tab) #t))
+    (else #f)))
+
+(define (ce-part-index name parts index)
+  (if (null? parts) nil
+      (if (equal? name (car (car parts))) index
+          (ce-part-index name (cdr parts) (+ index 1)))))
+
+(define (ce-find-part-layer part-index layers index)
+  (if (null? layers) nil
+      (if (and (equal? (nth 0 (car layers)) "part") (= (nth 1 (car layers)) part-index))
+          index
+          (ce-find-part-layer part-index (cdr layers) (+ index 1)))))
+
+(define (ce-command-execute sentence)
+  (let ((action (car sentence)))
+    (cond
+      ((or (equal? action "select") (equal? action "edit"))
+       (let ((index (ce-part-index (nth 1 sentence) ce-parts 0)))
+         (if (null? index) (error "Character editor: unknown part")
+             (let ((layer-index (ce-find-part-layer index (ce-layers) 0)))
+               (if (null? layer-index)
+                   (entity-set ce-state "status" "That part is not in this look.")
+                   (begin
+                     (ce-select-layer layer-index)
+                     (entity-set ce-state "status"
+                       (string-append "Choose a picture for " (nth 1 sentence) "."))))))))
+      ((equal? action "save") (ce-save-look))
+      ((equal? action "load") (ce-load-look (string-drop (car (reverse sentence)) 5)))
+      ((equal? action "apply") (ce-apply-colour))
+      (else (error "Character editor: unknown command")))))
+
+(define (ce-command-choose id)
+  (let ((sentence (entity-get ce-state "command"))
+        (words (entity-get ce-state "command-words"))
+        (rules (entity-get ce-state "command-rules")))
+    (cond
+      ((equal? id "@execute")
+       (if (ip-complete? words rules sentence nil)
+           (begin (ce-command-execute sentence) (entity-set ce-state "command" nil))
+           (error "Character editor: incomplete command")))
+      ((equal? id "@next-page")
+       (entity-set ce-state "load-page" (+ 1 (or (entity-get ce-state "load-page") 0))))
+      ((equal? id "@prev-page")
+       (entity-set ce-state "load-page" (- (entity-get ce-state "load-page") 1)))
+      ((equal? id "@back")
+       (begin
+         (entity-set ce-state "load-page" 0)
+         (entity-set ce-state "command"
+           (if (ce-load-sentence? sentence) (reverse (cdr (reverse sentence)))
+               (ip-back words rules sentence nil)))))
+      (else
+       (if (and (ce-load-sentence? sentence)
+                (> (string-byte-length (string-drop id (if (ce-load-file-word? id) 5 4))) 1024))
+           (entity-set ce-state "status" "Load failed: selected path is too long.")
+           (begin
+             (entity-set ce-state "load-page" 0)
+             (entity-set ce-state "command" (ip-select words rules sentence nil id))
+             (if (and (ce-load-sentence? sentence) (not (ce-load-file-word? id))
+                      (null? (dir-list (string-drop id 4))))
+                 (entity-set ce-state "status" "Folder is empty or cannot be read."))))))
+    (ce-command-refresh)))
+
+(define (ce-command-keyboard key)
+  (let ((count (length (entity-get ce-state "command-options"))))
+    (if (= key KEY-UP)
+        (entity-set ce-state "command-selected"
+          (ui-menu-move (entity-get ce-state "command-selected") count "up")))
+    (if (= key KEY-DOWN)
+        (entity-set ce-state "command-selected"
+          (ui-menu-move (entity-get ce-state "command-selected") count "down")))
+    (if (= key KEY-ENTER)
+        (ce-command-choose (car (nth (entity-get ce-state "command-selected")
+                                      (entity-get ce-state "command-options")))))
+    (if (and (= key KEY-BACKSPACE) (not (null? (entity-get ce-state "command"))))
+        (ce-command-choose "@back"))))
+
+(define (ce-editor-keyboard key)
+  (if (= key KEY-UP)
+      (ce-select-layer (ui-menu-move (entity-get ce-state "part") (length (ce-layers)) "up")))
+  (if (= key KEY-DOWN)
+      (ce-select-layer (ui-menu-move (entity-get ce-state "part") (length (ce-layers)) "down")))
+  (if (= key KEY-LEFT) (ce-change-variant "up"))
+  (if (= key KEY-RIGHT) (ce-change-variant "down"))
+  (if (= key KEY-A) (ce-select-source "up"))
+  (if (= key KEY-D) (ce-select-source "down"))
+  (if (= key KEY-TAB) (ce-focus-field 0))
+  (if (= key KEY-ENTER) (ce-apply-colour))
+  (if (= key KEY-S) (ce-save-look))
+  (if (= key KEY-L)
+      (begin
+        (entity-set ce-state "command" nil)
+        (entity-set ce-state "load-page" 0)
+        (ce-command-refresh)
+        (ce-command-choose "load")
+        (entity-set ce-state "command-focus" #t))))
+
+(define (ce-picker-set hsv)
+  (entity-set ce-state "hsv" hsv)
+  (entity-set ce-state "rgb" (colour-hsv-bytes (nth 0 hsv) (nth 1 hsv) (nth 2 hsv))))
+
+(define (ce-rgb-slider-set channel mx)
+  (let ((value (ui-floor (+ 0.5 (* 255 (colour-clamp (/ (- mx 945) 119) 0 1))))))
+    (let ((rgb (ce-replace (entity-get ce-state "rgb") channel value)))
+      (entity-set ce-state "rgb" rgb)
+      (entity-set ce-state "hsv" (colour-rgb-hsv rgb)))))
+
+(define (ce-picker-drag mx my)
+  (let ((hsv (entity-get ce-state "hsv")) (drag (entity-get ce-state "picker-drag")))
+    (cond
+      ((equal? drag "sv")
+       (let ((sv (colour-picker-sv-at 640 115 192 mx my)))
+         (ce-picker-set (list (nth 0 hsv) (nth 0 sv) (nth 1 sv)))))
+      ((equal? drag "hue")
+       (ce-picker-set (list (colour-picker-hue-at 115 192 my) (nth 1 hsv) (nth 2 hsv))))
+      ((pair? drag) (ce-rgb-slider-set (nth 1 drag) mx)))))
+
+(define (ce-rgb-slider-click mx my channel)
+  (if (< channel 3)
+      (if (ui-hit? 945 (+ 195 (* channel 36)) 120 30 mx my)
+          (begin (entity-set ce-state "picker-drag" (list "rgb" channel))
+                 (ce-picker-drag mx my))
+          (ce-rgb-slider-click mx my (+ channel 1)))))
+
+(define (ce-variant-click mx my)
+  (if (and (equal? (nth 0 (ce-selected-layer)) "part") (ui-hit? 30 485 532 190 mx my))
+      (let ((col (ui-floor (/ (- mx 30) 76))) (row (ui-floor (/ (- my 485) 95))))
+        (let ((index (+ col (* row 7))) (part (nth (nth 1 (ce-selected-layer)) ce-parts)))
+          (if (and (< (- mx (+ 30 (* col 76))) 70)
+                   (< (- my (+ 485 (* row 95))) 90)
+                   (< index (length (nth 6 part))))
+              (begin (ce-set-selected-layer (ce-replace (ce-selected-layer) 2 index))
+                     (ce-ensure-source)))))))
+
+(define (ce-palette-click mx my)
+  (if (ui-hit? 640 415 252 90 mx my)
+      (let ((col (ui-floor (/ (- mx 640) 28))) (row (ui-floor (/ (- my 415) 30))))
+        (let ((index (+ col (* row 9))) (active (ce-active-colours)))
+          (if (and (< (- mx (+ 640 (* col 28))) 24)
+                   (< (- my (+ 415 (* row 30))) 24)
+                   (< index (length active)))
+              (begin
+                (entity-set ce-state "source" (nth index active))
+                (ce-sync-rgb)))))))
+
+(define (ce-colour-index rgb colours index)
+  (if (null? colours) nil
+      (if (equal? rgb (car colours)) index
+          (ce-colour-index rgb (cdr colours) (+ index 1)))))
+
+(define (ce-source-origin layer)
+  (if (equal? (nth 0 layer) "part")
+      (let ((part (nth (nth 1 layer) ce-parts)))
+        (let ((cell (nth (nth 2 layer) (nth 6 part))))
+          (let ((row (ui-floor (/ cell (nth 3 part)))))
+            (list (* (- cell (* row (nth 3 part))) 41) (* row 64)))))
+      (list 0 0)))
+
+(define (ce-sample-layers layers x y)
+  (if (null? layers) nil
+      (let ((layer (car layers)))
+        (let ((lx (- x (nth 3 layer))) (ly (- y (nth 4 layer))))
+          (if (and (>= lx 0) (< lx (nth 7 layer)) (>= ly 0) (< ly (nth 8 layer)))
+              (let ((origin (ce-source-origin layer))
+                    (sx (if (nth 5 layer) (- (nth 7 layer) 1 lx) lx))
+                    (sy (if (nth 6 layer) (- (nth 8 layer) 1 ly) ly)))
+                (let ((rgba (renderer-image-pixel (ce-layer-path layer)
+                              (+ (nth 0 origin) sx) (+ (nth 1 origin) sy))))
+                  (if (> (nth 3 rgba) 0)
+                      (list (nth 0 rgba) (nth 1 rgba) (nth 2 rgba))
+                      (ce-sample-layers (cdr layers) x y))))
+              (ce-sample-layers (cdr layers) x y))))))
+
+(define (ce-view-origin-x) (+ 325 (entity-get ce-state "view-x")))
+(define (ce-view-origin-y) (+ 100 (entity-get ce-state "view-y")))
+(define (ce-view-min a b) (if (< a b) a b))
+(define (ce-view-coordinate point origin)
+  (/ (- point origin) (entity-get ce-state "view-scale")))
+(define (ce-drag-coordinate point offset)
+  (ui-floor (/ (- point offset) (entity-get ce-state "view-scale"))))
+(define (ce-view-hit? mx my)
+  (and (ui-hit? 325 100 205 320 mx my)
+       (let ((x (ce-view-coordinate mx (ce-view-origin-x)))
+             (y (ce-view-coordinate my (ce-view-origin-y))))
+         (and (>= x 0) (< x 41) (>= y 0) (< y 64)))))
+
+(define (ce-view-zoom amount mx my)
+  (let ((old (entity-get ce-state "view-scale")))
+    (let ((new (ui-clamp (+ old amount) 2 12)))
+      (if (not (= old new))
+          (begin
+            (entity-set ce-state "view-x"
+              (ui-clamp (- (- mx 325) (* (- mx (ce-view-origin-x)) (/ new old)))
+                        -10000 10000))
+            (entity-set ce-state "view-y"
+              (ui-clamp (- (- my 100) (* (- my (ce-view-origin-y)) (/ new old)))
+                        -10000 10000))
+            (entity-set ce-state "view-scale" new))))))
+
+(define (ce-view-pan mx my)
+  (let ((drag (entity-get ce-state "view-drag")))
+    (if drag
+        (begin
+          (entity-set ce-state "view-x" (ui-clamp (+ (nth 2 drag) (- mx (nth 0 drag))) -10000 10000))
+          (entity-set ce-state "view-y" (ui-clamp (+ (nth 3 drag) (- my (nth 1 drag))) -10000 10000))))))
+
+(define (ce-eyedrop-preview mx my)
+  (if (and (entity-get ce-state "preview-visible") (ce-view-hit? mx my))
+      (let ((rgb (ce-sample-layers (reverse (ce-layers))
+                    (ui-floor (ce-view-coordinate mx (ce-view-origin-x)))
+                    (ui-floor (ce-view-coordinate my (ce-view-origin-y))))))
+        (if rgb
+            (let ((index (ce-colour-index rgb ce-colours 0)))
+              (let ((extra (or (null? index) (not (ce-has-index? index (ce-active-colours))))))
+                (if extra (entity-set ce-state "picked-extra" rgb))
+                (entity-set ce-state "source" (if extra (length ce-colours) index))
+                     (ce-sync-rgb)
+                (entity-set ce-state "status" "Eyedropper selected the original source colour.")))
+            (entity-set ce-state "status" "No character pixel at that position.")))))
+
+(define (ce-focus-field focus)
+  (let ((old (entity-get ce-state "field-focus")))
+    (if (not (equal? old focus))
+        (begin
+          (if (and (null? old) (not (null? focus))) (input-text-mode #t))
+          (if (and (not (null? old)) (null? focus)) (input-text-mode #f))
+          (entity-set ce-state "field-focus" focus)))))
+
+(define (ce-sync-fields index)
+  (if (< index 5)
+      (begin
+        (let ((field-index (if (< index 3) index (+ index 1))))
+          (if (not (equal? field-index (entity-get ce-state "field-focus")))
+              (let ((text (write-to-string (if (< index 3) (nth index (entity-get ce-state "rgb"))
+                                               (nth index (ce-selected-layer))))))
+                (if (not (equal? text (edit-text (ce-field field-index))))
+                    (edit-set-text (ce-field field-index) text)))))
+        (ce-sync-fields (+ index 1)))))
+
+(define (ce-offset-complete? text)
+  (and (> (string-byte-length text) 0) (not (equal? text "-"))))
+
+(define (ce-field-keyboard index key)
+  (let ((field (ce-field index)))
+    (cond
+      ((or (= key KEY-ENTER) (= key KEY-ESCAPE))
+       (begin
+         (if (or (and (< index 3) (= (string-byte-length (edit-text field)) 0))
+                 (and (or (= index 4) (= index 5)) (not (ce-offset-complete? (edit-text field)))))
+             (entity-set ce-state "status" "Enter a complete numeric value."))
+         (ce-focus-field nil)))
+      ((= key KEY-TAB)
+       (begin
+         (if (or (and (< index 3) (= (string-byte-length (edit-text field)) 0))
+                 (and (or (= index 4) (= index 5)) (not (ce-offset-complete? (edit-text field)))))
+             (entity-set ce-state "status" "Enter a complete numeric value."))
+         (ce-focus-field (if (edit-shift-held?) (ui-menu-move index 7 "up")
+                             (ui-menu-move index 7 "down")))))
+      (else
+       (begin
+          (if (not (edit-handle-key field key))
+             (entity-set ce-state "status"
+               (if (< index 3) "RGB must be 0 to 255; clipboard may be empty."
+                   "Text invalid, too long, or clipboard unavailable.")))
+         (if (and (< index 3) (> (string-byte-length (edit-text field)) 0))
+             (begin
+               (entity-set ce-state "rgb"
+                 (ce-replace (entity-get ce-state "rgb") index
+                   (ce-number-value (string-utf8-codepoints (edit-text field)) 0)))
+               (entity-set ce-state "hsv" (colour-rgb-hsv (entity-get ce-state "rgb")))))
+         (if (and (or (= index 4) (= index 5)) (ce-offset-complete? (edit-text field)))
+             (ce-set-selected-layer
+               (ce-replace (ce-selected-layer) (- index 1) (ce-offset-value (edit-text field))))))))))
+
+(define (ce-field-geometry index)
+  (cond ((< index 3) (list 1080 (+ 195 (* index 36)) 60 30))
+        ((= index 3) (list 640 535 500 32))
+        ((= index 4) (list 920 400 70 30))
+        ((= index 5) (list 1010 400 70 30))
+        (else (list 640 600 500 32))))
+
+(define (ce-field-click mx my)
+  (let ((index (cond ((ui-hit? 1080 195 60 30 mx my) 0)
+                     ((ui-hit? 1080 231 60 30 mx my) 1)
+                     ((ui-hit? 1080 267 60 30 mx my) 2)
+                     ((ui-hit? 640 535 500 32 mx my) 3)
+                     ((ui-hit? 920 400 70 30 mx my) 4)
+                     ((ui-hit? 1010 400 70 30 mx my) 5)
+                     ((ui-hit? 640 600 500 32 mx my) 6)
+                     (else nil))))
+    (ce-focus-field index)
+    (if (not (null? index))
+        (let ((field (ce-field index)) (geometry (ce-field-geometry index)))
+          (let ((offset (edit-hit-offset field (nth 0 geometry) (nth 2 geometry) 0.7 mx)))
+            (edit-select field offset offset)
+            (entity-set field "dragging" #t))))))
+
+(define (ce-field-drag mx)
+  (let ((index (entity-get ce-state "field-focus")))
+    (if (not (null? index))
+        (let ((field (ce-field index)))
+          (if (entity-get field "dragging")
+              (let ((geometry (ce-field-geometry index)))
+                (edit-select field (entity-get field "anchor")
+                  (edit-hit-offset field (nth 0 geometry) (nth 2 geometry) 0.7 mx))))))))
+
+(define (ce-layer-click mx my)
+  (cond
+    ((ui-hit? 920 440 95 30 mx my) (ce-change-layer 0 0 #t #f))
+    ((ui-hit? 1020 440 95 30 mx my) (ce-change-layer 0 0 #f #t))
+    ((ui-hit? 1155 110 120 280 mx my)
+     (let ((index (+ (* 10 (ui-floor (/ (entity-get ce-state "part") 10)))
+                     (ui-floor (/ (- my 110) 28)))))
+       (if (< index (length (ce-layers))) (ce-select-layer index))))
+    ((ui-hit? 1155 395 58 30 mx my) (ce-select-layer (- (entity-get ce-state "part") 1)))
+    ((ui-hit? 1217 395 58 30 mx my) (ce-select-layer (+ (entity-get ce-state "part") 1)))
+    ((ui-hit? 1155 430 58 30 mx my) (ce-reorder-layer 1))
+    ((ui-hit? 1217 430 58 30 mx my) (ce-reorder-layer -1))
+    ((ui-hit? 1155 465 120 30 mx my) (ce-duplicate-layer))
+    ((ui-hit? 1155 600 120 32 mx my) (ce-add-image))))
+
+(define (ce-drag-layer mx my)
+  (let ((drag (entity-get ce-state "layer-drag")))
+    (if (and drag (= (nth 4 drag) (entity-get ce-state "part")))
+        (let ((layer (ce-selected-layer)))
+          (ce-set-selected-layer
+            (ce-replace (ce-replace layer 3 (ui-clamp (+ (nth 2 drag)
+              (- (ce-drag-coordinate mx (entity-get ce-state "view-x")) (nth 0 drag))) -99999 99999))
+              4 (ui-clamp (+ (nth 3 drag)
+                (- (ce-drag-coordinate my (entity-get ce-state "view-y")) (nth 1 drag)))
+                -99999 99999)))))))
+
+(define (ce-mouse-at mx my clicked held)
+      (if clicked
+          (begin
+            (entity-set ce-state "picker-drag" nil)
+            (ce-sync-fields 0)
+            (if (ui-hit? 550 105 55 30 mx my) (ce-view-zoom 1 427.5 260))
+            (if (ui-hit? 550 140 55 30 mx my) (ce-view-zoom -1 427.5 260))
+            (if (ui-hit? 550 175 55 30 mx my)
+                (begin (entity-set ce-state "view-scale" 5)
+                       (entity-set ce-state "view-x" 0)
+                       (entity-set ce-state "view-y" 0)))
+            (if (ce-tab-click mx my) nil
+              (begin
+              (ce-field-click mx my)
+              (if (ui-hit? 30 120 245 252 mx my)
+                (let ((index (ui-floor (/ (- my 120) 28))))
+                  (if (< index (length (entity-get ce-state "command-options")))
+                      (begin
+                        (entity-set ce-state "command-focus" #t)
+                        (ce-command-choose (car (nth index (entity-get ce-state "command-options")))))))
+                (begin
+                  (entity-set ce-state "command-focus" #f)
+                  (if (ui-hit? 640 115 192 192 mx my)
+                      (begin (entity-set ce-state "picker-drag" "sv") (ce-picker-drag mx my)))
+                  (if (ui-hit? 844 115 22 192 mx my)
+                      (begin (entity-set ce-state "picker-drag" "hue") (ce-picker-drag mx my)))
+                  (ce-rgb-slider-click mx my 0)
+                  (if (entity-get ce-state "image-picker")
+                      (ce-source-picker-click mx my)
+                      (begin (ce-source-picker-click mx my) (ce-variant-click mx my)))
+                  (ce-palette-click mx my)
+                  (if (ui-hit? 920 315 150 35 mx my) (ce-apply-colour))
+                  (if (ui-hit? 920 355 150 35 mx my)
+                      (entity-set ce-state "eyedropper" (not (entity-get ce-state "eyedropper"))))
+                  (if (entity-get ce-state "eyedropper")
+                      (ce-eyedrop-preview mx my)
+                      (if (and (entity-get ce-state "preview-visible") (ce-view-hit? mx my))
+                          (let ((layer (ce-selected-layer)))
+                            (entity-set ce-state "layer-drag"
+                              (list (ce-drag-coordinate mx (entity-get ce-state "view-x"))
+                                    (ce-drag-coordinate my (entity-get ce-state "view-y"))
+                                    (nth 3 layer) (nth 4 layer) (entity-get ce-state "part"))))))
+                   (ce-layer-click mx my))))))
+      (if held
+          (begin (if (entity-get ce-state "picker-drag") (ce-picker-drag mx my))
+                 (ce-drag-layer mx my)
+                 (ce-field-drag mx))
+          (begin (if (entity-get ce-state "picker-drag") (ce-picker-drag mx my))
+                 (entity-set ce-state "picker-drag" nil)
+                 (ce-drag-layer mx my)
+                  (entity-set ce-state "layer-drag" nil)
+                  (if (not (null? (entity-get ce-state "field-focus")))
+                      (entity-set (ce-field (entity-get ce-state "field-focus")) "dragging" #f))))))
+
+(define (on-key-pressed key)
+  (if (not (null? (entity-get ce-state "field-focus")))
+      (ce-field-keyboard (entity-get ce-state "field-focus") key)
+      (begin
+        (if (= key KEY-C)
+            (entity-set ce-state "command-focus" (not (entity-get ce-state "command-focus"))))
+        (if (entity-get ce-state "command-focus")
+            (ce-command-keyboard key)
+            (ce-editor-keyboard key)))))
+
+(define (ce-field-sync-value index field)
+  (if (and (< index 3) (> (string-byte-length (edit-text field)) 0))
+      (begin
+        (entity-set ce-state "rgb"
+          (ce-replace (entity-get ce-state "rgb") index
+            (ce-number-value (string-utf8-codepoints (edit-text field)) 0)))
+        (entity-set ce-state "hsv" (colour-rgb-hsv (entity-get ce-state "rgb")))))
+  (if (and (or (= index 4) (= index 5)) (ce-offset-complete? (edit-text field)))
+      (ce-set-selected-layer
+        (ce-replace (ce-selected-layer) (- index 1) (ce-offset-value (edit-text field))))))
+
+(define (on-text-input text)
+  (let ((index (entity-get ce-state "field-focus")))
+    (if (not (null? index))
+        (let ((field (ce-field index)))
+          (if (not (edit-handle-text field text))
+              (entity-set ce-state "status"
+                (if (< index 3) "RGB must be 0 to 255." "Text invalid or too long.")))
+          (ce-field-sync-value index field)))))
+
+(define-persistent ce-pointer-state (entity-create "character-editor-pointer"))
+(entity-set ce-pointer-state "held" #f)
+
+(define (on-mouse-move mx my)
+  (if (entity-get ce-state "view-drag")
+      (ce-view-pan mx my)
+      (ce-mouse-at mx my #f (entity-get ce-pointer-state "held"))))
+
+(define (on-mouse-button-pressed button mx my)
+  (if (and (= button MOUSE-MIDDLE) (ui-hit? 325 100 205 320 mx my))
+      (begin
+        (entity-set ce-pointer-state "held" #f)
+        (entity-set ce-state "layer-drag" nil)
+        (entity-set ce-state "picker-drag" nil)
+        (entity-set ce-state "view-drag"
+          (list mx my (entity-get ce-state "view-x") (entity-get ce-state "view-y")))))
+  (if (and (= button MOUSE-LEFT) (not (entity-get ce-state "view-drag")))
+      (begin
+        (entity-set ce-pointer-state "held" #t)
+        (ce-mouse-at mx my #t #t))))
+
+(define (on-mouse-button-released button mx my)
+  (if (= button MOUSE-MIDDLE)
+      (begin (ce-view-pan mx my) (entity-set ce-state "view-drag" nil)))
+  (if (= button MOUSE-LEFT)
+      (begin
+        (entity-set ce-pointer-state "held" #f)
+        (ce-mouse-at mx my #f #f))))
+
+(define (on-mouse-wheel dx dy)
+  (let ((mouse (renderer-mouse-pos)))
+    (if (and (not (entity-get ce-state "view-drag")) (not (= dy 0))
+             (ui-hit? 325 100 205 320 (nth 0 mouse) (nth 1 mouse)))
+        (ce-view-zoom dy (nth 0 mouse) (nth 1 mouse)))))
+
+(define (ce-cancel-drag)
+  (entity-set ce-pointer-state "held" #f)
+  (entity-set ce-state "picker-drag" nil)
+  (entity-set ce-state "layer-drag" nil)
+  (entity-set ce-state "view-drag" nil)
+  (if (not (null? (entity-get ce-state "field-focus")))
+      (entity-set (ce-field (entity-get ce-state "field-focus")) "dragging" #f)))
+
+(define (update) nil)
+
+(define (ce-draw-layer layer texture)
+  (let ((dx (nth 3 layer)) (dy (nth 4 layer)) (fx (nth 5 layer)) (fy (nth 6 layer))
+        (w (nth 7 layer)) (h (nth 8 layer)) (origin (ce-source-origin layer)))
+    (let ((left (ui-max (ui-max dx 0) (ce-view-coordinate 325 (ce-view-origin-x))))
+          (top (ui-max (ui-max dy 0) (ce-view-coordinate 100 (ce-view-origin-y))))
+          (right (ce-view-min (ce-view-min (+ dx w) 41) (ce-view-coordinate 530 (ce-view-origin-x))))
+          (bottom (ce-view-min (ce-view-min (+ dy h) 64) (ce-view-coordinate 420 (ce-view-origin-y)))))
+      (let ((width (- right left)) (height (- bottom top)))
+        (if (and (> width 0) (> height 0))
+            (let ((local-x (- left dx)) (local-y (- top dy)))
+              (if (not (renderer-draw-texture-region texture
+                         (+ (nth 0 origin) (if fx (- w local-x width) local-x))
+                         (+ (nth 1 origin) (if fy (- h local-y height) local-y))
+                         width height (+ (ce-view-origin-x) (* left (entity-get ce-state "view-scale")))
+                         (+ (ce-view-origin-y) (* top (entity-get ce-state "view-scale")))
+                         (* width (entity-get ce-state "view-scale"))
+                         (* height (entity-get ce-state "view-scale")) fx fy))
+                  (error "Character editor could not draw layer"))))))))
+
+(define (ce-draw-parts layers textures)
+  (if (null? layers) nil
+      (begin (ce-draw-layer (car layers) (car textures))
+             (ce-draw-parts (cdr layers) (cdr textures)))))
+
+(define (ce-draw-variant-art part texture cell crop x y)
+  (let ((cols (nth 3 part)) (cw (nth 1 part)) (ch (nth 2 part))
+        (cropw (nth 2 crop)) (croph (nth 3 crop)))
+    (let ((row (ui-floor (/ cell cols)))
+          (scale (colour-min (/ 58 cropw) (/ 65 croph))))
+      (if (not (renderer-draw-texture-region texture
+                 (+ (* (- cell (* row cols)) cw) (nth 0 crop))
+                 (+ (* row ch) (nth 1 crop)) cropw croph
+                 (+ x (/ (- 70 (* scale cropw)) 2)) (+ y 3)
+                 (* scale cropw) (* scale croph)))
+          (error "Character editor could not draw variant thumbnail")))))
+
+(define (ce-draw-variants cells part texture crop index)
+  (if (null? cells) nil
+      (let ((row (ui-floor (/ index 7))))
+        (let ((x (+ 30 (* (- index (* row 7)) 76))) (y (+ 485 (* row 95))))
+          (renderer-draw-rect x y 70 90 38 43 54 255 1)
+          (if (= index (nth 2 (ce-selected-layer)))
+              (renderer-draw-rect x y 70 90 180 205 255 255 0))
+          (if (and (equal? (car part) "facial_hair") (= (car cells) 0))
+              (ui-draw-label (+ x 5) (+ y 22) "None" 65 22 "left" 0.6 #f)
+              (ce-draw-variant-art part texture (car cells) crop x y))
+          (ui-draw-label (+ x 2) (+ y 61) (write-to-string (+ index 1))
+                         65 20 "left" 0.6 #f)
+          (ce-draw-variants (cdr cells) part texture crop (+ index 1))))))
+
+(define (ce-draw-loaded-sources sources index)
+  (if (or (null? sources) (>= index 14)) nil
+      (let ((row (ui-floor (/ index 7))) (entry (car sources)))
+        (let ((x (+ 30 (* (- index (* row 7)) 76))) (y (+ 485 (* row 95)))
+              (layer (car entry)) (texture (nth (nth 1 entry) (entity-get ce-state "textures"))))
+          (renderer-draw-rect x y 70 90 38 43 54 255 1)
+          (if (equal? (ce-source-key layer) (ce-source-key (ce-selected-layer)))
+              (renderer-draw-rect x y 70 90 180 205 255 255 0))
+          (if (equal? (nth 0 layer) "part")
+              (let ((part (nth (nth 1 layer) ce-parts)))
+                (let ((variant (if (and (equal? (car part) "facial_hair") (= (nth 2 layer) 0))
+                                   1 (nth 2 layer))))
+                  (ce-draw-variant-art part texture (nth variant (nth 6 part))
+                                       (nth (nth 1 layer) ce-part-crops) x y)))
+              (let ((scale (colour-min (/ 58 (nth 7 layer)) (/ 65 (nth 8 layer)))))
+                (if (not (renderer-draw-texture-region texture 0 0 (nth 7 layer) (nth 8 layer)
+                           (+ x (/ (- 70 (* scale (nth 7 layer))) 2)) (+ y 3)
+                           (* scale (nth 7 layer)) (* scale (nth 8 layer))))
+                    (error "Character editor could not draw image thumbnail"))))
+          (let ((name (if (equal? (nth 0 layer) "part") (car (nth (nth 1 layer) ce-parts))
+                          (ce-basename (nth 1 layer) ""))))
+            (ui-draw-label (+ x 2) (+ y 65)
+                           (string-take name (edit-window-count name 65 0.6 0))
+                           65 20 "left" 0.6 #f))
+          (ce-draw-loaded-sources (cdr sources) (+ index 1))))))
+
+(define (ce-draw-command-rows options index)
+  (if (null? options) nil
+      (let ((y (+ 120 (* index 28))))
+        (if (and (entity-get ce-state "command-focus")
+                 (= index (entity-get ce-state "command-selected")))
+            (renderer-draw-rect 30 y 245 28 62 81 110 255 1))
+        (let ((label (nth 1 (car options))))
+          (ui-draw-label 30 y (string-take label (edit-window-count label 228 0.8 0))
+                         245 28 "left" 0.8 #f))
+        (ce-draw-command-rows (cdr options) (+ index 1)))))
+
+(define (ce-draw-palette indices index swaps)
+  (if (null? indices) nil
+      (let ((row (ui-floor (/ index 9))))
+        (let ((x (+ 640 (* (- index (* row 9)) 28))) (y (+ 415 (* row 30)))
+              (source (if (= (car indices) (length ce-colours))
+                          (entity-get ce-state "picked-extra") (nth (car indices) ce-colours))))
+          (let ((swap (ce-find-swap swaps source)))
+            (let ((rgb (if swap (list (nth 3 swap) (nth 4 swap) (nth 5 swap)) source)))
+              (renderer-draw-rect x y 24 24 (nth 0 rgb) (nth 1 rgb) (nth 2 rgb) 255 1)))
+          (renderer-draw-rect x y 24 24 105 110 120 255 0)
+          (if (= (car indices) (entity-get ce-state "source"))
+              (renderer-draw-rect (- x 2) (- y 2) 28 28 255 255 255 255 0))
+          (ce-draw-palette (cdr indices) (+ index 1) swaps)))))
+
+(define (ce-draw-rgb channel)
+  (if (>= channel 3) nil
+      (let ((y (+ 195 (* channel 36))))
+        (ui-draw-label 920 y (nth channel (list "R" "G" "B")) 20 30 "left" 0.7 #f)
+        (colour-picker-rgb-gradient channel 945 (+ y 3) 120 24)
+        (let ((thumb (+ 945 (* 119 (/ (nth channel (entity-get ce-state "rgb")) 255)))))
+          (renderer-draw-rect (- thumb 3) (+ y 1) 7 28 0 0 0 255 1)
+          (renderer-draw-rect (- thumb 1) (+ y 2) 3 26 255 255 255 255 1))
+        (edit-draw (ce-field channel) 1080 y 60 30 0.7
+                   (equal? channel (entity-get ce-state "field-focus")))
+        (ce-draw-rgb (+ channel 1)))))
+
+(define (ce-basename path name)
+  (if (= (string-byte-length path) 0) name
+      (let ((char (string-utf8-first-char path)))
+        (ce-basename (string-utf8-rest path)
+          (if (or (equal? char "/") (equal? char "\\")) "" (string-append name char))))))
+
+(define (ce-layer-label layer index)
+  (let ((text (string-append (if (< index (ce-base-count)) "B " "")
+                (write-to-string (+ index 1)) " "
+                (if (equal? (nth 0 layer) "part") (car (nth (nth 1 layer) ce-parts))
+                    (ce-basename (nth 1 layer) "")))))
+    (string-take text (edit-window-count text 105 0.65 0))))
+
+(define (ce-draw-layer-list index end)
+  (if (or (>= index end) (>= index (length (ce-layers)))) nil
+      (let ((y (+ 110 (* (- index (- end 10)) 28))))
+        (if (= index (entity-get ce-state "part"))
+            (renderer-draw-rect 1155 y 120 27 62 81 110 255 1))
+        (ui-draw-label 1155 y (ce-layer-label (nth index (ce-layers)) index) 120 27 "left" 0.65 #f)
+        (ce-draw-layer-list (+ index 1) end))))
+
+(define (ce-draw-tabs index end)
+  (let ((documents (entity-get ce-tabs "documents")))
+    (if (or (>= index end) (>= index (length documents))) nil
+        (let ((doc (if (= index (entity-get ce-tabs "selected")) ce-state (nth index documents)))
+              (x (+ 340 (* (- index (- end 5)) 120))))
+          (let ((path (edit-text (nth 3 (entity-get doc "fields")))))
+            (let ((label (string-append (write-to-string (+ index 1)) ": "
+                           (if (= (string-byte-length path) 0)
+                               (if (entity-get doc "base-path") "New model" "New character")
+                               (ce-basename path "")))))
+              (renderer-draw-rect x 12 115 30
+                (if (= index (entity-get ce-tabs "selected")) 62 38)
+                (if (= index (entity-get ce-tabs "selected")) 81 43)
+                (if (= index (entity-get ce-tabs "selected")) 110 54) 255 1)
+              (ui-draw-label (+ x 4) 12
+                (string-take label (edit-window-count label 107 0.65 0))
+                107 30 "left" 0.65 #f)))
+          (ce-draw-tabs (+ index 1) end)))))
+
+(define (render)
+  (if (entity-get engine-command-state "open")
+      (begin
+        (ce-cancel-drag)
+        (if (not (null? (entity-get ce-state "field-focus")))
+            (ce-focus-field nil))))
+  (ce-ensure-source)
+  (ce-refresh-textures)
+  (ce-sync-fields 0)
+  (renderer-clear 16 18 24 255)
+  (ui-draw-label 22 15 "Character editor" 300 30 "left" 1 #f)
+  (let ((start (* 5 (ui-floor (/ (entity-get ce-tabs "selected") 5)))))
+    (ce-draw-tabs start (+ start 5)))
+  (ui-draw-button 950 12 50 30 "Prev" 0.6)
+  (ui-draw-button 1005 12 50 30 "Next" 0.6)
+  (ui-draw-button 1060 12 85 30 "+ New" 0.65)
+  (ui-draw-button 1150 12 125 30 "+ From base" 0.6)
+  (ui-draw-label 22 50 "C: commands   Arrows: layer/variant   A/D: palette   Drag layer   Wheel: zoom   Middle-drag: pan"
+                 1220 25 "left" 0.75 #f)
+  (renderer-draw-rect 24 82 255 300 27 31 39 255 1)
+  (let ((text (if (null? (entity-get ce-state "command")) "Choose a command"
+                  (ip-sentence-text (entity-get ce-state "command-words")
+                                    (entity-get ce-state "command")))))
+    (ui-draw-label 30 85 (string-take text (edit-window-count text 228 0.8 0))
+                   245 30 "left" 0.8 #f))
+  (ce-draw-command-rows (entity-get ce-state "command-options") 0)
+  (renderer-draw-rect 310 95 235 330 35 38 48 255 1)
+  (ui-draw-button 550 105 55 30 "+" 0.8)
+  (ui-draw-button 550 140 55 30 "-" 0.8)
+  (ui-draw-button 550 175 55 30 "Reset" 0.6)
+  (if (entity-get ce-state "preview-visible")
+      (ce-draw-parts (ce-layers) (entity-get ce-state "textures"))
+      (ui-draw-label 325 220 "Load a new look" 205 40 "left" 0.8 #f))
+  (ui-draw-label 630 80 "Pick saturation/value and hue" 300 25 "left" 0.8 #f)
+  (let ((hsv (entity-get ce-state "hsv")) (rgb (entity-get ce-state "rgb")))
+    (colour-picker-draw 640 115 192 (nth 0 hsv) (nth 1 hsv) (nth 2 hsv))
+    (renderer-draw-rect 920 120 50 50 (nth 0 (ce-source)) (nth 1 (ce-source)) (nth 2 (ce-source)) 255 1)
+    (renderer-draw-rect 980 120 50 50 (nth 0 rgb) (nth 1 rgb) (nth 2 rgb) 255 1)
+    (ui-draw-label 915 170 "Original        New" 230 25 "left" 0.7 #f)
+    (ce-draw-rgb 0)
+    (ui-draw-button 920 315 150 35 "Apply colour" 0.7))
+  (ui-draw-button 920 355 150 35
+    (if (entity-get ce-state "eyedropper") "Eyedropper: on" "Eyedropper: off") 0.7)
+  (ui-draw-label 920 380 "X" 70 20 "left" 0.6 #f)
+  (ui-draw-label 1010 380 "Y" 70 20 "left" 0.6 #f)
+  (edit-draw (ce-field 4) 920 400 70 30 0.7 (equal? 4 (entity-get ce-state "field-focus")))
+  (edit-draw (ce-field 5) 1010 400 70 30 0.7 (equal? 5 (entity-get ce-state "field-focus")))
+  (ui-draw-button 920 440 95 30 "Flip X" 0.7)
+  (ui-draw-button 1020 440 95 30 "Flip Y" 0.7)
+  (ui-draw-label 630 380 "Palette (live preview)" 275 25 "left" 0.8 #f)
+  (ce-draw-palette (ce-active-colours) 0 (ce-preview-swaps))
+  (ui-draw-label 640 505 "Save path (Load uses the command panel)" 500 25 "left" 0.75 #f)
+  (edit-draw (ce-field 3) 640 535 500 32 0.7 (equal? 3 (entity-get ce-state "field-focus")))
+  (ui-draw-label 640 570 "Image path (existing PNG or other supported image)" 500 25 "left" 0.75 #f)
+  (edit-draw (ce-field 6) 640 600 500 32 0.7 (equal? 6 (entity-get ce-state "field-focus")))
+  (ui-draw-button 1155 600 120 32 "Add image" 0.65)
+  (ui-draw-label 1155 80 "Layers: bottom to top" 120 25 "left" 0.6 #f)
+  (let ((start (* 10 (ui-floor (/ (entity-get ce-state "part") 10)))))
+    (ce-draw-layer-list start (+ start 10)))
+  (ui-draw-button 1155 395 58 30 "Prev" 0.6)
+  (ui-draw-button 1217 395 58 30 "Next" 0.6)
+  (ui-draw-button 1155 430 58 30 "Up" 0.6)
+  (ui-draw-button 1217 430 58 30 "Down" 0.6)
+  (ui-draw-button 1155 465 120 30 "Duplicate" 0.6)
+  (if (entity-get ce-state "base-path")
+      (ui-draw-label 1155 500 "B = base (locked)" 120 25 "left" 0.55 #f))
+  (ui-draw-button 300 450 140 30
+                  (if (entity-get ce-state "image-picker") "Variants" "Choose image") 0.65)
+  (let ((layer (ce-selected-layer)))
+    (if (entity-get ce-state "image-picker")
+        (begin
+          (ui-draw-label 22 450 "Loaded images" 270 25 "left" 0.8 #f)
+          (ui-draw-button 450 450 50 30 "Prev" 0.6)
+          (ui-draw-button 510 450 50 30 "Next" 0.6)
+          (ce-draw-loaded-sources
+            (ce-drop (ce-loaded-sources (ce-layers) 0 nil) (* (ce-source-page) 14)) 0))
+        (if (equal? (nth 0 layer) "part")
+        (let ((part (nth (nth 1 layer) ce-parts)))
+          (ui-draw-label 22 450 (string-append "Variants: " (car part))
+                         270 25 "left" 0.8 #f)
+          (ce-draw-variants (nth 6 part) part
+                            (nth (entity-get ce-state "part") (entity-get ce-state "textures"))
+                            (nth (nth 1 layer) ce-part-crops) 0))
+        (ui-draw-label 22 450 "Imported image layer" 270 25 "left" 0.8 #f))))
+  (ui-draw-label 22 685 (entity-get ce-state "status") 1200 25 "left" 0.75 #f))

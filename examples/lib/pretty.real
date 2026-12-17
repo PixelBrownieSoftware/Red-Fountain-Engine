@@ -1,0 +1,72 @@
+; Normalizing S-expression pretty-printer in REAL.
+
+(define (pretty-proper-list? value)
+  (cond
+    ((null? value) #t)
+    ((pair? value) (pretty-proper-list? (cdr value)))
+    (else #f)))
+
+(define (pretty-contains-pair? value)
+  (cond
+    ((pair? value) #t)
+    ((null? value) #f)
+    (else #f)))
+
+(define (pretty-join items separator)
+  (cond
+    ((null? items) "")
+    ((null? (cdr items)) (car items))
+    (else (string-append (car items) separator
+                         (pretty-join (cdr items) separator)))))
+
+(define (pretty-indent-lines text indent)
+  (string-append indent text))
+
+(define (pretty-list-items items)
+  (map pretty-data items))
+
+(define (pretty-dotted value)
+  (cond
+    ((not (pair? value)) (write-data value))
+    ((and (pair? (cdr value)) (pretty-proper-list? (cdr value)))
+     (let ((parts (pretty-list-items value)))
+       (string-append "(" (pretty-join parts " ") ")")))
+    ((null? (cdr value)) (string-append "(" (pretty-data (car value)) ")"))
+    (else
+      (string-append "(" (pretty-data (car value)) " . "
+                     (pretty-data (cdr value)) ")"))))
+
+(define (pretty-data value)
+  (cond
+    ((not (pair? value))
+     (if (null? value) "nil" (write-data value)))
+    ((not (pretty-proper-list? value)) (pretty-dotted value))
+    ((null? value) "()")
+    ((not (pretty-any-pair? (cdr value)))
+     (string-append "(" (pretty-join (pretty-list-items value) " ") ")"))
+    (else
+      (let ((head (pretty-data (car value)))
+            (args (pretty-list-items (cdr value))))
+        (string-append "(" head
+          "\n"
+          (pretty-join
+            (map (lambda (arg) (pretty-indent-lines arg "  ")) args)
+            "\n")
+          ")")))))
+
+(define (pretty-any-pair? items)
+  (cond
+    ((null? items) #f)
+    ((pair? (car items)) #t)
+    (else (pretty-any-pair? (cdr items)))))
+
+(define (pretty-forms forms)
+  (if (null? forms)
+      ""
+      (if (null? (cdr forms))
+          (pretty-data (car forms))
+          (string-append (pretty-data (car forms)) "\n\n"
+                         (pretty-forms (cdr forms))))))
+
+(define (pretty-source source)
+  (pretty-forms (read-all source)))

@@ -1,0 +1,374 @@
+; syntax-rules in REAL: pattern matching, ellipsis templates, and renaming of
+; introduced local binders to avoid capturing caller variables.
+
+(define (sr-take items count)
+  (if (or (<= count 0) (null? items))
+      nil
+      (cons (car items) (sr-take (cdr items) (- count 1)))))
+
+(define (sr-drop items count)
+  (if (or (<= count 0) (null? items))
+      items
+      (sr-drop (cdr items) (- count 1))))
+
+(define (sr-length items)
+  (if (null? items) 0 (+ 1 (sr-length (cdr items)))))
+
+(define (sr-last items)
+  (if (null? (cdr items)) (car items) (sr-last (cdr items))))
+
+(define (sr-init items)
+  (if (null? (cdr items))
+      nil
+      (cons (car items) (sr-init (cdr items)))))
+
+(define (sr-assoc name bindings)
+  (cond
+    ((null? bindings) nil)
+    ((equal? name (nth 0 (car bindings))) (car bindings))
+    (else (sr-assoc name (cdr bindings)))))
+
+(define (sr-literal? symbol literals)
+  (cond
+    ((null? literals) #f)
+    ((equal? symbol (car literals)) #t)
+    (else (sr-literal? symbol (cdr literals)))))
+
+(define (sr-unique-append left right)
+  (cond
+    ((null? left) right)
+    ((sr-member? (car left) right)
+     (sr-unique-append (cdr left) right))
+    (else (cons (car left) (sr-unique-append (cdr left) right)))))
+
+(define (sr-member? item items)
+  (cond
+    ((null? items) #f)
+    ((equal? item (car items)) #t)
+    (else (sr-member? item (cdr items)))))
+
+(define (sr-pattern-vars pattern literals)
+  (cond
+    ((symbol? pattern)
+     (if (or (equal? pattern '_) (equal? pattern '...)
+             (sr-literal? pattern literals))
+         nil
+         (list pattern)))
+    ((pair? pattern)
+     (sr-unique-append
+       (sr-pattern-vars (car pattern) literals)
+       (sr-pattern-vars (cdr pattern) literals)))
+    (else nil)))
+
+(define (sr-bind-variable name value bindings)
+  (let ((existing (sr-assoc name bindings)))
+    (if (null? existing)
+        (cons (list name value #f) bindings)
+        (if (and (not (nth 2 existing))
+                 (equal? (nth 1 existing) value))
+            bindings
+            #f))))
+
+(define (sr-ellipsis-index pattern index)
+  (cond
+    ((not (pair? pattern)) nil)
+    ((and (pair? (cdr pattern))
+          (symbol? (car (cdr pattern)))
+          (equal? (car (cdr pattern)) '...))
+     index)
+    (else (sr-ellipsis-index (cdr pattern) (+ index 1)))))
+
+(define (sr-match-fixed pattern form literals bindings)
+  (cond
+    ((null? pattern)
+     (if (null? form) bindings #f))
+    ((pair? pattern)
+     (if (not (pair? form))
+         #f
+         (let ((matched (sr-match (car pattern) (car form) literals bindings)))
+           (if (not matched)
+               #f
+               (sr-match-fixed (cdr pattern) (cdr form) literals matched)))))
+    (else (sr-match pattern form literals bindings))))
+
+(define (sr-match pattern form literals bindings)
+  (cond
+    ((symbol? pattern)
+     (cond
+       ((equal? pattern '_) bindings)
+       ((equal? pattern '...) #f)
+       ((sr-literal? pattern literals)
+        (if (and (symbol? form) (equal? pattern form)) bindings #f))
+       (else (sr-bind-variable pattern form bindings))))
+    ((pair? pattern)
+     (let ((ellipsis (sr-ellipsis-index pattern 0)))
+       (if (null? ellipsis)
+           (sr-match-fixed pattern form literals bindings)
+           (sr-match-ellipsis pattern form literals bindings ellipsis))))
+    (else (if (equal? pattern form) bindings #f))))
+
+(define (sr-add-empty-repeat vars bindings)
+  (cond
+    ((null? vars) bindings)
+    ((not (null? (sr-assoc (car vars) bindings))) #f)
+    (else
+      (sr-add-empty-repeat (cdr vars)
+        (cons (list (car vars) nil #t) bindings)))))
+
+(define (sr-append-repeat-values vars result bindings)
+  (cond
+    ((null? vars) bindings)
+    (else
+      (let ((value-entry (sr-assoc (car vars) result))
+            (binding-entry (sr-assoc (car vars) bindings)))
+        (if (or (null? value-entry) (null? binding-entry))
+            #f
+            (let ((updated
+                    (map (lambda (entry)
+                           (if (equal? (nth 0 entry) (car vars))
+                               (list (car vars)
+                                     (append (nth 1 entry)
+                                             (list (nth 1 value-entry)))
+                                     #t)
+                               entry))
+                         bindings)))
+              (sr-append-repeat-values (cdr vars) result updated)))))))
+
+(define (sr-match-repeat-forms repeated-pattern forms literals base vars bindings)
+  (if (null? forms)
+      bindings
+      (let ((matched (sr-match repeated-pattern (car forms) literals base)))
+        (if (not matched)
+            #f
+            (let ((updated (sr-append-repeat-values vars matched bindings)))
+              (if (not updated)
+                  #f
+                  (sr-match-repeat-forms repeated-pattern (cdr forms)
+                    literals base vars updated)))))))
+
+(define (sr-match-ellipsis pattern form literals bindings index)
+  (if (not (list? form))
+      #f
+      (let ((prefix-pattern (sr-take pattern index))
+            (repeated-pattern (nth index pattern))
+            (suffix-pattern (sr-drop pattern (+ index 2))))
+        (let ((prefix-bindings
+                (sr-match-fixed prefix-pattern (sr-take form index)
+                  literals bindings)))
+          (if (not prefix-bindings)
+              #f
+              (let ((remaining (sr-drop form index))
+                    (suffix-length (sr-length suffix-pattern)))
+                (if (< (sr-length remaining) suffix-length)
+                    #f
+                    (let ((middle-length (- (sr-length remaining) suffix-length)))
+                      (let ((middle-forms (sr-take remaining middle-length))
+                            (suffix-forms (sr-drop remaining middle-length)))
+                        (let ((vars (sr-pattern-vars repeated-pattern literals)))
+                          (let ((accumulated
+                                  (sr-add-empty-repeat vars prefix-bindings)))
+                            (if (not accumulated)
+                                #f
+                                (let ((repeated
+                                        (sr-match-repeat-forms repeated-pattern
+                                          middle-forms literals prefix-bindings
+                                          vars accumulated)))
+                                  (if (not repeated)
+                                      #f
+                                      (sr-match-fixed suffix-pattern suffix-forms
+                                        literals repeated)))))))))))))))
+
+(define (sr-repeated-vars-in template bindings)
+  (cond
+    ((symbol? template)
+     (let ((entry (sr-assoc template bindings)))
+       (if (and (not (null? entry)) (nth 2 entry))
+           (list template)
+           nil)))
+    ((pair? template)
+     (sr-unique-append
+       (sr-repeated-vars-in (car template) bindings)
+       (sr-repeated-vars-in (cdr template) bindings)))
+    (else nil)))
+
+(define (sr-template-symbol symbol bindings index)
+  (let ((entry (sr-assoc symbol bindings)))
+    (if (null? entry)
+        symbol
+        (if (nth 2 entry)
+            (if (null? index)
+                (error "syntax-rules: repeated variable outside ellipsis")
+                (nth index (nth 1 entry)))
+            (nth 1 entry)))))
+
+(define (sr-template-expand template bindings index)
+  (cond
+    ((symbol? template) (sr-template-symbol template bindings index))
+    ((pair? template)
+     (let ((ellipsis (sr-ellipsis-index template 0)))
+       (if (null? ellipsis)
+           (map (lambda (item) (sr-template-expand item bindings index))
+                template)
+           (sr-template-expand-ellipsis template bindings index ellipsis))))
+    (else template)))
+
+(define (sr-repeat-count vars bindings)
+  (if (null? vars)
+      (error "syntax-rules: ellipsis template has no repeated variable")
+      (let ((first-entry (sr-assoc (car vars) bindings)))
+        (let ((count (sr-length (nth 1 first-entry))))
+          (let ((check
+                  (map (lambda (var)
+                         (= (sr-length (nth 1 (sr-assoc var bindings))) count))
+                       vars)))
+            (if (sr-all-true? check)
+                count
+                (error "syntax-rules: repeated variables have different lengths")))))))
+
+(define (sr-all-true? items)
+  (cond
+    ((null? items) #t)
+    ((car items) (sr-all-true? (cdr items)))
+    (else #f)))
+
+(define (sr-expand-repeat template bindings count index acc)
+  (if (>= index count)
+      (reverse acc)
+      (sr-expand-repeat template bindings count (+ index 1)
+        (cons (sr-template-expand template bindings index) acc))))
+
+(define (sr-template-expand-ellipsis template bindings index ellipsis)
+  (let ((prefix (sr-take template ellipsis))
+        (repeated-template (nth ellipsis template))
+        (suffix (sr-drop template (+ ellipsis 2))))
+    (let ((prefix-items
+            (map (lambda (item) (sr-template-expand item bindings index))
+                 prefix)))
+      (let ((repeated-vars (sr-repeated-vars-in repeated-template bindings)))
+        (let ((count (sr-repeat-count repeated-vars bindings)))
+          (let ((repeated-items
+                  (sr-expand-repeat repeated-template bindings count 0 nil)))
+            (let ((suffix-items
+                    (map (lambda (item) (sr-template-expand item bindings index))
+                         suffix)))
+              (append prefix-items repeated-items suffix-items))))))))
+
+; Rename local binders introduced by a template (basic hygiene).
+(define (sr-rename-symbol symbol pattern-vars renames environment)
+  (cond
+    ((sr-member? symbol pattern-vars) symbol)
+    ((not (null? (sr-assoc symbol renames)))
+     (nth 1 (sr-assoc symbol renames)))
+    ((special-form? symbol) symbol)
+    (else
+      (let ((alias (if environment (syntax-alias environment symbol) nil)))
+        (if (null? alias) symbol alias)))))
+
+(define (sr-rename-list items pattern-vars renames environment)
+  (if (null? items)
+      nil
+      (cons (sr-rename-symbol (car items) pattern-vars renames environment)
+            (sr-rename-list (cdr items) pattern-vars renames environment))))
+
+(define (sr-fresh-binder symbol pattern-vars used)
+  (if (or (not (symbol? symbol)) (sr-member? symbol pattern-vars))
+      (list symbol used)
+      (let ((fresh (gensym "sr_")))
+        (list fresh (cons (list symbol fresh) used)))))
+
+(define (sr-rename-binders names pattern-vars renames)
+  (if (null? names)
+      (list nil renames)
+      (let ((fresh (sr-fresh-binder (car names) pattern-vars renames)))
+        (let ((rest (sr-rename-binders (cdr names) pattern-vars (nth 1 fresh))))
+          (list (cons (car fresh) (car rest)) (nth 1 rest))))))
+
+(define (sr-hygiene-list forms pattern-vars renames environment)
+  (if (null? forms)
+      nil
+      (cons (sr-hygiene-form (car forms) pattern-vars renames environment)
+            (sr-hygiene-list (cdr forms) pattern-vars renames environment))))
+
+(define (sr-hygiene-bindings bindings pattern-vars renames environment)
+  (if (null? bindings)
+      (list nil renames)
+      (let ((binding (car bindings)))
+        (if (not (pair? binding))
+            (sr-hygiene-bindings (cdr bindings) pattern-vars renames environment)
+            (let ((name-result
+                    (sr-fresh-binder (nth 0 binding) pattern-vars renames)))
+              (let ((init (sr-hygiene-form (nth 1 binding) pattern-vars renames environment)))
+                (let ((rest (sr-hygiene-bindings (cdr bindings)
+                              pattern-vars (nth 1 name-result) environment)))
+                  (list
+                    (cons (list (car name-result) init) (car rest))
+                    (nth 1 rest)))))))))
+
+(define (sr-hygiene-form form pattern-vars renames environment)
+  (cond
+    ((symbol? form) (sr-rename-symbol form pattern-vars renames environment))
+    ((not (pair? form)) form)
+    (else
+      (let ((head (car form)))
+        (cond
+          ((and (symbol? head) (equal? head 'quote))
+           (cons 'quote (list (car (cdr form)))))
+          ((and (symbol? head) (equal? head 'lambda))
+           (let ((params (sr-rename-binders (car (cdr form))
+                            pattern-vars renames)))
+             (let ((body (sr-hygiene-list (cdr (cdr form))
+                           pattern-vars (nth 1 params) environment)))
+               (cons 'lambda (cons (car params) body)))))
+          ((and (symbol? head) (equal? head 'let))
+           (let ((bindings (sr-hygiene-bindings (car (cdr form))
+                             pattern-vars renames environment)))
+             (let ((body (sr-hygiene-list (cdr (cdr form))
+                           pattern-vars (nth 1 bindings) environment)))
+               (cons 'let (cons (car bindings) body)))))
+          ((and (symbol? head) (or (equal? head 'let*)
+                                   (equal? head 'letrec)
+                                   (equal? head 'letrec*)))
+           (let ((bindings (sr-hygiene-bindings (car (cdr form))
+                             pattern-vars renames environment)))
+             (let ((body (sr-hygiene-list (cdr (cdr form))
+                           pattern-vars (nth 1 bindings) environment)))
+               (cons head (cons (car bindings) body)))))
+          ((and (symbol? head) (equal? head 'define))
+           (let ((target (car (cdr form))))
+             (if (pair? target)
+                 (let ((fn-result (sr-fresh-binder (car target)
+                                    pattern-vars renames)))
+                   (let ((param-result
+                           (sr-rename-binders (cdr target)
+                             pattern-vars (nth 1 fn-result))))
+                     (let ((body (sr-hygiene-list (cdr (cdr form))
+                                   pattern-vars (nth 1 param-result) environment)))
+                       (cons 'define
+                         (cons (cons (car fn-result) (car param-result)) body)))))
+                 (let ((name-result
+                         (sr-fresh-binder target pattern-vars renames)))
+                   (let ((value (sr-hygiene-form (car (cdr (cdr form)))
+                                  pattern-vars (nth 1 renames) environment)))
+                     (list 'define (car name-result) value))))))
+          (else (cons (sr-hygiene-form head pattern-vars renames environment)
+                      (sr-hygiene-form (cdr form) pattern-vars renames environment))))))))
+
+(define (sr-try-clauses clauses form literals environment)
+  (if (null? clauses)
+      (error "syntax-rules: no matching pattern")
+      (let ((clause (car clauses)))
+        (let ((pattern (nth 0 clause))
+              (template (nth 1 clause)))
+          (let ((vars (sr-pattern-vars pattern literals)))
+            (let ((bindings (sr-match pattern form literals nil)))
+              (if (not bindings)
+                  (sr-try-clauses (cdr clauses) form literals environment)
+                  (let ((hygienic (sr-hygiene-form template vars nil environment)))
+                    (sr-template-expand hygienic bindings nil)))))))))
+
+(define (make-syntax-transformer environment literals clauses)
+  (lambda (form)
+    (sr-try-clauses clauses form literals environment)))
+
+(defmacro (syntax-rules literals &rest clauses)
+  `(make-syntax-transformer (current-environment) ',literals ',clauses))

@@ -1,0 +1,17 @@
+; examples/config/engine.real
+; Engine configuration as S-expressions (REAL data, passive — not evaluated)
+; Loaded once at startup via lisp_read_data_file(). Hot-reloadable via the
+; file watcher if desired. Access from REAL with get-config-style helpers.
+
+((modules renderer file-io)
+ (window (title "RedenFountain") (width 1280) (height 720)
+          (fullscreen #f) (vsync #t) (frame-cap 60))
+ (rendering (api "opengl") (debug-overlay #t))
+ (input (deadzone-stick 0.15) (deadzone-trigger 0.1)
+        (bindings ((move-forward "w") (move-backward "s") (move-left "a")
+                    (move-right "d") (jump "space") (sprint "lshift")
+                    (pause "escape") (debug-toggle "f1"))))
+ (assets (base-path "./assets") (cache-enabled #t) (watch-enabled #t)
+         (directories ((models "models") (textures "textures")
+                       (sounds "audio") (levels "levels"))))
+ (logging (level "debug") (file "redenfountain.log") (console #t)))

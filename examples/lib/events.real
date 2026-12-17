@@ -1,0 +1,22 @@
+; Optional project input event callbacks.
+; A project may define any of these; missing callbacks remain nil. The host
+; queues SDL input events and the bootstrap dispatches them in order.
+(define update nil)
+(define render nil)
+(define on-input-event nil)
+(define on-key-pressed nil)
+(define on-key-released nil)
+(define on-text-input nil)
+(define on-mouse-move nil)
+(define on-mouse-hover nil)
+(define on-mouse-button-pressed nil)
+(define on-mouse-button-released nil)
+(define on-mouse-wheel nil)
+(define on-window-resized nil)
+(define on-window-exposed nil)
+(define on-gamepad-connected nil)
+(define on-gamepad-disconnected nil)
+(define on-gamepad-button-pressed nil)
+(define on-gamepad-button-released nil)
+(define on-gamepad-axis-changed nil)
+(define on-quit nil)

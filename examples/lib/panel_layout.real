@@ -1,0 +1,377 @@
+; Reusable draggable/resizable panel layout model and editor helpers.
+;
+; Panel definition: (id x y w h min-width min-height)
+; A layout entity stores each panel's current rect plus editing/drag state.
+; Callers draw their own panel content using (pl-rect layout id), then use
+; pl-draw-panel-border / pl-draw-panel-handles while editing.
+;
+; Controls intended for hosts:
+;   F3 toggles editing (save on exit), Tab cycles panels, arrow keys move
+;   the selected panel by 10px, mouse drag moves/resizes from corners.
+
+(define (pl-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (pl-proper-list? (cdr value)))
+        (else #f)))
+
+(define (pl-field id prop)
+  (string-append "panel-" id "-" prop))
+
+(define (pl-get layout id prop)
+  (entity-get layout (pl-field id prop)))
+
+(define (pl-set-field layout id prop value)
+  (entity-set layout (pl-field id prop) value))
+
+(define (pl-clamp value low high)
+  (cond
+    ((< value low) low)
+    ((> value high) high)
+    (else value)))
+
+(define (pl-max a b) (if (> a b) a b))
+(define (pl-min a b) (if (< a b) a b))
+
+(define (pl-def layout id)
+  (pl-find-def (entity-get layout "defs") id))
+
+(define (pl-find-def defs id)
+  (cond
+    ((null? defs) nil)
+    ((equal? id (nth 0 (car defs))) (car defs))
+    (else (pl-find-def (cdr defs) id))))
+
+(define (pl-known? layout id)
+  (not (null? (pl-def layout id))))
+
+(define (pl-ids layout) (entity-get layout "ids"))
+
+(define (pl-set-rect layout id x y w h)
+  (begin
+    (pl-set-field layout id "x" x)
+    (pl-set-field layout id "y" y)
+    (pl-set-field layout id "w" w)
+    (pl-set-field layout id "h" h)
+    (list x y w h)))
+
+(define (pl-rect layout id)
+  (list (pl-get layout id "x") (pl-get layout id "y")
+        (pl-get layout id "w") (pl-get layout id "h")))
+
+(define (pl-min-size layout id)
+  (let ((def (pl-def layout id)))
+    (if (null? def)
+        (list 100 40)
+        (list (nth 5 def) (nth 6 def)))))
+
+(define (pl-reset-defaults layout)
+  (begin
+    (map
+      (lambda (def)
+        (pl-set-rect layout (nth 0 def)
+          (nth 1 def) (nth 2 def) (nth 3 def) (nth 4 def)))
+      (entity-get layout "defs"))
+    (entity-set layout "properties" nil)
+    #t))
+
+(define (pl-create name defaults)
+  (let ((layout (entity-create name)))
+    (entity-set layout "ids" (map (lambda (def) (nth 0 def)) defaults))
+    (entity-set layout "defs" defaults)
+    (entity-set layout "editing" #f)
+    (entity-set layout "selected-panel" nil)
+    (entity-set layout "active-panel" nil)
+    (entity-set layout "drag-mode" nil)
+    (entity-set layout "drag-corner" nil)
+    (entity-set layout "drag-start-x" 0)
+    (entity-set layout "drag-start-y" 0)
+    (entity-set layout "drag-start-rect" nil)
+    (entity-set layout "properties" nil)
+    (entity-set layout "status" "")
+    (pl-reset-defaults layout)
+    layout))
+
+(define (pl-find-property properties key)
+  (cond
+    ((null? properties) nil)
+    ((and (pl-proper-list? (car properties))
+          (= (length (car properties)) 2)
+          (equal? (nth 0 (car properties)) key))
+     (car properties))
+    (else (pl-find-property (cdr properties) key))))
+
+(define (pl-get-property layout key default)
+  (let ((entry (pl-find-property (entity-get layout "properties") key)))
+    (if (null? entry) default (nth 1 entry))))
+
+(define (pl-set-property layout key value)
+  (let ((entry (list key value))
+        (properties (entity-get layout "properties")))
+    (entity-set layout "properties"
+      (cons entry
+        (filter
+          (lambda (item)
+            (not (and (pl-proper-list? item)
+                      (= (length item) 2)
+                      (equal? (nth 0 item) key))))
+          properties)))
+    entry))
+
+(define (pl-clamp-panel layout id x y w h screen-w screen-h)
+  (let ((mins (pl-min-size layout id)))
+    (let ((minw (nth 0 mins))
+          (minh (nth 1 mins)))
+      (let ((w (pl-clamp w minw screen-w))
+            (h (pl-clamp h minh screen-h)))
+        (let ((max-x (pl-max 0 (- screen-w w)))
+              (max-y (pl-max 0 (- screen-h h))))
+          (let ((x (pl-clamp x 0 max-x))
+                (y (pl-clamp y 0 max-y)))
+            (pl-set-rect layout id x y w h)))))))
+
+(define (pl-clamp-all layout screen-w screen-h)
+  (begin
+    (map
+      (lambda (id)
+        (let ((rect (pl-rect layout id)))
+          (pl-clamp-panel layout id
+            (nth 0 rect) (nth 1 rect) (nth 2 rect) (nth 3 rect)
+            screen-w screen-h)))
+      (pl-ids layout))
+    #t))
+
+(define (pl-in-rect? rect mx my)
+  (and (>= mx (nth 0 rect))
+       (< mx (+ (nth 0 rect) (nth 2 rect)))
+       (>= my (nth 1 rect))
+       (< my (+ (nth 1 rect) (nth 3 rect)))))
+
+(define (pl-near? a b tolerance)
+  (and (>= a (- b tolerance)) (<= a (+ b tolerance))))
+
+(define (pl-corner-at? mx my x y tolerance)
+  (and (pl-near? mx x tolerance) (pl-near? my y tolerance)))
+
+(define (pl-panel-corner layout id mx my tolerance)
+  (let ((rect (pl-rect layout id)))
+    (let ((x (nth 0 rect)) (y (nth 1 rect))
+          (w (nth 2 rect)) (h (nth 3 rect)))
+      (cond
+        ((pl-corner-at? mx my x y tolerance) "tl")
+        ((pl-corner-at? mx my (+ x w) y tolerance) "tr")
+        ((pl-corner-at? mx my x (+ y h) tolerance) "bl")
+        ((pl-corner-at? mx my (+ x w) (+ y h) tolerance) "br")
+        (else nil)))))
+
+(define (pl-corner-search layout ids mx my tolerance)
+  (if (null? ids)
+      nil
+      (let ((id (car ids)))
+        (let ((corner (pl-panel-corner layout id mx my tolerance)))
+          (if corner
+              (list id corner)
+              (pl-corner-search layout (cdr ids) mx my tolerance))))))
+
+(define (pl-corner-hit layout mx my tolerance)
+  (let ((selected (entity-get layout "selected-panel")))
+    (if (and (string? selected) (pl-known? layout selected))
+        (let ((hit (pl-panel-corner layout selected mx my tolerance)))
+          (if hit
+              (list selected hit)
+              (pl-corner-search layout (reverse (pl-ids layout)) mx my tolerance)))
+        (pl-corner-search layout (reverse (pl-ids layout)) mx my tolerance))))
+
+(define (pl-panel-hit-search layout ids mx my)
+  (if (null? ids)
+      nil
+      (let ((id (car ids)))
+        (if (pl-in-rect? (pl-rect layout id) mx my)
+            id
+            (pl-panel-hit-search layout (cdr ids) mx my)))))
+
+(define (pl-panel-hit layout mx my)
+  (let ((selected (entity-get layout "selected-panel")))
+    (if (and (string? selected) (pl-known? layout selected))
+        (if (pl-in-rect? (pl-rect layout selected) mx my)
+            selected
+            (pl-panel-hit-search layout (reverse (pl-ids layout)) mx my))
+        (pl-panel-hit-search layout (reverse (pl-ids layout)) mx my))))
+
+(define (pl-begin-drag layout id corner mx my)
+  (begin
+    (entity-set layout "selected-panel" id)
+    (entity-set layout "active-panel" id)
+    (entity-set layout "drag-mode" (if (equal? corner "") "move" "resize"))
+    (entity-set layout "drag-corner" corner)
+    (entity-set layout "drag-start-x" mx)
+    (entity-set layout "drag-start-y" my)
+    (entity-set layout "drag-start-rect" (pl-rect layout id))
+    #t))
+
+(define (pl-end-drag layout)
+  (begin
+    (entity-set layout "active-panel" nil)
+    (entity-set layout "drag-mode" nil)
+    (entity-set layout "drag-corner" nil)
+    (entity-set layout "drag-start-rect" nil)
+    #t))
+
+(define (pl-dragging? layout)
+  (string? (entity-get layout "active-panel")))
+
+(define (pl-resized layout id corner start-rect mx my)
+  (let ((sx (nth 0 start-rect)) (sy (nth 1 start-rect))
+        (sw (nth 2 start-rect)) (sh (nth 3 start-rect))
+        (mins (pl-min-size layout id)))
+    (let ((minw (nth 0 mins)) (minh (nth 1 mins))
+          (dx (- mx (entity-get layout "drag-start-x")))
+          (dy (- my (entity-get layout "drag-start-y"))))
+      (let ((left (or (equal? corner "tl") (equal? corner "bl")))
+            (top (or (equal? corner "tl") (equal? corner "tr"))))
+        (let ((w (pl-max minw (if left (- sw dx) (+ sw dx))))
+              (h (pl-max minh (if top (- sh dy) (+ sh dy)))))
+          (let ((x (if left (- (+ sx sw) w) sx))
+                (y (if top (- (+ sy sh) h) sy)))
+            (list x y w h)))))))
+
+(define (pl-drag-update layout mx my screen-w screen-h)
+  (if (pl-dragging? layout)
+      (let ((id (entity-get layout "active-panel"))
+            (mode (entity-get layout "drag-mode"))
+            (start (entity-get layout "drag-start-rect")))
+        (if (and start (string? id))
+            (if (equal? mode "resize")
+                (let ((rect (pl-resized layout id
+                              (entity-get layout "drag-corner") start mx my)))
+                  (pl-clamp-panel layout id
+                    (nth 0 rect) (nth 1 rect) (nth 2 rect) (nth 3 rect)
+                    screen-w screen-h))
+                (pl-clamp-panel layout id
+                  (+ (nth 0 start) (- mx (entity-get layout "drag-start-x")))
+                  (+ (nth 1 start) (- my (entity-get layout "drag-start-y")))
+                  (nth 2 start) (nth 3 start)
+                  screen-w screen-h))
+            nil))
+      nil))
+
+(define (pl-cycle-selected layout)
+  (let ((ids (pl-ids layout))
+        (current (entity-get layout "selected-panel")))
+    (let ((next
+            (cond
+              ((null? ids) nil)
+              ((not (and (string? current) (pl-known? layout current)))
+               (car ids))
+              ((equal? current (car ids))
+               (if (null? (cdr ids)) (car ids) (nth 1 ids)))
+              (else (pl-next-id-layout layout current ids)))))
+      (entity-set layout "selected-panel" next)
+      next)))
+
+(define (pl-next-id-layout layout current ids)
+  (cond
+    ((null? ids) (car (pl-ids layout)))
+    ((equal? current (car ids))
+     (if (null? (cdr ids)) (car (pl-ids layout)) (nth 1 ids)))
+    (else (pl-next-id-layout layout current (cdr ids)))))
+
+(define (pl-move-selected layout dx dy screen-w screen-h)
+  (let ((id (entity-get layout "selected-panel")))
+    (if (and (string? id) (pl-known? layout id))
+        (let ((rect (pl-rect layout id)))
+          (pl-clamp-panel layout id
+            (+ (nth 0 rect) dx) (+ (nth 1 rect) dy)
+            (nth 2 rect) (nth 3 rect)
+            screen-w screen-h))
+        nil)))
+
+(define (pl-toggle-editing layout)
+  (if (entity-get layout "editing")
+      (begin
+        (pl-end-drag layout)
+        (entity-set layout "editing" #f)
+        #f)
+      (begin
+        (if (not (string? (entity-get layout "selected-panel")))
+            (entity-set layout "selected-panel" (car (pl-ids layout)))
+            nil)
+        (entity-set layout "editing" #t)
+        #t)))
+
+(define (pl-load layout path tag)
+  (if (not (file-exists? path))
+      #f
+      (let ((data (read-data-file path)))
+        (if (and (pl-proper-list? data)
+                 (or (= (length data) 2) (= (length data) 3))
+                 (equal? (car data) tag)
+                 (pl-proper-list? (nth 1 data)))
+            (begin
+              (map
+                (lambda (entry)
+                  (if (and (pl-proper-list? entry)
+                           (= (length entry) 5)
+                           (string? (nth 0 entry))
+                           (pl-known? layout (nth 0 entry))
+                           (number? (nth 1 entry))
+                           (number? (nth 2 entry))
+                           (number? (nth 3 entry))
+                           (number? (nth 4 entry)))
+                      (pl-set-rect layout (nth 0 entry)
+                        (nth 1 entry) (nth 2 entry)
+                        (nth 3 entry) (nth 4 entry))
+                      nil))
+                (nth 1 data))
+              (if (= (length data) 3)
+                  (entity-set layout "properties"
+                    (if (pl-proper-list? (nth 2 data)) (nth 2 data) nil))
+                  nil)
+              #t)
+            #f))))
+
+(define (pl-save layout path tag)
+  (let ((panels
+          (map
+            (lambda (id)
+              (let ((rect (pl-rect layout id)))
+                (list id (nth 0 rect) (nth 1 rect)
+                      (nth 2 rect) (nth 3 rect))))
+            (pl-ids layout)))
+        (properties (entity-get layout "properties")))
+    (let ((ok (file-write path
+                (string-append (write-data (list tag panels properties)) "\n"))))
+      (entity-set layout "status"
+        (if ok "Layout saved." "Could not save layout."))
+      ok)))
+
+; --------------------------------------------------------------- drawing helpers
+
+(define (pl-draw-border x y w h thickness colour)
+  (let ((t (floor thickness)))
+    (if (> t 0)
+        (let ((max-t (floor (/ (pl-min w h) 2))))
+          (let ((t (pl-min t max-t)))
+            (if (> t 0)
+                (begin
+                  (renderer-draw-rect x y w t
+                    (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1)
+                  (renderer-draw-rect x (- (+ y h) t) w t
+                    (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1)
+                  (renderer-draw-rect x (+ y t) t (- h (* 2 t))
+                    (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1)
+                  (renderer-draw-rect (- (+ x w) t) (+ y t) t (- h (* 2 t))
+                    (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1)
+                  #t)
+                #f)))
+        #f)))
+
+(define (pl-draw-handles x y w h size colour)
+  (let ((half (floor (/ size 2))))
+    (map
+      (lambda (point)
+        (renderer-draw-rect (- (nth 0 point) half) (- (nth 1 point) half)
+          size size
+          (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1))
+      (list (list x y) (list (+ x w) y)
+            (list x (+ y h)) (list (+ x w) (+ y h)))))
+  #t)

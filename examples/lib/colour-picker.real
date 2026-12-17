@@ -1,0 +1,78 @@
+; HSV hue is in [0, 6), saturation and value are in [0, 1].
+; Load examples/lib/text-ui.real first for ui-floor and renderer helpers.
+(define (colour-clamp value low high)
+  (if (< value low) low (if (> value high) high value)))
+
+(define (colour-max a b) (if (> a b) a b))
+(define (colour-min a b) (if (< a b) a b))
+
+(define (colour-hsv-rgb hue saturation value)
+  (let ((h (colour-clamp hue 0 5.999999))
+        (s (colour-clamp saturation 0 1))
+        (v (colour-clamp value 0 1)))
+    (let ((sector (ui-floor h)) (fraction (- h (ui-floor h))))
+      (let ((p (* v (- 1 s)))
+            (q (* v (- 1 (* s fraction))))
+            (t (* v (- 1 (* s (- 1 fraction))))))
+        (let ((rgb (cond ((= sector 0) (list v t p))
+                         ((= sector 1) (list q v p))
+                         ((= sector 2) (list p v t))
+                         ((= sector 3) (list p q v))
+                         ((= sector 4) (list t p v))
+                         (else (list v p q)))))
+          (map (lambda (component) (* 255 component)) rgb))))))
+
+(define (colour-rgb-hsv rgb)
+  (let ((r (/ (nth 0 rgb) 255)) (g (/ (nth 1 rgb) 255)) (b (/ (nth 2 rgb) 255)))
+    (let ((maximum (colour-max r (colour-max g b)))
+          (minimum (colour-min r (colour-min g b))))
+      (let ((delta (- maximum minimum)))
+        (let ((hue (if (= delta 0) 0
+                       (if (= maximum r) (/ (- g b) delta)
+                           (if (= maximum g) (+ 2 (/ (- b r) delta))
+                               (+ 4 (/ (- r g) delta)))))))
+          (list (if (< hue 0) (+ hue 6) hue)
+                (if (= maximum 0) 0 (/ delta maximum))
+                maximum))))))
+
+(define (colour-hsv-bytes hue saturation value)
+  (map (lambda (component) (ui-floor (+ component 0.5)))
+       (colour-hsv-rgb hue saturation value)))
+
+(define-persistent colour-picker-resources (entity-create "colour-picker-resources"))
+
+(define (colour-picker-texture)
+  (let ((texture (entity-get colour-picker-resources "texture")))
+    (if texture texture
+        (let ((loaded (renderer-gradient-atlas)))
+          (if (not loaded) (error "Colour picker: could not create gradient texture"))
+          (entity-set colour-picker-resources "texture" loaded)
+          loaded))))
+
+(define (colour-picker-region sx sy sw sh x y width height)
+  (if (not (renderer-draw-texture-region (colour-picker-texture)
+             sx sy sw sh x y width height))
+      (error "Colour picker: could not draw gradient")))
+
+(define (colour-picker-rgb-gradient channel x y width height)
+  (colour-picker-region 0 (+ 256 channel) 256 1 x y width height))
+
+(define (colour-picker-draw x y size hue saturation value)
+  (let ((rgb (colour-hsv-rgb hue 1 1)))
+    (renderer-draw-rect x y size size (nth 0 rgb) (nth 1 rgb) (nth 2 rgb) 255 1))
+  (colour-picker-region 0 0 256 1 x y size size)
+  (colour-picker-region 255 0 1 256 x y size size)
+  (colour-picker-region 254 1 1 255 (+ x size 12) y 22 size)
+  (let ((px (+ x (* saturation (- size 1))))
+        (py (+ y (* (- 1 value) (- size 1))))
+        (hy (+ y (* (/ hue 6) (- size 1)))))
+    (renderer-draw-rect (- px 4) (- py 4) 9 9 0 0 0 255 0)
+    (renderer-draw-rect (- px 3) (- py 3) 7 7 255 255 255 255 0)
+    (renderer-draw-rect (+ x size 10) (- hy 2) 26 5 255 255 255 255 0)))
+
+(define (colour-picker-sv-at x y size mx my)
+  (list (colour-clamp (/ (- mx x) (- size 1)) 0 1)
+        (- 1 (colour-clamp (/ (- my y) (- size 1)) 0 1))))
+
+(define (colour-picker-hue-at y size my)
+  (* 5.999999 (colour-clamp (/ (- my y) (- size 1)) 0 1)))

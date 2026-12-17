@@ -1,0 +1,975 @@
+; Engine-wide inverse-parser command overlay.
+; The C host only polls input and invokes these hooks. Menu state, grammar,
+; navigation, and command decisions are REAL.
+
+(load-file "arbiter/real/ui.real")
+(load-file "arbiter/real/inverse_parser.real")
+(load-file "examples/lib/text-ui.real")
+(load-file "examples/config/projects.real")
+(load-file "arbiter/real/syntax.real")
+
+(define-persistent engine-command-state (entity-create "engine-command"))
+(define-persistent engine-command-state-init
+  (begin
+    (entity-set engine-command-state "open" #f)
+    (entity-set engine-command-state "selected" 0)
+    (entity-set engine-command-state "sentence" nil)
+    (entity-set engine-command-state "menu" nil)
+    (entity-set engine-command-state "mode" "commands")
+    (entity-set engine-command-state "panel-x" 220)
+    (entity-set engine-command-state "panel-y" 65)
+    (entity-set engine-command-state "panel-dragging" #f)
+    (entity-set engine-command-state "panel-drag-offset-x" 0)
+    (entity-set engine-command-state "panel-drag-offset-y" 0)
+    (entity-set engine-command-state "focused-panel" "commands")
+    (entity-set engine-command-state "source-files" nil)
+    (entity-set engine-command-state "source-words" nil)
+    (entity-set engine-command-state "source-rules" nil)
+    (entity-set engine-command-state "source-sentence" nil)
+    (entity-set engine-command-state "source-selected" 0)
+    (entity-set engine-command-state "source-list-start" 0)
+    (entity-set engine-command-state "source-path" "")
+    (entity-set engine-command-state "source-content" "")
+    (entity-set engine-command-state "source-lines" nil)
+    (entity-set engine-command-state "source-scroll" 0)
+    (entity-set engine-command-state "source-column" 0)
+    (entity-set engine-command-state "display-width" 1280)
+    (entity-set engine-command-state "display-height" 720)
+    (entity-set engine-command-state "display-selected" 0)
+    (entity-set engine-command-state "display-buffer" 1280)
+    (entity-set engine-command-state "display-entry-active" #f)
+    (entity-set engine-command-state "display-window-size" nil)
+    (entity-set engine-command-state "display-status" "Enter integer dimensions, then Apply")))
+
+(define engine-source-directories
+  (list "arbiter" "examples" "interactive-fiction" "tests"))
+
+(define (engine-source-path directory name)
+  (if (equal? directory ".")
+      name
+      (string-append directory "/" name)))
+
+(define (engine-source-walk-entry directory name depth)
+  (let ((path (engine-source-path directory name)))
+    (if (file-directory? path)
+        (if (< depth 8)
+            (engine-source-walk path (+ depth 1))
+            nil)
+        (if (engine-project-file? name) (list path) nil))))
+
+(define (engine-source-walk-entries directory entries depth)
+  (if (null? entries)
+      nil
+      (append (engine-source-walk-entry directory (car entries) depth)
+              (engine-source-walk-entries directory (cdr entries) depth))))
+
+(define (engine-source-walk directory depth)
+  (engine-source-walk-entries directory (dir-list directory) depth))
+
+(define (engine-source-files-from directories)
+  (if (null? directories)
+      nil
+      (append (engine-source-walk (car directories) 0)
+              (engine-source-files-from (cdr directories)))))
+
+(define (engine-source-files)
+  (append (map (lambda (name) name)
+               (filter engine-project-file? (dir-list ".")))
+          (engine-source-files-from engine-source-directories)))
+
+(define (engine-command-range index count)
+  (if (>= index count)
+      nil
+      (cons index (engine-command-range (+ index 1) count))))
+
+(define (engine-command-project-id index)
+  (string-append "project-" (write-to-string index)))
+
+(define (engine-command-strip-suffix text suffix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length suffix)))
+    (if (and (>= n m)
+             (equal? (string-byte-drop text (- n m)) suffix))
+        (string-byte-take text (- n m))
+        text)))
+
+(define (engine-command-strip-prefix text prefix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length prefix)))
+    (if (and (>= n m)
+             (equal? (string-byte-take text m) prefix))
+        (string-byte-drop text m)
+        text)))
+
+(define (engine-command-humanize text)
+  (if (= (string-byte-length text) 0)
+      ""
+      (let ((ch (string-utf8-first-char text))
+            (rest (string-utf8-rest text)))
+        (string-append (if (equal? ch "_") " " ch)
+                       (engine-command-humanize rest)))))
+
+(define (engine-command-project-label path)
+  (let ((title (engine-project-title path)))
+    (if title
+        title
+        (engine-command-humanize
+          (engine-command-strip-suffix
+            (engine-command-strip-prefix path "examples/game/")
+            ".real")))))
+
+(define (engine-command-project-words projects indexes)
+  (if (null? indexes)
+      nil
+      (let ((index (car indexes)))
+        (cons (list (engine-command-project-id index)
+                    (engine-command-project-label (nth index projects))
+                    nil)
+              (engine-command-project-words projects (cdr indexes))))))
+
+(define (engine-command-project-rules indexes)
+  (if (null? indexes)
+      nil
+      (let ((index (car indexes)))
+        (cons (list 2 (engine-command-project-id index)
+                    (list (list 1 "project")))
+              (engine-command-project-rules (cdr indexes))))))
+
+(define (engine-command-words)
+  (let ((projects (engine-project-files)))
+    (append
+      (list (list "return-launcher" "Return to launcher" nil)
+            (list "launch" "Launch" nil)
+            (list "view-source" "View REAL files" nil)
+            (list "display-settings" "Display settings" nil)
+            (list "project" "Project" nil)
+            (list "cancel" "Cancel" nil)
+            (list "@end" "Done" nil))
+      (engine-command-project-words
+        projects (engine-command-range 0 (length projects))))))
+
+(define (engine-command-rules)
+  (let ((projects (engine-project-files)))
+    (append
+      (list (list 0 "return-launcher" nil)
+            (list 1 "@end" (list (list 0 "return-launcher")))
+            (list 0 "launch" nil)
+            (list 0 "view-source" nil)
+            (list 1 "@end" (list (list 0 "view-source")))
+            (list 0 "display-settings" nil)
+            (list 1 "@end" (list (list 0 "display-settings")))
+            (list 1 "project" (list (list 0 "launch")))
+            (list 1 "@end" (list (list 0 "cancel")))
+            (list 3 "@end" (list (list 0 "launch"))))
+      (engine-command-project-rules
+        (engine-command-range 0 (length projects))))))
+
+(define (engine-command-sentence)
+  (let ((words (engine-command-words))
+        (rules (engine-command-rules)))
+    (let ((valid (ip-refresh words rules
+                             (entity-get engine-command-state "sentence")
+                             nil)))
+      (entity-set engine-command-state "sentence" valid)
+      valid)))
+
+(define (engine-command-menu)
+  (let ((words (engine-command-words))
+        (rules (engine-command-rules)))
+    (let ((sentence (ip-refresh words rules
+                                 (entity-get engine-command-state "sentence")
+                                 nil)))
+      (entity-set engine-command-state "sentence" sentence)
+      (let ((options
+              (append (ip-option-labels words rules sentence nil)
+                      (if (ip-complete? words rules sentence nil)
+                          (list "Execute")
+                          nil)
+                      (if (null? sentence) nil (list "Undo"))
+                      (list "Close"))))
+        (list (string-append "Command: " (ip-sentence-text words sentence))
+              options)))))
+
+(define (engine-command-refresh-menu)
+  (entity-set engine-command-state "menu" (engine-command-menu)))
+
+(define (engine-command-find-id choices label)
+  (if (null? choices)
+      nil
+      (if (equal? (nth 1 (car choices)) label)
+          (car (car choices))
+          (engine-command-find-id (cdr choices) label))))
+
+(define (engine-command-project-index id index)
+  (if (>= index (length (engine-project-files)))
+      nil
+      (if (equal? id (engine-command-project-id index))
+          index
+          (engine-command-project-index id (+ index 1)))))
+
+(define (engine-panel-center width height)
+  (let ((size (renderer-size)))
+    (let ((position (ui-panel-position-clamp
+                      (/ (- (car size) width) 2)
+                      (/ (- (car (cdr size)) height) 2)
+                      width height (car size) (car (cdr size)))))
+      (entity-set engine-command-state "panel-x" (car position))
+      (entity-set engine-command-state "panel-y" (nth 1 position))
+      (entity-set engine-command-state "panel-dragging" #f))))
+
+(define (engine-panel-drag-update width height)
+  (let ((size (renderer-size))
+        (pos (renderer-mouse-pos)))
+    (let ((x (entity-get engine-command-state "panel-x"))
+          (y (entity-get engine-command-state "panel-y"))
+          (mx (car pos))
+          (my (nth 1 pos)))
+      (if (and (mouse-button-pressed? MOUSE-LEFT)
+               (ui-hit? x y width 44 mx my))
+          (begin
+            (entity-set engine-command-state "panel-dragging" #t)
+            (entity-set engine-command-state "focused-panel" "window")
+            (entity-set engine-command-state "panel-drag-offset-x" (- mx x))
+            (entity-set engine-command-state "panel-drag-offset-y" (- my y))))
+      (if (mouse-button-released? MOUSE-LEFT)
+          (entity-set engine-command-state "panel-dragging" #f))
+      (if (and (entity-get engine-command-state "panel-dragging")
+               (mouse-button-held? MOUSE-LEFT))
+          (let ((new-position
+                  (ui-panel-drag-position
+                    mx my
+                    (entity-get engine-command-state "panel-drag-offset-x")
+                    (entity-get engine-command-state "panel-drag-offset-y")
+                    width height (car size) (nth 1 size))))
+            (entity-set engine-command-state "panel-x" (car new-position))
+            (entity-set engine-command-state "panel-y" (nth 1 new-position)))))))
+
+(define (engine-source-file-id index)
+  (string-append "source-" (write-to-string index)))
+
+(define (engine-source-file-words files indexes)
+  (if (null? indexes)
+      (list (list "@end" "Done" nil))
+      (let ((index (car indexes)))
+        (cons (list (engine-source-file-id index) (nth index files) nil)
+              (engine-source-file-words files (cdr indexes))))))
+
+(define (engine-source-file-rules indexes)
+  (if (null? indexes)
+      nil
+      (cons (list 0 (engine-source-file-id (car indexes)) nil)
+            (engine-source-file-rules (cdr indexes)))))
+
+(define (engine-source-viewer-set-selected index)
+  (let ((count (length (entity-get engine-command-state "source-files")))
+        (start (entity-get engine-command-state "source-list-start")))
+    (let ((selected (ui-clamp index 0 (if (> count 0) (- count 1) 0))))
+      (entity-set engine-command-state "source-selected" selected)
+      (if (< selected start)
+          (entity-set engine-command-state "source-list-start" selected)
+          (if (>= selected (+ start 13))
+              (entity-set engine-command-state "source-list-start" (- selected 12)))))))
+
+(define (engine-source-viewer-select-file index)
+  (let ((files (entity-get engine-command-state "source-files"))
+        (words (entity-get engine-command-state "source-words"))
+        (rules (entity-get engine-command-state "source-rules")))
+    (let ((sentence (ip-select words rules nil nil (engine-source-file-id index))))
+      (engine-source-viewer-set-selected index)
+      (entity-set engine-command-state "source-sentence" sentence)
+      (entity-set engine-command-state "source-path" (nth index files))
+      (entity-set engine-command-state "source-lines"
+        (let ((lines (file-read-lines (nth index files))))
+          (if lines lines (list "; Could not read this source file."))))
+      (entity-set engine-command-state "source-scroll" 0)
+      (entity-set engine-command-state "source-column" 0)
+      (entity-set engine-command-state "focused-panel" "code"))))
+
+(define (engine-source-viewer-open)
+  (let ((files (engine-source-files)))
+    (entity-set engine-command-state "source-files" files)
+    (entity-set engine-command-state "source-words"
+      (engine-source-file-words files (engine-command-range 0 (length files))))
+    (entity-set engine-command-state "source-rules"
+      (engine-source-file-rules (engine-command-range 0 (length files))))
+    (entity-set engine-command-state "source-sentence" nil)
+    (entity-set engine-command-state "source-path" "")
+    (entity-set engine-command-state "source-lines" nil)
+    (entity-set engine-command-state "source-list-start" 0)
+    (entity-set engine-command-state "source-scroll" 0)
+    (entity-set engine-command-state "source-column" 0)
+    (entity-set engine-command-state "mode" "viewer")
+    (entity-set engine-command-state "focused-panel" "files")
+    (engine-panel-center 1120 650)
+    (if (> (length files) 0)
+        (engine-source-viewer-select-file 0))))
+
+(define (engine-source-viewer-close)
+  (entity-set engine-command-state "mode" "commands")
+  (entity-set engine-command-state "focused-panel" "commands")
+  (engine-command-refresh-menu)
+  (engine-panel-center 840 590))
+
+(define (engine-source-viewer-list-max)
+  (let ((maximum (- (length (entity-get engine-command-state "source-files")) 13)))
+    (if (> maximum 0) maximum 0)))
+
+(define (engine-source-viewer-code-max)
+  (let ((maximum (- (length (entity-get engine-command-state "source-lines")) 22)))
+    (if (> maximum 0) maximum 0)))
+
+(define (engine-source-viewer-scroll-list amount)
+  (entity-set engine-command-state "source-list-start"
+    (ui-clamp (+ (entity-get engine-command-state "source-list-start") amount)
+              0 (engine-source-viewer-list-max))))
+
+(define (engine-source-viewer-scroll-code amount)
+  (entity-set engine-command-state "source-scroll"
+    (ui-clamp (+ (entity-get engine-command-state "source-scroll") amount)
+              0 (engine-source-viewer-code-max))))
+
+(define (engine-source-viewer-hit-row index row mx my x y)
+  (if (>= row 13)
+      nil
+      (if (ui-hit? x (+ y (* row 30)) 330 30 mx my)
+          index
+          (engine-source-viewer-hit-row (+ index 1) (+ row 1)
+                                        mx my x y))))
+
+(define (engine-source-list-label path)
+  (let ((length (string-char-length path)))
+    (if (> length 30)
+        (string-append "…" (string-drop path (- length 29)))
+        path)))
+
+(define (engine-source-viewer-draw-rows index row x y)
+  (if (or (>= row 13)
+          (>= index (length (entity-get engine-command-state "source-files"))))
+      nil
+      (let ((path (nth index (entity-get engine-command-state "source-files")))
+            (row-y (+ y (* row 30)))
+            (selected (= index (entity-get engine-command-state "source-selected"))))
+        (if selected
+            (renderer-draw-rect x row-y 330 30 55 78 112 255 1))
+        (ui-draw-colored-text (engine-source-list-label path) (+ x 8) (+ row-y 6)
+          (if selected 230 186) (if selected 240 200) 255 255 1)
+        (engine-source-viewer-draw-rows (+ index 1) (+ row 1) x y))))
+
+(define engine-source-keywords (syntax-keyword-names))
+
+(define (engine-source-keyword? token keywords)
+  (if (null? keywords)
+      #f
+      (if (equal? token (car keywords))
+          #t
+          (engine-source-keyword? token (cdr keywords)))))
+
+(define (engine-source-digit? char)
+  (or (equal? char "0") (equal? char "1") (equal? char "2")
+      (equal? char "3") (equal? char "4") (equal? char "5")
+      (equal? char "6") (equal? char "7") (equal? char "8")
+      (equal? char "9")))
+
+(define (engine-source-number-scan text has-digit dot-seen first)
+  (if (= (string-byte-length text) 0)
+      has-digit
+      (let ((char (string-utf8-first-char text))
+            (rest (string-utf8-rest text)))
+        (if (engine-source-digit? char)
+            (engine-source-number-scan rest #t dot-seen #f)
+            (if (and first (or (equal? char "-") (equal? char "+")))
+                (engine-source-number-scan rest has-digit dot-seen #f)
+                (if (and (equal? char ".") (not dot-seen))
+                    (engine-source-number-scan rest has-digit #t #f)
+                    #f))))))
+
+(define (engine-source-number? token)
+  (engine-source-number-scan token #f #f #t))
+
+(define (engine-source-token-run token)
+  (if (or (equal? token "#t") (equal? token "#f"))
+      (list token 205 155 255 255)
+      (if (equal? token "nil")
+          (list token 205 155 255 255)
+          (if (engine-source-keyword? token engine-source-keywords)
+              (list token 105 205 255 255)
+              (if (engine-source-number? token)
+                  (list token 255 195 115 255)
+                  (list token 220 225 235 255))))))
+
+(define (engine-source-delimiter? char)
+  (or (equal? char " ") (equal? char "\t")
+      (equal? char "(") (equal? char ")")
+      (equal? char "[") (equal? char "]")
+      (equal? char "{") (equal? char "}")
+      (equal? char "\"") (equal? char "'") (equal? char ";")
+      (equal? char ",")))
+
+(define (engine-source-read-word text acc)
+  (if (= (string-byte-length text) 0)
+      (list acc "")
+      (let ((char (string-utf8-first-char text)))
+        (if (engine-source-delimiter? char)
+            (list acc text)
+            (engine-source-read-word (string-utf8-rest text)
+              (string-append acc char))))))
+
+(define (engine-source-read-string text acc escaped)
+  (if (= (string-byte-length text) 0)
+      (list acc "")
+      (let ((char (string-utf8-first-char text))
+            (rest (string-utf8-rest text)))
+        (if (and (equal? char "\"") (not escaped))
+            (list (string-append acc char) rest)
+            (engine-source-read-string rest (string-append acc char)
+              (if escaped #f (equal? char "\\")))))))
+
+(define (engine-source-syntax-runs text)
+  (if (= (string-byte-length text) 0)
+      nil
+      (let ((char (string-utf8-first-char text))
+            (rest (string-utf8-rest text)))
+        (if (equal? char ";")
+            (list (list text 145 165 185 255))
+            (if (equal? char "\"")
+                (let ((quoted (engine-source-read-string rest "\"" #f)))
+                  (cons (list (car quoted) 155 220 165 255)
+                        (engine-source-syntax-runs (nth 1 quoted))))
+                (if (engine-source-delimiter? char)
+                    (cons (list char 220 225 235 255)
+                          (engine-source-syntax-runs rest))
+                    (let ((token (engine-source-read-word text "")))
+                      (cons (engine-source-token-run (car token))
+                            (engine-source-syntax-runs (nth 1 token))))))))))
+
+(define (engine-source-line-runs line)
+  (engine-source-syntax-runs line))
+
+(define (engine-source-viewer-draw-code-lines index row x y)
+  (let ((lines (entity-get engine-command-state "source-lines")))
+    (if (or (>= row 22) (>= index (length lines)))
+        nil
+        (let ((line (nth index lines))
+              (row-y (+ y (* row 20))))
+          (ui-draw-colored-text (write-to-string (+ index 1))
+            x row-y 105 145 185 255 1)
+          (ui-draw-rich-text-runs
+            (engine-source-line-runs
+              (string-take (string-drop line
+                (entity-get engine-command-state "source-column")) 44))
+            (+ x 48) row-y 1)
+          (engine-source-viewer-draw-code-lines (+ index 1) (+ row 1) x y)))))
+
+(define (engine-source-viewer-update)
+  (engine-panel-drag-update 1120 650)
+  (if (or (key-pressed? KEY-ESCAPE)
+          (engine-action-pressed? "command-menu"))
+      (engine-source-viewer-close)
+      (begin
+        (if (key-pressed? KEY-TAB)
+            (entity-set engine-command-state "focused-panel"
+              (if (equal? (entity-get engine-command-state "focused-panel") "files")
+                  "code" "files")))
+        (if (equal? (entity-get engine-command-state "focused-panel") "files")
+            (begin
+              (if (key-pressed? KEY-UP)
+                  (engine-source-viewer-set-selected
+                    (ui-menu-move (entity-get engine-command-state "source-selected")
+                      (length (entity-get engine-command-state "source-files")) "up")))
+              (if (key-pressed? KEY-DOWN)
+                  (engine-source-viewer-set-selected
+                    (ui-menu-move (entity-get engine-command-state "source-selected")
+                      (length (entity-get engine-command-state "source-files")) "down")))
+              (if (key-pressed? KEY-HOME)
+                  (engine-source-viewer-set-selected 0))
+              (if (key-pressed? KEY-END)
+                  (engine-source-viewer-set-selected
+                    (- (length (entity-get engine-command-state "source-files")) 1)))
+              (if (key-pressed? KEY-ENTER)
+                  (if (> (length (entity-get engine-command-state "source-files")) 0)
+                      (engine-source-viewer-select-file
+                        (entity-get engine-command-state "source-selected")))
+              (let ((pos (renderer-mouse-pos)))
+                (let ((wheel (mouse-wheel-y)))
+                  (if (< wheel 0) (engine-source-viewer-scroll-list 3))
+                  (if (> wheel 0) (engine-source-viewer-scroll-list -3)))
+                (let ((hit (engine-source-viewer-hit-row
+                             (entity-get engine-command-state "source-list-start")
+                              0 (car pos) (nth 1 pos)
+                              (+ (entity-get engine-command-state "panel-x") 30)
+                              (+ (entity-get engine-command-state "panel-y") 140))))
+                  (if (and hit (mouse-button-pressed? MOUSE-LEFT))
+                      (engine-source-viewer-select-file hit))
+                  (if (and (mouse-button-held? MOUSE-LEFT)
+                            (ui-hit? (+ (entity-get engine-command-state "panel-x") 357)
+                                     (+ (entity-get engine-command-state "panel-y") 140)
+                                    14 390 (car pos) (nth 1 pos)))
+                      (entity-set engine-command-state "source-list-start"
+                        (ui-floor (ui-scrollbar-value-at
+                          (nth 1 pos) (+ (entity-get engine-command-state "panel-y") 140)
+                          390 (engine-source-viewer-list-max)))))))))
+            (begin
+              (if (key-pressed? KEY-UP) (engine-source-viewer-scroll-code -1))
+              (if (key-pressed? KEY-DOWN) (engine-source-viewer-scroll-code 1))
+              (if (key-pressed? KEY-LEFT)
+                  (entity-set engine-command-state "source-column"
+                    (ui-clamp (- (entity-get engine-command-state "source-column") 4)
+                              0 9999)))
+              (if (key-pressed? KEY-RIGHT)
+                  (entity-set engine-command-state "source-column"
+                    (ui-clamp (+ (entity-get engine-command-state "source-column") 4)
+                              0 9999)))
+              (if (key-pressed? KEY-HOME)
+                  (entity-set engine-command-state "source-column" 0))
+              (if (key-pressed? KEY-F5) (engine-source-viewer-scroll-code -20))
+              (if (key-pressed? KEY-F6) (engine-source-viewer-scroll-code 20))
+              (if (key-pressed? KEY-HOME)
+                  (entity-set engine-command-state "source-scroll" 0))
+              (if (key-pressed? KEY-END)
+                  (entity-set engine-command-state "source-scroll"
+                    (engine-source-viewer-code-max)))
+              (let ((pos (renderer-mouse-pos)))
+                (if (and (ui-hit? (+ (entity-get engine-command-state "panel-x") 395)
+                                  (+ (entity-get engine-command-state "panel-y") 108)
+                                  705 520 (car pos) (nth 1 pos))
+                         (mouse-button-pressed? MOUSE-LEFT))
+                    (entity-set engine-command-state "focused-panel" "code"))
+                (if (and (mouse-button-held? MOUSE-LEFT)
+                         (ui-hit? (+ (entity-get engine-command-state "panel-x") 1080)
+                                  (+ (entity-get engine-command-state "panel-y") 140)
+                                  14 440 (car pos) (nth 1 pos)))
+                    (entity-set engine-command-state "source-scroll"
+                      (ui-floor (ui-scrollbar-value-at
+                        (nth 1 pos) (+ (entity-get engine-command-state "panel-y") 140)
+                        440 (engine-source-viewer-code-max))))))
+              (let ((wheel (mouse-wheel-y)))
+                (if (< wheel 0) (engine-source-viewer-scroll-code 3))
+                (if (> wheel 0) (engine-source-viewer-scroll-code -3))))))))
+
+(define (engine-source-viewer-render)
+  (let ((size (renderer-size))
+        (x (entity-get engine-command-state "panel-x"))
+        (y (entity-get engine-command-state "panel-y"))
+        (files (entity-get engine-command-state "source-files")))
+    (renderer-draw-rect 0 0 (car size) (nth 1 size) 5 7 11 225 1)
+    (renderer-draw-rect x y 1120 650 18 22 32 255 1)
+    (renderer-draw-rect x y 1120 44
+      (if (equal? (entity-get engine-command-state "focused-panel") "window")
+          60 74)
+      91 120 255 1)
+    (ui-draw-rich-text-runs
+      (list (list "REAL " 115 205 255 255)
+            (list "SOURCE VIEWER" 245 245 250 255)
+            (list "  — drag this title bar" 165 176 195 255))
+      (+ x 20) (+ y 12) 1)
+    (ui-draw-colored-text
+      "Files: Up/Down selects · Enter opens · Tab switches focus · Esc returns"
+      (+ x 22) (+ y 54) 190 200 215 255 1)
+    (ui-draw-colored-text
+      "Scroll: wheel/bar · Code: Left/Right horizontal · F5/F6 page"
+      (+ x 22) (+ y 76) 165 180 200 255 1)
+    (renderer-draw-rect (+ x 20) (+ y 108) 360 520 26 31 41 255 1)
+    (renderer-draw-rect (+ x 395) (+ y 108) 705 520 26 31 41 255 1)
+    (if (equal? (entity-get engine-command-state "focused-panel") "files")
+        (renderer-draw-rect (+ x 20) (+ y 108) 360 2 110 185 255 255 1)
+        (renderer-draw-rect (+ x 395) (+ y 108) 705 2 110 185 255 255 1))
+    (engine-source-viewer-draw-rows
+      (entity-get engine-command-state "source-list-start") 0
+      (+ x 30) (+ y 140))
+    (ui-draw-scrollbar (+ x 357) (+ y 140) 14 390
+      (entity-get engine-command-state "source-list-start")
+      (engine-source-viewer-list-max) 13 (length files))
+    (ui-draw-colored-text
+      (if (equal? (entity-get engine-command-state "source-path") "")
+          "Choose a REAL file from the inverse-parser list."
+          (entity-get engine-command-state "source-path"))
+      (+ x 410) (+ y 122) 140 220 255 255 1)
+    (engine-source-viewer-draw-code-lines
+      (entity-get engine-command-state "source-scroll") 0
+      (+ x 410) (+ y 146))
+    (ui-draw-scrollbar (+ x 1080) (+ y 140) 14 440
+      (entity-get engine-command-state "source-scroll")
+      (engine-source-viewer-code-max) 22
+      (length (entity-get engine-command-state "source-lines")))))
+
+(define (engine-display-value)
+  (if (= (entity-get engine-command-state "display-selected") 0)
+      (entity-get engine-command-state "display-width")
+      (entity-get engine-command-state "display-height")))
+
+(define (engine-display-set-value value)
+  (if (= (entity-get engine-command-state "display-selected") 0)
+      (entity-set engine-command-state "display-width" value)
+      (entity-set engine-command-state "display-height" value)))
+
+(define (engine-display-select index)
+  (entity-set engine-command-state "display-selected" index)
+  (entity-set engine-command-state "display-buffer" (engine-display-value))
+  (entity-set engine-command-state "display-entry-active" #f))
+
+(define (engine-display-open)
+  (let ((size (renderer-size)))
+    (entity-set engine-command-state "display-window-size" size)
+    (entity-set engine-command-state "display-width" (car size))
+    (entity-set engine-command-state "display-height" (nth 1 size))
+    (entity-set engine-command-state "display-selected" 0)
+    (entity-set engine-command-state "display-buffer" (car size))
+    (entity-set engine-command-state "display-entry-active" #f)
+    (entity-set engine-command-state "display-status"
+      "Enter integer dimensions from 800x600 to 3840x2160")
+    (entity-set engine-command-state "mode" "display")
+    (entity-set engine-command-state "focused-panel" "display")
+    (engine-panel-center 760 520)))
+
+(define (engine-display-sync-window)
+  (let ((size (renderer-size)))
+    (if (not (equal? size (entity-get engine-command-state "display-window-size")))
+        (begin
+          (entity-set engine-command-state "display-window-size" size)
+          (entity-set engine-command-state "display-width" (car size))
+          (entity-set engine-command-state "display-height" (nth 1 size))
+          (engine-display-select (entity-get engine-command-state "display-selected"))
+          (let ((position (ui-panel-position-clamp
+                            (entity-get engine-command-state "panel-x")
+                            (entity-get engine-command-state "panel-y")
+                            760 520 (car size) (nth 1 size))))
+            (entity-set engine-command-state "panel-x" (car position))
+            (entity-set engine-command-state "panel-y" (nth 1 position)))
+          (entity-set engine-command-state "display-status"
+            "Window resized; Save persists for next launch")))))
+
+(define (engine-display-close)
+  (entity-set engine-command-state "mode" "commands")
+  (entity-set engine-command-state "sentence" nil)
+  (entity-set engine-command-state "focused-panel" "commands")
+  (engine-command-refresh-menu)
+  (engine-panel-center 840 590))
+
+(define (engine-display-digit-key code)
+  (if (> code KEY-9)
+      nil
+      (if (key-pressed? code)
+          code
+          (engine-display-digit-key (+ code 1)))))
+
+(define (engine-display-type-digit)
+  (let ((code (engine-display-digit-key KEY-0)))
+    (if code
+        (let ((old (if (entity-get engine-command-state "display-entry-active")
+                       (entity-get engine-command-state "display-buffer")
+                       0)))
+          (let ((value (ui-clamp (+ (* old 10) (- code KEY-0)) 0 9999)))
+            (entity-set engine-command-state "display-buffer" value)
+            (entity-set engine-command-state "display-entry-active" #t)
+            (engine-display-set-value value))))))
+
+(define (engine-display-backspace)
+  (let ((old (if (entity-get engine-command-state "display-entry-active")
+                 (entity-get engine-command-state "display-buffer")
+                 (engine-display-value))))
+    (let ((value (ui-floor (/ old 10))))
+      (entity-set engine-command-state "display-buffer" value)
+      (entity-set engine-command-state "display-entry-active" #t)
+      (engine-display-set-value value))))
+
+(define (engine-display-valid?)
+  (and (integer? (entity-get engine-command-state "display-width"))
+       (integer? (entity-get engine-command-state "display-height"))
+       (>= (entity-get engine-command-state "display-width") 800)
+       (<= (entity-get engine-command-state "display-width") 3840)
+       (>= (entity-get engine-command-state "display-height") 600)
+       (<= (entity-get engine-command-state "display-height") 2160)))
+
+(define (engine-display-apply)
+  (if (not (engine-display-valid?))
+      (begin
+        (entity-set engine-command-state "display-status"
+          "Use integer width 800-3840 and height 600-2160")
+        #f)
+      (if (renderer-set-size
+            (entity-get engine-command-state "display-width")
+            (entity-get engine-command-state "display-height"))
+          (begin
+            (engine-panel-center 760 520)
+            (entity-set engine-command-state "display-status"
+              (string-append "Applied "
+                (write-to-string (entity-get engine-command-state "display-width"))
+                " x "
+                (write-to-string (entity-get engine-command-state "display-height"))))
+            #t)
+          (begin
+            (entity-set engine-command-state "display-status"
+              "Renderer could not resize this window")
+            #f))))
+
+(define (engine-display-save)
+  (if (engine-display-apply)
+      (if (file-write "examples/config/display.real"
+            (string-append "((width "
+              (write-to-string (entity-get engine-command-state "display-width"))
+              ") (height "
+              (write-to-string (entity-get engine-command-state "display-height"))
+              "))\n"))
+          (entity-set engine-command-state "display-status"
+            "Saved display.real; this size will be used next launch")
+          (entity-set engine-command-state "display-status"
+            "Could not save display.real"))
+      nil))
+
+(define (engine-display-preset width height)
+  (entity-set engine-command-state "display-width" width)
+  (entity-set engine-command-state "display-height" height)
+  (entity-set engine-command-state "display-selected" 0)
+  (entity-set engine-command-state "display-buffer" width)
+  (entity-set engine-command-state "display-entry-active" #f)
+  (engine-display-apply))
+
+(define (engine-display-update)
+  (engine-display-sync-window)
+  (engine-panel-drag-update 760 520)
+  (if (or (key-pressed? KEY-ESCAPE)
+          (engine-action-pressed? "command-menu"))
+      (engine-display-close)
+      (begin
+        (if (or (key-pressed? KEY-TAB)
+                (key-pressed? KEY-UP)
+                (key-pressed? KEY-DOWN))
+            (engine-display-select
+              (if (= (entity-get engine-command-state "display-selected") 0) 1 0)))
+        (if (key-pressed? KEY-BACKSPACE) (engine-display-backspace))
+        (engine-display-type-digit)
+        (if (key-pressed? KEY-ENTER) (engine-display-apply))
+        (let ((pos (renderer-mouse-pos)))
+          (if (mouse-button-pressed? MOUSE-LEFT)
+              (if (ui-hit? (+ (entity-get engine-command-state "panel-x") 250)
+                           (+ (entity-get engine-command-state "panel-y") 160)
+                           400 48 (car pos) (nth 1 pos))
+                  (engine-display-select 0)
+                  (if (ui-hit? (+ (entity-get engine-command-state "panel-x") 250)
+                               (+ (entity-get engine-command-state "panel-y") 228)
+                               400 48 (car pos) (nth 1 pos))
+                      (engine-display-select 1)
+                      (if (ui-hit? (+ (entity-get engine-command-state "panel-x") 105)
+                                   (+ (entity-get engine-command-state "panel-y") 330)
+                                   170 42 (car pos) (nth 1 pos))
+                          (engine-display-apply)
+                          (if (ui-hit? (+ (entity-get engine-command-state "panel-x") 300)
+                                       (+ (entity-get engine-command-state "panel-y") 330)
+                                       170 42 (car pos) (nth 1 pos))
+                              (engine-display-save)
+                              (if (ui-hit? (+ (entity-get engine-command-state "panel-x") 105)
+                                           (+ (entity-get engine-command-state "panel-y") 400)
+                                           170 36 (car pos) (nth 1 pos))
+                                  (engine-display-preset 1280 720)
+                                  (if (ui-hit? (+ (entity-get engine-command-state "panel-x") 300)
+                                               (+ (entity-get engine-command-state "panel-y") 400)
+                                               170 36 (car pos) (nth 1 pos))
+                                       (engine-display-preset 1920 1080)
+                                       nil)))))))))))
+
+(define (engine-display-render)
+  (let ((size (renderer-size))
+        (x (entity-get engine-command-state "panel-x"))
+        (y (entity-get engine-command-state "panel-y")))
+    (renderer-draw-rect 0 0 (car size) (nth 1 size) 5 7 11 225 1)
+    (renderer-draw-rect x y 760 520 18 22 32 255 1)
+    (renderer-draw-rect x y 760 44 60 91 120 255 1)
+    (ui-draw-rich-text-runs
+      (list (list "Display " 115 205 255 255)
+            (list "Settings" 245 245 250 255)
+            (list " — drag title bar" 165 176 195 255))
+      (+ x 20) (+ y 12) 1)
+    (ui-draw-colored-text
+      "Click a field or press Tab. Type to replace."
+      (+ x 24) (+ y 62) 170 190 210 255 1)
+    (ui-draw-colored-text
+      "Backspace edits. Apply resizes; Save persists."
+      (+ x 24) (+ y 90) 170 190 210 255 1)
+    (ui-draw-label (+ x 70) (+ y 160) "Width" 160 42 "left" 1 #f)
+    (ui-draw-label (+ x 70) (+ y 228) "Height" 160 42 "left" 1 #f)
+    (renderer-draw-rect (+ x 250) (+ y 160) 400 48
+      (if (= (entity-get engine-command-state "display-selected") 0) 52 38)
+      60 78 255 1)
+    (renderer-draw-rect (+ x 250) (+ y 228) 400 48
+      (if (= (entity-get engine-command-state "display-selected") 1) 52 38)
+      60 78 255 1)
+    (ui-draw-label (+ x 265) (+ y 168)
+      (if (and (= (entity-get engine-command-state "display-selected") 0)
+               (entity-get engine-command-state "display-entry-active"))
+          (write-to-string (entity-get engine-command-state "display-buffer"))
+          (write-to-string (entity-get engine-command-state "display-width")))
+      370 32 "left" 1 #f)
+    (ui-draw-label (+ x 265) (+ y 236)
+      (if (and (= (entity-get engine-command-state "display-selected") 1)
+               (entity-get engine-command-state "display-entry-active"))
+          (write-to-string (entity-get engine-command-state "display-buffer"))
+          (write-to-string (entity-get engine-command-state "display-height")))
+      370 32 "left" 1 #f)
+    (let ((value (write-to-string (engine-display-value)))
+          (field-y (if (= (entity-get engine-command-state "display-selected") 0)
+                       (+ y 160) (+ y 228))))
+      (ui-draw-caret (+ x 273 (string-width value 1)) field-y 48 1))
+    (ui-draw-button (+ x 105) (+ y 330) 170 42 "Apply" 1)
+    (ui-draw-button (+ x 300) (+ y 330) 170 42 "Save" 1)
+    (ui-draw-button (+ x 105) (+ y 400) 170 36 "1280 x 720" 1)
+    (ui-draw-button (+ x 300) (+ y 400) 170 36 "1920 x 1080" 1)
+    (ui-draw-label (+ x 70) (+ y 464)
+      (entity-get engine-command-state "display-status") 640 24 "left" 1 #f)))
+
+(define (engine-command-close)
+  (entity-set engine-command-state "open" #f)
+  (entity-set engine-command-state "mode" "commands")
+  (entity-set engine-command-state "sentence" nil)
+  (entity-set engine-command-state "selected" 0)
+  (engine-command-refresh-menu))
+
+(define (engine-command-run)
+  (let ((sentence (engine-command-sentence)))
+    (if (equal? sentence (list "return-launcher"))
+        (begin
+          (engine-command-close)
+          (engine-launch-project "examples/launcher.real"))
+        (if (and (= (length sentence) 3)
+                 (equal? (car sentence) "launch")
+                 (equal? (nth 1 sentence) "project"))
+            (let ((index (engine-command-project-index (nth 2 sentence) 0)))
+              (if index
+                   (let ((path (nth index (engine-project-files))))
+                     (engine-command-close)
+                     (engine-launch-project path))
+                  (error "Engine command: project not found")))
+            (error "Engine command is incomplete")))))
+
+(define (engine-command-choose label)
+  (if (equal? label "Return to launcher")
+      (begin
+        (entity-set engine-command-state "sentence" (list "return-launcher"))
+        (engine-command-run))
+      (if (equal? label "View REAL files")
+          (begin
+            (entity-set engine-command-state "sentence" nil)
+            (engine-command-refresh-menu)
+            (engine-source-viewer-open))
+          (if (equal? label "Display settings")
+              (begin
+                (entity-set engine-command-state "sentence" nil)
+                (engine-command-refresh-menu)
+                (engine-display-open))
+              (if (equal? label "Close")
+          (engine-command-close)
+          (if (equal? label "Undo")
+             (begin
+             (entity-set engine-command-state "sentence"
+                         (ip-back (engine-command-words) (engine-command-rules)
+                                  (engine-command-sentence) nil))
+             (entity-set engine-command-state "selected" 0)
+             (engine-command-refresh-menu))
+          (if (equal? label "Execute")
+              (engine-command-run)
+              (let ((id (engine-command-find-id
+                          (ip-options (engine-command-words)
+                                      (engine-command-rules)
+                                      (engine-command-sentence) nil)
+                          label)))
+                (if id
+                    (begin
+                      (entity-set engine-command-state "sentence"
+                                  (ip-select (engine-command-words)
+                                             (engine-command-rules)
+                                             (engine-command-sentence) nil id))
+                      (entity-set engine-command-state "selected" 0)
+                      (engine-command-refresh-menu))
+                       (error "Engine command choice is stale"))))))))))
+
+; Called before project update. #t means the overlay owns this frame's input.
+(define (engine-command-update)
+  (if (entity-get engine-command-state "open")
+      (if (equal? (entity-get engine-command-state "mode") "viewer")
+          (begin
+            (engine-source-viewer-update)
+            #t)
+          (if (equal? (entity-get engine-command-state "mode") "display")
+              (begin
+                (engine-display-update)
+                #t)
+              (begin
+            (if (null? (entity-get engine-command-state "menu"))
+                (engine-command-refresh-menu))
+            (engine-panel-drag-update 840 590)
+            (let ((menu (entity-get engine-command-state "menu")))
+              (let ((count (length (nth 1 menu))))
+                (if (engine-action-pressed? "menu-up")
+                    (entity-set engine-command-state "selected"
+                      (ui-menu-move (entity-get engine-command-state "selected")
+                                    count "up")))
+                (if (engine-action-pressed? "menu-down")
+                    (entity-set engine-command-state "selected"
+                      (ui-menu-move (entity-get engine-command-state "selected")
+                                    count "down")))
+                (if (engine-action-pressed? "menu-cancel")
+                    (engine-command-close)
+                    (if (engine-action-pressed? "menu-confirm")
+                        (engine-command-choose
+                          (nth (entity-get engine-command-state "selected")
+                               (nth 1 menu)))))
+                #t)))))
+      (if (engine-action-pressed? "command-menu")
+          (begin
+            (entity-set engine-command-state "open" #t)
+            (entity-set engine-command-state "mode" "commands")
+            (entity-set engine-command-state "selected" 0)
+            (entity-set engine-command-state "sentence" nil)
+            (entity-set engine-command-state "focused-panel" "commands")
+            (entity-set engine-command-state "panel-x" 220)
+            (entity-set engine-command-state "panel-y" 65)
+            (entity-set engine-command-state "panel-dragging" #f)
+            (if (null? (entity-get engine-command-state "menu"))
+                (engine-command-refresh-menu))
+            #t)
+          (if (engine-action-pressed? "menu-cancel")
+              (begin (request-quit) #t)
+              #f))))
+
+(define (engine-command-render-menu size)
+  (let ((x (entity-get engine-command-state "panel-x"))
+        (y (entity-get engine-command-state "panel-y"))
+        (menu (entity-get engine-command-state "menu")))
+    (let ((pos (renderer-mouse-pos)))
+      (let ((hit (ui-menu-hit menu (+ x 30) (+ y 78) 780 34 1
+                              (car pos) (nth 1 pos))))
+        (if (and hit (mouse-button-pressed? MOUSE-LEFT))
+            (begin
+              (entity-set engine-command-state "selected" hit)
+              (engine-command-choose (nth hit (nth 1 menu)))))))
+    (if (not (entity-get engine-command-state "open"))
+        nil
+        (if (equal? (entity-get engine-command-state "mode") "viewer")
+            (engine-source-viewer-render)
+            (if (equal? (entity-get engine-command-state "mode") "display")
+                (engine-display-render)
+                (begin
+                  (renderer-draw-rect 0 0 (car size) (nth 1 size)
+                                      5 7 11 225 1)
+                  (renderer-draw-rect x y 840 590 15 18 26 255 1)
+                  (renderer-draw-rect x y 840 44
+                    (if (equal? (entity-get engine-command-state "focused-panel")
+                                "window") 60 74)
+                    91 120 255 1)
+                  (ui-draw-colored-text "Global commands"
+                    (+ x 30) (+ y 10) 245 245 250 255 1)
+                  (ui-draw-label (+ x 30) (+ y 42)
+                    "Click or Enter chooses. F1 or Escape closes. Drag this bar."
+                    780 22 "left" 1 #f)
+                  (ui-draw-menu (entity-get engine-command-state "menu")
+                    (entity-get engine-command-state "selected")
+                    (+ x 30) (+ y 78) 780 34 1)))))))
+
+(define (engine-command-render)
+  (let ((size (renderer-size)))
+    (if (entity-get engine-command-state "open")
+        (if (equal? (entity-get engine-command-state "mode") "viewer")
+            (engine-source-viewer-render)
+            (if (equal? (entity-get engine-command-state "mode") "display")
+                (engine-display-render)
+                (engine-command-render-menu size)))
+        (ui-draw-label (- (car size) 150) 8 "F1 Commands" 140 22 "right" 1 #t))))

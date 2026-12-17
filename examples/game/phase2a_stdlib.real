@@ -1,0 +1,98 @@
+; Phase 2a - Standard Library Functions Test
+; This file demonstrates all Phase 2a standard library features
+
+(print "=== Phase 2a - Standard Library Functions ===")
+(print "")
+
+; BEGIN - Evaluate multiple expressions, return last
+(print "begin: Returns last expression")
+(print (begin
+  (define x 10)
+  (define y 20)
+  (+ x y)))
+(print "")
+
+; LET - Local variable bindings
+(print "let: Introduces local bindings")
+(print (let ((a 5) (b 3))
+  (+ a b)))
+(print "")
+
+; COND - Multi-way conditional
+(print "cond: Multi-way branching")
+(print (cond
+  ((= 1 2) "first")
+  ((= 2 2) "second")
+  (else "none")))
+(print "")
+
+; AND/OR/NOT - Boolean logic
+(print "and: Returns true if all args are true")
+(print (and #t #t #t))
+(print (and #t #f #t))
+(print "")
+
+(print "or: Returns true if any arg is true")
+(print (or #f #f #t))
+(print (or #f #f #f))
+(print "")
+
+(print "not: Boolean negation")
+(print (not #f))
+(print (not #t))
+(print "")
+
+; Predicates - Type checking
+(print "Type predicates:")
+(print (number? 42))
+(print (string? "hello"))
+(print (symbol? (quote foo)))
+(print (pair? (quote (1 2))))
+(print (null? (quote ())))
+(print "")
+
+; List Operations
+(print "List operations:")
+(print "length:")
+(print (length (quote (1 2 3 4 5))))
+(print "")
+
+(print "reverse:")
+(print (reverse (quote (1 2 3 4 5))))
+(print "")
+
+(print "append:")
+(print (append (quote (1 2)) (quote (3 4))))
+(print "")
+
+; MAP - Apply function to all elements
+(print "map: Apply function to each element")
+(print (map (lambda (x) (* x 2)) (quote (1 2 3))))
+(print "")
+
+; FILTER - Keep elements where predicate is true
+(print "filter: Keep elements where predicate is true")
+(print (filter (lambda (x) (> x 2)) (quote (1 2 3 4 5))))
+(print "")
+
+; NTH - Get element by index (0-based)
+(print "nth: Get element by index")
+(print (nth 0 (quote (a b c d e))))
+(print (nth 2 (quote (a b c d e))))
+(print (nth 4 (quote (a b c d e))))
+(print "")
+
+; Equality
+(print "eq?: Identity check (same object)")
+(define sym (quote foo))
+(print (eq? sym sym))
+(print (eq? (quote foo) (quote foo)))
+(print "")
+
+(print "equal?: Structural equality")
+(print (equal? (quote (1 2)) (quote (1 2))))
+(print (equal? 42 42))
+(print (equal? (quote foo) (quote foo)))
+(print "")
+
+(print "=== Phase 2a Complete ===")

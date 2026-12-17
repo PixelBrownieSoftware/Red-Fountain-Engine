@@ -1,0 +1,147 @@
+# RedFountainEngine — agent instructions
+
+Read this file before changing the repository. It applies to human and AI
+contributors. `CLAUDE.md` points here.
+
+## Core rules
+
+1. **REAL owns behavior and content.** All runtime logic, UI/game policy, project
+   content, configuration, manifests and structured data are `.real` files.
+   Exceptions: C engine/platform code, binary assets/formats (PNG, fonts,
+   `.resvsl`, models), and non-runtime repository tooling/docs (CMake files,
+   Markdown, license, CI/tooling scripts).
+2. **The engine repository is public and engine-only.** Never commit game/world
+   projects, story content, private design notes, personal paths or private
+   assets here. Worlds live in an external folder configured by
+   `REDEN_WORLDS_DIR`. Never hardcode a personal absolute path in committed
+   engine files.
+3. **Use reusable modules.** Put shared models/helpers under `arbiter/real/` or
+   `examples/lib/` and keep story/world-specific wiring in the world folder.
+4. **Ask before destructive or ambiguous changes.** Preserve user work and
+   existing local changes. Prefer best practices and explain tradeoffs when a
+   decision affects architecture, licensing or public release.
+
+## Build and test pipeline
+
+CMake is the single build pipeline. `CMakePresets.json` is the only tracked
+JSON file. There is no `build.sh` or `Makefile`.
+
+```sh
+cmake --preset linux-debug
+cmake --build --preset linux-debug --parallel
+ctest --test-dir build/linux-debug --output-on-failure
+./build/linux-debug/game
+```
+
+Other presets: `linux-release`, `linux-headless`, `macos-debug`,
+`macos-release`, `windows-msvc`, `web`. SDL3/SDL3_ttf are resolved with CMake
+FetchContent when not found locally. Keep cross-platform code portable; use
+small guarded platform helpers rather than POSIX-only assumptions.
+
+Before building or configuring:
+
+- Check `cmake --version`; CMake 3.21+ is required.
+- If CMake is missing or too old, **ask the user to install it** and show
+  platform-appropriate options (system package manager or cmake.org), then
+  wait. Do not silently download a temporary CMake/compiler into `/tmp` or
+  elsewhere unless the user explicitly approves.
+- Routine builds may use the already-approved pinned SDL3/SDL3_ttf FetchContent
+  dependencies. Any additional network download or dependency needs explicit
+  user approval first (see below).
+
+## World/project creation workflow
+
+When the user asks to create a new world/project:
+
+1. Check `REDEN_WORLDS_DIR` for the worlds folder. If it is unset, empty or
+   does not exist, **stop and ask the user where the worlds folder should
+   go**. Do not create a project inside the engine repository.
+2. Create the new project in its own folder inside that worlds folder.
+3. Before creating files or running `git init`, ask exactly:
+   **"Do you want to create a git repo?"**
+   Wait for the answer. Run `git init` inside the new project folder only if
+   the user says yes.
+4. Give the project a unique id using letters, digits, `-` or `_`, and create
+   `manifest.real`:
+
+```lisp
+(project
+  (id "my-world")
+  (title "My World")
+  (version "0.1.0")
+  (entry "main.real")
+  (files ("lib.real" "main.real"))
+  (save (schema 1)))
+```
+
+5. List every project source file in `files` in load order. Engine files still
+   use engine-root `load-file` paths such as `"arbiter/real/ui.real"`;
+   project-local data/assets use `(project-file "relative/path")`.
+6. Save game state through the native vessel API (`vessel-save`,
+   `vessel-load`, `vessel-exists?`, `vessel-delete`, `vessel-path`) into
+   `.resvsl` files. Never replace vessels with plaintext save files.
+
+## Borrowing features and dependencies
+
+Research and reuse are encouraged; blind copy-paste is not. Before
+implementing a substantial feature:
+
+1. **Search engine modules first:** check `arbiter/real/`, `examples/lib/` and
+   other reusable engine code. If an engine module fits, reuse or extend it.
+2. **Inspect other worlds for precedent:** you may look at sibling worlds in
+   the worlds folder for features/patterns, but treat their content as private
+   unless the user says otherwise. Do not silently copy story content, assets,
+   saves or private design notes between worlds. If a feature is general,
+   extract it into a reusable engine module instead of coupling worlds
+   together; if it is world-specific, adapt it inside that world and note
+   where it came from. Never let one world’s hardcoded names/paths become
+   engine requirements.
+3. **External/open-source projects:** feature ideas may inspire an independent
+   REAL implementation. For code or assets, check license compatibility with
+   the MIT engine, maintenance, size and platform support before borrowing.
+   GPL, unknown-license or private/unlicensed assets are a hard stop requiring
+   explicit user approval. Preserve upstream license/NOTICE files and record
+   significant borrowed features in README/docs or a third-party notice.
+4. **Keep the engine rule:** borrowed application features should remain
+   `.real` unless they are native/platform code or an approved third-party
+   library. Don’t paste large native code or binary dumps into the engine
+   without discussing tradeoffs and alternatives.
+5. **Dependencies use CMake:** prefer pinned CMake `FetchContent` tags/commits
+   or an explicitly documented system package. Before adding a dependency,
+   tell the user what will be downloaded, why, the exact version/commit,
+   license and build impact, and wait for approval. Add tests/verification for
+   any borrowed behavior and keep cross-platform presets working.
+
+## Format conversion and porting guidance
+
+Converters are an assisted migration tool, not a guarantee of lossless
+translation:
+
+- **Data conversions** (JSON, YAML, XML, CSV, TOML, INI, Godot `.tres` subset)
+  should preserve a documented mapping and have round-trip tests where the
+  format allows it. Report lossy fields/comments/ordering.
+- **Code conversions** (Lua, GDScript, Unity scripts, etc.) are best-effort.
+  Before translating, inspect calls into engine/library/project-specific
+  functions and **ask the user what those functions do** — side effects,
+  return values, error behavior and state. Do not guess. Record questions and
+  unsupported constructs as explicit TODOs for review.
+
+## Public repository hygiene
+
+- Do not commit `OPENCODE_HANDOFF.md`, `DEV_DIARY.md`, private design notes,
+  personal asset dumps or generated saves/logs. They are local/ignored.
+- Audit for private project names, personal paths and hardcoded world names
+  before committing.
+- The logo and `character-editor/assets/*.png` are intentionally retained
+  engine assets; other removed PNGs belong outside the public engine repo.
+- Keep API changes synchronized with `README.md`, `REAL_REFERENCE.md` and
+  this file.
+
+## Saves (`.resvsl`)
+
+`.resvsl` is a binary container: authenticated encryption (Monocypher
+XChaCha20-Poly1305 + keyed BLAKE2b derivation), project id and schema binding,
+atomic writes and owner-only permissions. It is a portable keylock against
+casual text editing, not DRM. Default location is the platform user-data
+folder under `RedFountainVessels/<project-id>/`; `REDEN_SAVE_DIR` overrides
+the base folder for tests/portable runs.

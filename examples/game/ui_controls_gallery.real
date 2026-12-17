@@ -1,0 +1,227 @@
+; Visible HTML-like UI gallery authored entirely in REAL.
+; Run: ./run_game.sh examples/game/ui_controls_gallery.real
+; Tab changes focus; arrows adjust controls; Enter/Space activates buttons.
+; The right panel shows a text-only accessible description of the focused item.
+
+(load-file "examples/lib/input.real")
+(load-file "arbiter/real/ui.real")
+(load-file "examples/lib/text-ui.real")
+
+(define gallery (entity-create "ui-controls-gallery"))
+(entity-set gallery "focus" 0)
+(entity-set gallery "checked" #t)
+(entity-set gallery "radio-options" (list "Light" "Dark" "High contrast"))
+(entity-set gallery "radio" 0)
+(entity-set gallery "slider" 55)
+(entity-set gallery "slider-dragging" #f)
+(define gallery-difficulty-options (list "Story" "Normal" "Hard"))
+(entity-set gallery "dropdown" (ui-dropdown gallery-difficulty-options 1))
+(entity-set gallery "applied" 0)
+(entity-set gallery "status" "Hover buttons or Tab through controls")
+
+(define (gallery-focus index)
+  (entity-set gallery "focus" index))
+
+(define (gallery-activate)
+  (let ((focus (entity-get gallery "focus")))
+    (if (= focus 0)
+        (entity-set gallery "checked" (ui-checkbox-toggle (entity-get gallery "checked")))
+        (if (= focus 4)
+            (begin
+              (entity-set gallery "applied" (+ (entity-get gallery "applied") 1))
+              (entity-set gallery "status" "Apply activated"))
+            (if (= focus 5)
+                (begin
+                  (entity-set gallery "checked" #t)
+                  (entity-set gallery "radio" 0)
+                  (entity-set gallery "slider" 55)
+                  (entity-set gallery "dropdown"
+                    (ui-dropdown gallery-difficulty-options 1))
+                  (entity-set gallery "status" "Form reset"))
+                nil)))))
+
+(define (gallery-key-event key)
+  (if (= key KEY-TAB)
+      (begin
+        (entity-set gallery "dropdown"
+          (ui-dropdown-close (entity-get gallery "dropdown")))
+        (gallery-focus (ui-menu-move (entity-get gallery "focus") 6 "down"))))
+  (let ((focus (entity-get gallery "focus")))
+    (if (= focus 1)
+        (if (= key KEY-LEFT)
+            (entity-set gallery "radio"
+              (ui-radio-select (entity-get gallery "radio")
+                               (length (entity-get gallery "radio-options")) "left"))
+            (if (= key KEY-RIGHT)
+                (entity-set gallery "radio"
+                  (ui-radio-select (entity-get gallery "radio")
+                                   (length (entity-get gallery "radio-options")) "right"))
+                nil)))
+    (if (= focus 2)
+        (if (= key KEY-LEFT)
+            (entity-set gallery "slider"
+              (ui-slider-step (entity-get gallery "slider") 0 100 5 "left"))
+            (if (= key KEY-RIGHT)
+                (entity-set gallery "slider"
+                  (ui-slider-step (entity-get gallery "slider") 0 100 5 "right"))
+                nil)))
+    (if (= focus 3)
+        (let ((dropdown (entity-get gallery "dropdown")))
+          (if (= key KEY-ESCAPE)
+              (entity-set gallery "dropdown" (ui-dropdown-close dropdown))
+              (if (or (= key KEY-ENTER) (= key KEY-SPACE))
+                  (entity-set gallery "dropdown"
+                    (ui-dropdown-activate dropdown))
+                  (if (= key KEY-UP)
+                      (entity-set gallery "dropdown"
+                        (if (ui-dropdown-open? dropdown)
+                            (ui-dropdown-move dropdown "up")
+                            (ui-dropdown-open dropdown)))
+                      (if (= key KEY-DOWN)
+                          (entity-set gallery "dropdown"
+                            (if (ui-dropdown-open? dropdown)
+                                (ui-dropdown-move dropdown "down")
+                                (ui-dropdown-open dropdown)))
+                          nil))))))
+    (if (and (not (= focus 3))
+             (or (= key KEY-ENTER) (= key KEY-SPACE)))
+        (gallery-activate))))
+
+(define (gallery-slider-set mx)
+  (entity-set gallery "slider"
+    (ui-slider-clamp (ui-floor (* 100 (/ (- mx 190) 330))) 0 100)))
+
+(define (gallery-dropdown-mouse mx my clicked)
+  (let ((dropdown (entity-get gallery "dropdown")))
+    (let ((row (ui-dropdown-option-hit dropdown 40 365 500 mx my)))
+      (if (ui-dropdown-trigger-hit? 40 365 500 mx my)
+          (begin
+            (gallery-focus 3)
+            (if clicked
+                (entity-set gallery "dropdown" (ui-dropdown-toggle dropdown)))
+            #t)
+          (if row
+              (begin
+                (gallery-focus 3)
+                (if clicked
+                    (entity-set gallery "dropdown"
+                      (ui-dropdown-choose dropdown row))
+                    (entity-set gallery "dropdown"
+                      (ui-dropdown-hover dropdown row)))
+                #t)
+              (begin
+                (if (and clicked (ui-dropdown-open? dropdown))
+                    (entity-set gallery "dropdown"
+                      (ui-dropdown-close dropdown)))
+                #f))))))
+
+(define (gallery-mouse-at mx my clicked held)
+  (if (not (gallery-dropdown-mouse mx my clicked))
+      (begin
+        (if (ui-hit? 40 205 240 28 mx my)
+            (begin
+              (gallery-focus 0)
+              (if clicked (gallery-activate))))
+        (if (ui-hit? 40 245 500 30 mx my)
+            (begin
+              (gallery-focus 1)
+              (if clicked
+                  (entity-set gallery "radio"
+                    (ui-menu-clamp (ui-floor (/ (- mx 40) 155))
+                                   (length (entity-get gallery "radio-options")))))))
+        (if (ui-hit? 40 305 500 32 mx my)
+            (begin
+              (gallery-focus 2)
+              (if held (gallery-slider-set mx))))
+        (if (ui-hit? 40 430 150 38 mx my)
+            (begin
+              (gallery-focus 4)
+              (if clicked (gallery-activate))))
+        (if (ui-hit? 210 430 150 38 mx my)
+            (begin
+              (gallery-focus 5)
+              (if clicked (gallery-activate)))))))
+
+(define (on-key-pressed key)
+  (gallery-key-event key))
+
+(define (on-mouse-move mx my)
+  (if (entity-get gallery "slider-dragging")
+      (gallery-slider-set mx)
+      (gallery-mouse-at mx my #f #f)))
+
+(define (on-mouse-button-pressed button mx my)
+  (if (= button MOUSE-LEFT)
+      (begin
+        (entity-set gallery "slider-dragging" (ui-hit? 40 305 500 32 mx my))
+        (gallery-mouse-at mx my #t #t))))
+
+(define (on-mouse-button-released button mx my)
+  (if (and (= button MOUSE-LEFT) (entity-get gallery "slider-dragging"))
+      (begin
+        (gallery-slider-set mx)
+        (entity-set gallery "slider-dragging" #f))))
+
+(define (gallery-description)
+  (let ((focus (entity-get gallery "focus")))
+    (if (= focus 0)
+        (ui-describe-checkbox "Enable feature" (entity-get gallery "checked"))
+        (if (= focus 1)
+            (ui-describe-radio "Theme" (entity-get gallery "radio-options")
+                               (entity-get gallery "radio"))
+            (if (= focus 2)
+                (ui-describe-slider "Volume" (entity-get gallery "slider") 0 100)
+                (if (= focus 3)
+                    (ui-describe-dropdown "Difficulty"
+                                          (entity-get gallery "dropdown"))
+                    (if (= focus 4)
+                        (ui-describe-button "Apply")
+                        (ui-describe-button "Reset"))))))))
+
+(define (update)
+  ; Input policy is handled by the typed event hooks.
+  nil)
+
+(define (render)
+  (if (entity-get engine-command-state "open")
+      (entity-set gallery "slider-dragging" #f))
+  (ui-draw-label 32 28 "HTML-like controls, built in REAL" 1160 34 "left" 1 #f)
+  (ui-draw-label 32 72 "Tab to focus · arrows adjust/open · Enter/Space select · Esc closes · mouse to interact"
+                 1160 24 "left" 1 #f)
+
+  (ui-draw-label 40 132 "Checkbox input" 500 22 "left" 1 #f)
+  (ui-draw-checkbox 40 205 "Enable feature"
+                    (entity-get gallery "checked")
+                    (= (entity-get gallery "focus") 0) 1)
+
+  (ui-draw-label 40 225 "Radio group — theme" 500 20 "left" 1 #f)
+  (ui-draw-radio 40 245 "Light" (= (entity-get gallery "radio") 0)
+                 (= (entity-get gallery "focus") 1) 1)
+  (ui-draw-radio 195 245 "Dark" (= (entity-get gallery "radio") 1)
+                 (= (entity-get gallery "focus") 1) 1)
+  (ui-draw-radio 350 245 "High contrast" (= (entity-get gallery "radio") 2)
+                 (= (entity-get gallery "focus") 1) 1)
+  (ui-draw-slider 40 305 500 "Volume" (entity-get gallery "slider") 0 100
+                  (= (entity-get gallery "focus") 2) 1)
+  (ui-draw-button 40 430 150 38 "Apply" 1)
+  (ui-draw-button 210 430 150 38 "Reset" 1)
+  (ui-draw-progress 40 500 500 "Progress" (entity-get gallery "slider") 100 1)
+  (ui-draw-dropdown 40 365 500 "Difficulty"
+                    (entity-get gallery "dropdown")
+                    (= (entity-get gallery "focus") 3) 1)
+
+  (renderer-draw-rect 600 125 620 440 31 36 48 255 1)
+  (ui-draw-label 625 150 "Accessible description (text-only)" 570 28 "left" 1 #f)
+  (draw-text-box (gallery-description) 625 195 560 70 "left" 1)
+  (ui-draw-label 625 285 "Textarea example" 560 24 "left" 1 #f)
+  (ui-draw-text-area
+    (list "A multiline text area wraps independently of the single-line input." 80)
+    625 315 560 82 1 #f)
+  (ui-draw-label 625 420
+    (string-append "Applied actions: " (write-to-string (entity-get gallery "applied")))
+    560 24 "left" 1 #f)
+  (ui-draw-label 625 455
+    (string-append "Current difficulty: "
+                   (ui-dropdown-value (entity-get gallery "dropdown")))
+    560 24 "left" 1 #f)
+  (ui-draw-label 40 575 (entity-get gallery "status") 1160 24 "left" 1 #f))

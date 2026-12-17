@@ -1,0 +1,24 @@
+; examples/game/main.real
+; Minimal visible game template. All game state and presentation are REAL.
+
+(load-file "examples/lib/text-ui.real")
+
+(define position-x 10)
+(define position-y 20)
+(define health 100)
+
+(define (update)
+  nil)
+
+(define (render)
+  (ui-draw-label 40 40 "RedFountainEngine — REAL game template"
+                 1100 36 "left" 1 #f)
+  (ui-draw-label 40 110 "Game state lives in REAL:" 900 26 "left" 1 #f)
+  (ui-draw-label 40 155
+                 (string-append "position: (" (write-to-string position-x)
+                                ", " (write-to-string position-y) ")")
+                 900 30 "left" 1 #f)
+  (ui-draw-label 40 195 (string-append "health: " (write-to-string health))
+                 900 30 "left" 1 #f)
+  (ui-draw-label 40 260 "Edit this file, save, and the game reloads without restarting."
+                 1100 26 "left" 1 #f))

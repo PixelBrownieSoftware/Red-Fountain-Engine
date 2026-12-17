@@ -1,0 +1,886 @@
+; A small, visible, turn-based RPG built in REAL.
+; Foundation inspiration: explicit turn economy, elemental affinity, and a
+; weakness pressing an extra player action. Combat rules and command grammar
+; are REAL; C only supplies the renderer/input/filesystem metal.
+
+(load-file "examples/lib/input.real")
+(load-file "arbiter/real/ui.real")
+(load-file "arbiter/real/inverse_parser.real")
+(load-file "examples/lib/text-ui.real")
+
+(define rpg-turn-max-units 6)
+(define rpg-fire-cost 4)
+(define rpg-heal-cost 4)
+(define rpg-stat-defaults
+  (list (list "health" "Max Health" 80 1 9999)
+        (list "mana" "Max Mana" 12 0 999)
+        (list "attack" "Attack" 18 0 999)
+        (list "fire" "Fire Power" 16 0 999)
+        (list "power" "Slime Attack" 9 0 999)
+        (list "healing" "Heal Power" 24 0 999)))
+
+(define rpg-hero (entity-create "rpg-character-hero"))
+(entity-set rpg-hero "name" "Hero")
+(entity-set rpg-hero "role" "hero")
+(entity-set rpg-hero "stats" (list 80 12 18 16 9 24))
+(entity-set rpg-hero "defaults" (list 80 12 18 16 9 24))
+(define rpg-slime (entity-create "rpg-character-slime"))
+(entity-set rpg-slime "name" "Ember Slime")
+(entity-set rpg-slime "role" "enemy")
+(entity-set rpg-slime "stats" (list 90 0 0 0 9 0))
+(entity-set rpg-slime "defaults" (list 90 0 0 0 9 0))
+
+(define rpg-state (entity-create "turn-rpg"))
+(entity-set rpg-state "stat-definitions" rpg-stat-defaults)
+(entity-set rpg-state "characters" (list rpg-hero rpg-slime))
+(entity-set rpg-state "selected-character" 0)
+(entity-set rpg-state "selected-stat" 0)
+(entity-set rpg-state "visible-stat-start" 0)
+(entity-set rpg-state "number-buffer" 0)
+(entity-set rpg-state "number-entry-active" #f)
+(entity-set rpg-state "stat-label-buffer" "Max Health")
+(entity-set rpg-state "stat-label-editing" #f)
+(entity-set rpg-state "character-name-buffer" "Hero")
+(entity-set rpg-state "character-name-editing" #f)
+(entity-set rpg-state "new-character-count" 0)
+(entity-set rpg-state "new-stat-count" 0)
+(entity-set rpg-state "editor-mode" "closed")
+(entity-set rpg-state "editor-status" "Edits apply immediately; Save preserves them for next run")
+(entity-set rpg-state "hero-hp" 80)
+(entity-set rpg-state "hero-mp" 12)
+(entity-set rpg-state "enemy-hp" 90)
+(entity-set rpg-state "turn-units" rpg-turn-max-units)
+(entity-set rpg-state "guarding" #f)
+(entity-set rpg-state "sentence" nil)
+(entity-set rpg-state "menu-cache" nil)
+(entity-set rpg-state "selected" 0)
+(entity-set rpg-state "result" "playing")
+(entity-set rpg-state "message" "The ember slime blocks the path.")
+(entity-set rpg-state "actions" 0)
+
+(define (rpg-menu-invalidate)
+  (entity-set rpg-state "menu-cache" nil))
+
+(define (rpg-list-set items index value)
+  (if (= index 0)
+      (cons value (cdr items))
+      (cons (car items) (rpg-list-set (cdr items) (- index 1) value))))
+
+(define (rpg-stat-index id definitions index)
+  (if (null? definitions)
+      nil
+      (if (equal? (car (car definitions)) id)
+          index
+          (rpg-stat-index id (cdr definitions) (+ index 1)))))
+
+(define (rpg-stat-definition id)
+  (let ((index (rpg-stat-index id (entity-get rpg-state "stat-definitions") 0)))
+    (if (integer? index) (nth index (entity-get rpg-state "stat-definitions")) nil)))
+
+(define (rpg-character-stat character id)
+  (let ((index (rpg-stat-index id (entity-get rpg-state "stat-definitions") 0)))
+    (if (integer? index)
+        (nth index (entity-get character "stats"))
+        nil)))
+
+(define (rpg-character-stat-set character id value)
+  (let ((index (rpg-stat-index id (entity-get rpg-state "stat-definitions") 0))
+        (definition (rpg-stat-definition id)))
+    (if (and (integer? index) (integer? value))
+        (let ((value (ui-slider-clamp value (nth 3 definition) (nth 4 definition))))
+          (entity-set character "stats"
+            (rpg-list-set (entity-get character "stats") index value))
+          (if (and (equal? (entity-get character "role") "hero")
+                   (equal? id "health")
+                   (> (entity-get rpg-state "hero-hp") value))
+              (entity-set rpg-state "hero-hp" value))
+          (if (and (equal? (entity-get character "role") "hero")
+                   (equal? id "mana")
+                   (> (entity-get rpg-state "hero-mp") value))
+              (entity-set rpg-state "hero-mp" value))
+          (if (and (equal? (entity-get character "role") "enemy")
+                   (equal? id "health")
+                   (> (entity-get rpg-state "enemy-hp") value))
+              (entity-set rpg-state "enemy-hp" value))
+          (rpg-menu-invalidate)
+          value)
+        (if (integer? index)
+            (error "RPG character stats must be integers")
+            (error "RPG editor: unknown stat id")))))
+
+(define (rpg-stat-adjust character id direction)
+  (let ((definition (rpg-stat-definition id)))
+    (rpg-character-stat-set character id
+      (ui-slider-clamp (+ (rpg-character-stat character id) direction)
+                       (nth 3 definition) (nth 4 definition)))))
+
+(define (rpg-stat-default-values definitions)
+  (if (null? definitions)
+      nil
+      (cons (nth 2 (car definitions))
+            (rpg-stat-default-values (cdr definitions)))))
+
+(define (rpg-append-character-default character default-value)
+  (entity-set character "stats"
+    (append (entity-get character "stats") (list default-value)))
+  (entity-set character "defaults"
+    (append (entity-get character "defaults") (list default-value))))
+
+(define (rpg-stat-type-add id label default-value minimum maximum)
+  (if (or (not (string? id)) (not (string? label))
+          (not (integer? default-value)) (not (integer? minimum))
+          (not (integer? maximum)) (< maximum minimum)
+          (< default-value minimum) (> default-value maximum)
+          (rpg-stat-definition id))
+      (error "RPG stat type must have a unique id and valid integer bounds")
+      (begin
+        (entity-set rpg-state "stat-definitions"
+          (append (entity-get rpg-state "stat-definitions")
+                  (list (list id label default-value minimum maximum))))
+        (map (lambda (character)
+               (rpg-append-character-default character default-value))
+             (entity-get rpg-state "characters"))
+        (entity-set rpg-state "new-stat-count"
+          (+ (entity-get rpg-state "new-stat-count") 1))
+        (rpg-menu-invalidate)
+        id)))
+
+(define (rpg-character-add)
+  (let ((number (+ (entity-get rpg-state "new-character-count") 1)))
+    (let ((character (entity-create
+                       (string-append "rpg-character-" (write-to-string number)))))
+      (entity-set character "name"
+        (string-append "New Character " (write-to-string number)))
+      (entity-set character "role" "reserve")
+      (entity-set character "stats"
+        (rpg-stat-default-values (entity-get rpg-state "stat-definitions")))
+      (entity-set character "defaults"
+        (rpg-stat-default-values (entity-get rpg-state "stat-definitions")))
+      (entity-set rpg-state "characters"
+        (append (entity-get rpg-state "characters") (list character)))
+      (entity-set rpg-state "new-character-count" number)
+      (entity-set rpg-state "selected-character"
+        (- (length (entity-get rpg-state "characters")) 1))
+      (rpg-menu-invalidate)
+      character)))
+
+(define (rpg-save-character-records characters)
+  (if (null? characters)
+      nil
+      (let ((character (car characters)))
+        (cons (list (entity-get character "name")
+                    (entity-get character "role")
+                    (entity-get character "stats"))
+              (rpg-save-character-records (cdr characters))))))
+
+(define (rpg-restore-character-records records existing index)
+  (if (null? records)
+      nil
+      (let ((record (car records)))
+        (let ((character
+                (if (< index (length existing))
+                    (nth index existing)
+                    (entity-create
+                      (string-append "rpg-character-saved-"
+                                     (write-to-string index))))))
+          (entity-set character "name" (nth 0 record))
+          (entity-set character "role" (nth 1 record))
+          (entity-set character "stats" (nth 2 record))
+          (entity-set character "defaults" (nth 2 record))
+          (cons character
+                (rpg-restore-character-records (cdr records) existing
+                                               (+ index 1)))))))
+
+(define (rpg-load-saved-data data)
+  (if (and (>= (length data) 2)
+           (pair? (nth 0 data))
+           (pair? (nth 1 data)))
+      (let ((characters
+              (rpg-restore-character-records
+                (nth 1 data) (entity-get rpg-state "characters") 0)))
+        (entity-set rpg-state "stat-definitions" (nth 0 data))
+        (entity-set rpg-state "characters" characters)
+        (entity-set rpg-state "new-character-count"
+          (if (> (length characters) 2) (- (length characters) 2) 0))
+        (entity-set rpg-state "new-stat-count"
+          (if (> (length (nth 0 data)) (length rpg-stat-defaults))
+              (- (length (nth 0 data)) (length rpg-stat-defaults))
+              0))
+        (entity-set rpg-state "hero-hp" (rpg-character-stat rpg-hero "health"))
+        (entity-set rpg-state "hero-mp" (rpg-character-stat rpg-hero "mana"))
+        (entity-set rpg-state "enemy-hp" (rpg-character-stat rpg-slime "health"))
+        (rpg-menu-invalidate)
+        #t)
+      (error "RPG save data must contain stat definitions and character records")))
+
+(define (rpg-editor-save)
+  (let ((data (list (entity-get rpg-state "stat-definitions")
+                    (rpg-save-character-records
+                      (entity-get rpg-state "characters")))))
+    (if (file-write "examples/game/rpg_character_data.real"
+          (string-append "(rpg-load-saved-data " (write-data data) ")\n"))
+        (entity-set rpg-state "editor-status" "Saved RPG characters and stat schema")
+        (entity-set rpg-state "editor-status" "Save failed; check file permissions"))))
+
+(define (rpg-editor-character)
+  (nth (entity-get rpg-state "selected-character")
+       (entity-get rpg-state "characters")))
+
+(if (file-exists? "examples/game/rpg_character_data.real")
+    (load-file "examples/game/rpg_character_data.real"))
+
+; Context predicates filter actions before the player sees them.
+(define (rpg-can-attack? sentence context)
+  (and (equal? (entity-get context "result") "playing")
+       (> (entity-get context "turn-units") 0)
+       (> (entity-get context "enemy-hp") 0)))
+
+(define (rpg-can-fire? sentence context)
+  (and (rpg-can-attack? sentence context)
+       (>= (entity-get context "hero-mp") rpg-fire-cost)))
+
+(define (rpg-can-heal? sentence context)
+  (and (equal? (entity-get context "result") "playing")
+       (> (entity-get context "turn-units") 0)
+       (> (entity-get context "hero-hp") 0)
+       (< (entity-get context "hero-hp") (rpg-character-stat rpg-hero "health"))
+       (>= (entity-get context "hero-mp") rpg-heal-cost)))
+
+(define (rpg-can-always? sentence context)
+  (and (equal? (entity-get context "result") "playing")
+       (> (entity-get context "turn-units") 0)))
+
+(define (rpg-can-target-slime? sentence context)
+  (and (> (entity-get context "enemy-hp") 0)
+       (or (equal? (car sentence) "attack")
+           (equal? (car sentence) "fire"))))
+
+(define (rpg-can-target-hero? sentence context)
+  (and (equal? (car sentence) "heal")
+       (> (entity-get context "hero-hp") 0)))
+
+(define (rpg-words)
+  (list (list "attack" "Attack" rpg-can-attack?)
+        (list "fire" "Fire" rpg-can-fire?)
+        (list "heal" "Heal" rpg-can-heal?)
+        (list "guard" "Guard" rpg-can-always?)
+        (list "end-turn" "End turn" rpg-can-always?)
+        (list "flee" "Flee" rpg-can-always?)
+        (list "slime" "Ember Slime" rpg-can-target-slime?)
+        (list "hero" "Yourself" rpg-can-target-hero?)
+        (list "@end" "Done" nil)))
+
+(define (rpg-rules)
+  (list
+    (list 0 "attack" nil)
+    (list 0 "fire" nil)
+    (list 0 "heal" nil)
+    (list 0 "guard" nil)
+    (list 0 "end-turn" nil)
+    (list 0 "flee" nil)
+    (list 1 "slime" (list (list 0 "attack")))
+    (list 1 "slime" (list (list 0 "fire")))
+    (list 1 "hero" (list (list 0 "heal")))
+    (list 1 "@end" (list (list 0 "guard")))
+    (list 1 "@end" (list (list 0 "end-turn")))
+    (list 1 "@end" (list (list 0 "flee")))
+    (list 2 "@end" (list (list 0 "attack") (list 1 "slime")))
+    (list 2 "@end" (list (list 0 "fire") (list 1 "slime")))
+    (list 2 "@end" (list (list 0 "heal") (list 1 "hero")))))
+
+(define (rpg-options sentence)
+  (ip-option-labels (rpg-words) (rpg-rules) sentence rpg-state))
+
+(define (rpg-sentence)
+  (let ((sentence (entity-get rpg-state "sentence")))
+    (let ((valid (ip-refresh (rpg-words) (rpg-rules) sentence rpg-state)))
+      (entity-set rpg-state "sentence" valid)
+      valid)))
+
+(define (rpg-menu-build)
+  (if (not (equal? (entity-get rpg-state "result") "playing"))
+      (list "Battle complete"
+            (list "Fight again" "Return to launcher"))
+      (let ((sentence (rpg-sentence)))
+        (list (string-append "Your command: "
+                             (if (null? sentence)
+                                 "choose an action"
+                                 (ip-sentence-text (rpg-words) sentence)))
+              (append (rpg-options sentence)
+                      (if (ip-complete? (rpg-words) (rpg-rules) sentence rpg-state)
+                          (list "Execute")
+                          nil)
+                       (if (null? sentence) nil (list "Back")))))))
+
+(define (rpg-menu)
+  (let ((cached (entity-get rpg-state "menu-cache")))
+    (if cached
+        cached
+        (let ((menu (rpg-menu-build)))
+          (entity-set rpg-state "menu-cache" menu)
+          menu))))
+
+(define (rpg-enemy-turn)
+  (let ((raw (if (entity-get rpg-state "guarding")
+                 5
+                  (rpg-character-stat rpg-slime "power"))))
+    (let ((hp (- (entity-get rpg-state "hero-hp") raw)))
+      (entity-set rpg-state "hero-hp" (if (< hp 0) 0 hp))
+      (entity-set rpg-state "guarding" #f)
+      (if (= (entity-get rpg-state "hero-hp") 0)
+          (begin
+            (entity-set rpg-state "result" "defeat")
+            (entity-set rpg-state "message" "The slime wins. Try again?"))
+          (begin
+            (entity-set rpg-state "turn-units" rpg-turn-max-units)
+            (entity-set rpg-state "message"
+              (string-append "Ember Slime hits you for " (write-to-string raw)
+                             ". Your turn begins.")))))))
+
+; Three simple-shape press-turn icons. Each filled full icon is two action
+; units; a half-filled icon is the extra press-turn earned by a weakness hit.
+(define (rpg-draw-turn-icons index units)
+  (if (>= index 3)
+      nil
+      (begin
+        (renderer-draw-rect (+ 42 (* index 38)) 282 28 28 155 165 180 255 0)
+        (if (>= units 2)
+            (renderer-draw-rect (+ 46 (* index 38)) 286 20 20 240 190 70 255 1)
+            (if (= units 1)
+                (renderer-draw-rect (+ 46 (* index 38)) 286 10 20
+                                    255 145 55 255 1)
+                nil))
+        (rpg-draw-turn-icons (+ index 1)
+          (if (>= units 2) (- units 2) (if (= units 1) 0 units))))))
+
+(define (rpg-finish-player-action weakness?)
+  (entity-set rpg-state "actions" (+ (entity-get rpg-state "actions") 1))
+  (if (<= (entity-get rpg-state "enemy-hp") 0)
+      (begin
+        (entity-set rpg-state "enemy-hp" 0)
+        (entity-set rpg-state "result" "victory")
+        (entity-set rpg-state "message" "Victory! The Ember Slime is defeated."))
+      (let ((cost (if weakness?
+                      1
+                      (if (>= (entity-get rpg-state "turn-units") 2) 2 1))))
+        (let ((remaining (- (entity-get rpg-state "turn-units") cost)))
+          (entity-set rpg-state "turn-units" remaining)
+          (if (<= remaining 0)
+              (rpg-enemy-turn)
+              (if weakness?
+                  (entity-set rpg-state "message"
+                    "Weakness! Fire spent half an icon; keep acting.")
+                  (entity-set rpg-state "message"
+                    "Action used. Continue or choose End turn.")))))))
+
+; The battle rules are ordinary REAL functions. Fire exploits the enemy's fire
+; weakness (Foundation-style affinity 2.0) and grants one extra player action.
+(define (rpg-execute-actions sentence)
+  (if (not (ip-complete? (rpg-words) (rpg-rules) sentence rpg-state))
+      (error "RPG: incomplete command")
+      (if (equal? (car sentence) "attack")
+          (begin
+            (entity-set rpg-state "enemy-hp"
+              (- (entity-get rpg-state "enemy-hp")
+                 (rpg-character-stat rpg-hero "attack")))
+            (entity-set rpg-state "message"
+              (string-append "You strike for "
+                             (write-to-string (rpg-character-stat rpg-hero "attack")) "."))
+            (rpg-finish-player-action #f))
+          (if (equal? (car sentence) "fire")
+              (begin
+                (entity-set rpg-state "hero-mp"
+                  (- (entity-get rpg-state "hero-mp") rpg-fire-cost))
+                (entity-set rpg-state "enemy-hp"
+                  (- (entity-get rpg-state "enemy-hp")
+                     (* (rpg-character-stat rpg-hero "fire") 2)))
+                (entity-set rpg-state "message"
+                  (string-append "Fire exploits the weakness for "
+                                   (write-to-string
+                                     (* (rpg-character-stat rpg-hero "fire") 2))
+                                 " damage!"))
+                (rpg-finish-player-action #t))
+              (if (equal? (car sentence) "heal")
+                  (begin
+                    (entity-set rpg-state "hero-mp"
+                      (- (entity-get rpg-state "hero-mp") rpg-heal-cost))
+                    (let ((hp (+ (entity-get rpg-state "hero-hp")
+                                 (rpg-character-stat rpg-hero "healing"))))
+                      (entity-set rpg-state "hero-hp"
+                        (if (> hp (rpg-character-stat rpg-hero "health"))
+                            (rpg-character-stat rpg-hero "health") hp)))
+                    (entity-set rpg-state "message" "You restore health.")
+                    (rpg-finish-player-action #f))
+              (if (equal? (car sentence) "guard")
+                  (begin
+                    (entity-set rpg-state "guarding" #t)
+                    (entity-set rpg-state "message" "You brace for the next attack.")
+                    (rpg-finish-player-action #f))
+                      (if (equal? (car sentence) "end-turn")
+                          (begin
+                            (entity-set rpg-state "turn-units" 0)
+                            (rpg-enemy-turn))
+                          (if (equal? (car sentence) "flee")
+                          (begin
+                            (entity-set rpg-state "result" "fled")
+                            (entity-set rpg-state "message" "You escaped the encounter."))
+                          (error "RPG: unknown action")))))))))
+
+(define (rpg-execute sentence)
+  (rpg-menu-invalidate)
+  (rpg-execute-actions sentence)
+  (rpg-menu-invalidate))
+
+(define (rpg-command-id label choices)
+  (if (null? choices)
+      nil
+      (if (equal? (nth 1 (car choices)) label)
+          (car (car choices))
+          (rpg-command-id label (cdr choices)))))
+
+(define (rpg-reset)
+  (entity-set rpg-state "hero-hp" (rpg-character-stat rpg-hero "health"))
+  (entity-set rpg-state "hero-mp" (rpg-character-stat rpg-hero "mana"))
+  (entity-set rpg-state "enemy-hp" (rpg-character-stat rpg-slime "health"))
+  (entity-set rpg-state "turn-units" rpg-turn-max-units)
+  (entity-set rpg-state "guarding" #f)
+  (entity-set rpg-state "sentence" nil)
+  (entity-set rpg-state "selected" 0)
+  (entity-set rpg-state "result" "playing")
+  (entity-set rpg-state "message" "The ember slime blocks the path.")
+  (entity-set rpg-state "actions" 0)
+  (entity-set rpg-state "editor-mode" "closed")
+  (rpg-menu-invalidate))
+
+(define (rpg-menu-choose-actions label)
+  (if (equal? (entity-get rpg-state "result") "playing")
+      (if (equal? label "Back")
+          (entity-set rpg-state "sentence"
+            (ip-back (rpg-words) (rpg-rules) (rpg-sentence) rpg-state))
+          (if (equal? label "Execute")
+              (begin
+                (rpg-execute (rpg-sentence))
+                (entity-set rpg-state "sentence" nil))
+              (let ((id (rpg-command-id label (ip-options
+                                                (rpg-words) (rpg-rules)
+                                                (rpg-sentence) rpg-state))))
+                (if id
+                    (entity-set rpg-state "sentence"
+                      (ip-select (rpg-words) (rpg-rules)
+                                 (rpg-sentence) rpg-state id))
+                    nil))))
+      (if (equal? label "Fight again")
+          (rpg-reset)
+          (if (equal? label "Return to launcher")
+              (engine-launch-project "examples/launcher.real")
+              nil))))
+
+(define (rpg-menu-choose label)
+  (rpg-menu-invalidate)
+  (rpg-menu-choose-actions label)
+  (rpg-menu-invalidate))
+
+(define (rpg-menu-index index)
+  (rpg-menu-choose (nth index (nth 1 (rpg-menu)))))
+
+(define (rpg-editor-reset-stats)
+  (map (lambda (character)
+         (entity-set character "stats"
+           (entity-get character "defaults")))
+       (entity-get rpg-state "characters"))
+  (entity-set rpg-state "hero-hp" (rpg-character-stat rpg-hero "health"))
+  (entity-set rpg-state "hero-mp" (rpg-character-stat rpg-hero "mana"))
+  (entity-set rpg-state "enemy-hp" (rpg-character-stat rpg-slime "health"))
+  (rpg-menu-invalidate))
+
+(define (rpg-editor-selected-id)
+  (car (nth (entity-get rpg-state "selected-stat")
+            (entity-get rpg-state "stat-definitions"))))
+
+(define rpg-editor-lower
+  (list "a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "l" "m"
+        "n" "o" "p" "q" "r" "s" "t" "u" "v" "w" "x" "y" "z"))
+(define rpg-editor-upper
+  (list "A" "B" "C" "D" "E" "F" "G" "H" "I" "J" "K" "L" "M"
+        "N" "O" "P" "Q" "R" "S" "T" "U" "V" "W" "X" "Y" "Z"))
+(define rpg-editor-digits
+  (list "0" "1" "2" "3" "4" "5" "6" "7" "8" "9"))
+
+(define (rpg-editor-set-buffer value active)
+  (entity-set rpg-state "number-buffer" value)
+  (entity-set rpg-state "number-entry-active" active))
+
+(define (rpg-editor-backspace)
+  (let ((old (if (entity-get rpg-state "number-entry-active")
+                 (entity-get rpg-state "number-buffer")
+                 (rpg-character-stat (rpg-editor-character)
+                                     (rpg-editor-selected-id)))))
+    (let ((value (ui-floor (/ old 10))))
+      (rpg-editor-set-buffer value #t)
+      (rpg-character-stat-set (rpg-editor-character)
+                              (rpg-editor-selected-id) value))))
+
+(define (rpg-editor-select-stat index)
+  (entity-set rpg-state "selected-stat" index)
+  (entity-set rpg-state "stat-label-buffer"
+    (nth 1 (nth index (entity-get rpg-state "stat-definitions"))))
+  (entity-set rpg-state "stat-label-editing" #f)
+  (rpg-editor-set-buffer
+    (rpg-character-stat (rpg-editor-character) (rpg-editor-selected-id)) #f)
+  (let ((start (entity-get rpg-state "visible-stat-start")))
+    (if (< index start)
+        (entity-set rpg-state "visible-stat-start" index)
+        (if (>= index (+ start 7))
+            (entity-set rpg-state "visible-stat-start" (- index 6))))))
+
+(define (rpg-editor-move-stat direction)
+  (rpg-editor-select-stat
+    (ui-menu-move (entity-get rpg-state "selected-stat")
+      (length (entity-get rpg-state "stat-definitions")) direction)))
+
+(define (rpg-editor-select-character direction)
+  (entity-set rpg-state "selected-character"
+    (ui-menu-move (entity-get rpg-state "selected-character")
+                  (length (entity-get rpg-state "characters")) direction))
+  (entity-set rpg-state "character-name-buffer"
+    (entity-get (rpg-editor-character) "name"))
+  (entity-set rpg-state "character-name-editing" #f)
+  (rpg-editor-set-buffer
+    (rpg-character-stat (rpg-editor-character) (rpg-editor-selected-id)) #f))
+
+(define (rpg-editor-add-character)
+  (rpg-character-add)
+  (entity-set rpg-state "character-name-buffer"
+    (entity-get (rpg-editor-character) "name"))
+  (entity-set rpg-state "character-name-editing" #f)
+  (rpg-editor-select-stat 0))
+
+(define (rpg-editor-add-stat-type)
+  (let ((number (+ (entity-get rpg-state "new-stat-count") 1)))
+    (rpg-stat-type-add
+      (string-append "custom-" (write-to-string number))
+      (string-append "Custom Stat " (write-to-string number))
+      0 0 9999)
+    (entity-set rpg-state "selected-stat"
+      (- (length (entity-get rpg-state "stat-definitions")) 1))
+    (entity-set rpg-state "visible-stat-start"
+      (if (> (length (entity-get rpg-state "stat-definitions")) 7)
+          (- (length (entity-get rpg-state "stat-definitions")) 7)
+          0))
+    (entity-set rpg-state "stat-label-buffer"
+      (nth 1 (nth (entity-get rpg-state "selected-stat")
+                  (entity-get rpg-state "stat-definitions"))))
+    (entity-set rpg-state "stat-label-editing" #f)))
+
+(define (rpg-editor-default-adjust index direction)
+  (let ((definition (nth index (entity-get rpg-state "stat-definitions"))))
+    (let ((value (ui-slider-clamp (+ (nth 2 definition) direction)
+                                  (nth 3 definition) (nth 4 definition))))
+      (entity-set rpg-state "stat-definitions"
+        (rpg-list-set (entity-get rpg-state "stat-definitions") index
+          (list (nth 0 definition) (nth 1 definition) value
+                (nth 3 definition) (nth 4 definition)))))))
+
+(define (rpg-editor-mouse-rows index row mx my)
+  (if (or (>= index (length (entity-get rpg-state "stat-definitions")))
+          (>= row 7))
+      nil
+      (let ((row-y (+ 204 (* row 38))))
+        (if (ui-hit? 272 row-y 736 34 mx my)
+            (rpg-editor-select-stat index)
+            (rpg-editor-mouse-rows (+ index 1) (+ row 1) mx my)))))
+
+(define (rpg-editor-draw-rows index row start)
+  (if (or (>= index (length (entity-get rpg-state "stat-definitions")))
+          (>= row 7))
+      nil
+      (let ((definition (nth index (entity-get rpg-state "stat-definitions")))
+            (row-y (+ 204 (* row 38)))
+            (selected (entity-get rpg-state "selected-stat"))
+            (character (rpg-editor-character)))
+        (if (= index selected)
+            (renderer-draw-rect 272 row-y 736 34 58 76 108 255 1))
+        (ui-draw-label 290 row-y (nth 1 definition) 430 30 "left" 1 #f)
+        (renderer-draw-rect 760 row-y 230 30
+          (if (= index selected) 42 35)
+          (if (= index selected) 54 42)
+          (if (= index selected) 72 54) 255 1)
+        (ui-draw-label 768 row-y
+          (if (and (= index selected) (entity-get rpg-state "number-entry-active"))
+              (write-to-string (entity-get rpg-state "number-buffer"))
+              (write-to-string (rpg-character-stat character (nth 0 definition))))
+          214 30 "right" 1 #f)
+        (rpg-editor-draw-rows (+ index 1) (+ row 1) start))))
+
+(define (rpg-editor-draw-stat-types index row)
+  (if (or (>= index (length (entity-get rpg-state "stat-definitions")))
+          (>= row 7))
+      nil
+      (let ((definition (nth index (entity-get rpg-state "stat-definitions")))
+            (row-y (+ 204 (* row 38))))
+        (if (= index (entity-get rpg-state "selected-stat"))
+            (renderer-draw-rect 272 row-y 736 34 58 76 108 255 1))
+        (ui-draw-label 290 row-y (nth 1 definition) 400 30 "left" 1 #f)
+        (ui-draw-label 700 row-y
+          (string-append "default: " (write-to-string (nth 2 definition)))
+          240 30 "left" 1 #f)
+        (rpg-editor-draw-stat-types (+ index 1) (+ row 1)))))
+
+(define (rpg-editor-render)
+  (renderer-draw-rect 240 70 800 590 18 22 32 250 1)
+  (if (equal? (entity-get rpg-state "editor-mode") "stats")
+      (begin
+        (ui-draw-label 280 88 "REAL Stat System Editor" 700 34 "left" 1 #f)
+        (ui-draw-label 280 128
+          "N adds a type. Enter renames (Delete clears); arrows change default; S returns."
+          720 24 "left" 1 #f)
+        (rpg-editor-draw-stat-types
+          (entity-get rpg-state "visible-stat-start") 0)
+        (ui-draw-label 280 478
+          (string-append
+            (if (entity-get rpg-state "stat-label-editing")
+                "Rename: " "Enter to rename: ")
+            (entity-get rpg-state "stat-label-buffer"))
+          700 26 "left" 1 #f)
+        (ui-draw-button 280 530 220 36 "Add Stat Type (N)" 1)
+        (ui-draw-button 520 530 150 36 "Save" 1)
+        (ui-draw-label 280 584 (entity-get rpg-state "editor-status")
+          700 24 "left" 1 #f))
+      (begin
+        (ui-draw-label 280 88 "REAL Character Editor" 700 34 "left" 1 #f)
+        (ui-draw-label 280 128
+          (string-append
+            (if (entity-get rpg-state "character-name-editing")
+                "Rename: " "Character: ")
+            (if (entity-get rpg-state "character-name-editing")
+                (entity-get rpg-state "character-name-buffer")
+                (entity-get (rpg-editor-character) "name"))
+            "  (" (write-to-string (+ (entity-get rpg-state "selected-character") 1))
+            " of " (write-to-string (length (entity-get rpg-state "characters"))) ")")
+          500 26 "left" 1 #f)
+        (ui-draw-button 800 126 80 30 "Prev" 1)
+        (ui-draw-button 888 126 80 30 "Next" 1)
+        (ui-draw-button 280 164 180 32 "Add Character (N)" 1)
+        (ui-draw-button 470 164 220 32 "Edit Stat Types (S)" 1)
+        (ui-draw-button 710 164 150 32 "Save" 1)
+        (ui-draw-label 280 584
+          "Click a number field and type digits; Backspace edits. Enter renames; Delete clears names."
+          700 24 "left" 1 #f)
+        (ui-draw-label 280 614 (entity-get rpg-state "editor-status")
+          700 24 "left" 1 #f)
+        (rpg-editor-draw-rows
+          (entity-get rpg-state "visible-stat-start") 0
+          (entity-get rpg-state "visible-stat-start")))))
+
+(define (rpg-action-key-matches? action key)
+  (equal? key (engine-keybinding-find action engine-keybindings)))
+
+(define (rpg-editor-event-char key)
+  (if (and (>= key KEY-A) (<= key KEY-Z))
+      (nth (- key KEY-A)
+           (if (or (key-held? KEY-LSHIFT) (key-held? KEY-RSHIFT))
+               rpg-editor-upper rpg-editor-lower))
+      (if (and (>= key KEY-0) (<= key KEY-9))
+          (nth (- key KEY-0) rpg-editor-digits)
+          (if (= key KEY-SPACE) " " nil))))
+
+(define (rpg-editor-number-event key)
+  (if (and (>= key KEY-0) (<= key KEY-9))
+      (let ((definition (rpg-stat-definition (rpg-editor-selected-id)))
+            (old (if (entity-get rpg-state "number-entry-active")
+                     (entity-get rpg-state "number-buffer") 0)))
+        (let ((value (ui-slider-clamp (+ (* old 10) (- key KEY-0))
+                      (nth 3 definition) (nth 4 definition))))
+          (rpg-editor-set-buffer value #t)
+          (rpg-character-stat-set (rpg-editor-character)
+                                  (rpg-editor-selected-id) value)))))
+
+(define (rpg-editor-stat-name-event key)
+  (if (entity-get rpg-state "stat-label-editing")
+      (if (= key KEY-ENTER)
+          (let ((index (entity-get rpg-state "selected-stat"))
+                (definition (nth (entity-get rpg-state "selected-stat")
+                                 (entity-get rpg-state "stat-definitions"))))
+            (if (> (string-byte-length (entity-get rpg-state "stat-label-buffer")) 0)
+                (entity-set rpg-state "stat-definitions"
+                  (rpg-list-set (entity-get rpg-state "stat-definitions") index
+                    (list (nth 0 definition) (entity-get rpg-state "stat-label-buffer")
+                          (nth 2 definition) (nth 3 definition) (nth 4 definition)))))
+            (entity-set rpg-state "stat-label-editing" #f))
+          (if (= key KEY-DELETE)
+              (entity-set rpg-state "stat-label-buffer" "")
+              (if (= key KEY-BACKSPACE)
+                  (if (> (string-byte-length (entity-get rpg-state "stat-label-buffer")) 0)
+                      (entity-set rpg-state "stat-label-buffer"
+                        (string-utf8-pop (entity-get rpg-state "stat-label-buffer"))))
+                  (let ((character (rpg-editor-event-char key)))
+                    (if character
+                        (entity-set rpg-state "stat-label-buffer"
+                          (string-append (entity-get rpg-state "stat-label-buffer")
+                                         character)))))))
+      (if (= key KEY-ENTER)
+          (begin
+            (entity-set rpg-state "stat-label-buffer"
+              (nth 1 (nth (entity-get rpg-state "selected-stat")
+                          (entity-get rpg-state "stat-definitions"))))
+            (entity-set rpg-state "stat-label-editing" #t)))))
+
+(define (rpg-editor-character-name-event key)
+  (if (entity-get rpg-state "character-name-editing")
+      (if (= key KEY-ENTER)
+          (begin
+            (if (> (string-byte-length (entity-get rpg-state "character-name-buffer")) 0)
+                (entity-set (rpg-editor-character) "name"
+                  (entity-get rpg-state "character-name-buffer")))
+            (entity-set rpg-state "character-name-editing" #f))
+          (if (= key KEY-DELETE)
+              (entity-set rpg-state "character-name-buffer" "")
+              (if (= key KEY-BACKSPACE)
+                  (if (> (string-byte-length (entity-get rpg-state "character-name-buffer")) 0)
+                      (entity-set rpg-state "character-name-buffer"
+                        (string-utf8-pop
+                          (entity-get rpg-state "character-name-buffer"))))
+                  (let ((character (rpg-editor-event-char key)))
+                    (if character
+                        (entity-set rpg-state "character-name-buffer"
+                          (string-append (entity-get rpg-state "character-name-buffer")
+                                         character)))))))
+      (if (= key KEY-ENTER)
+          (begin
+            (entity-set rpg-state "character-name-buffer"
+              (entity-get (rpg-editor-character) "name"))
+            (entity-set rpg-state "character-name-editing" #t)))))
+
+(define (rpg-editor-key-event key)
+  (if (equal? (entity-get rpg-state "editor-mode") "stats")
+      (if (entity-get rpg-state "stat-label-editing")
+          (rpg-editor-stat-name-event key)
+          (if (= key KEY-S)
+              (entity-set rpg-state "editor-mode" "characters")
+              (if (= key KEY-N)
+                  (rpg-editor-add-stat-type)
+                  (begin
+                    (if (= key KEY-UP) (rpg-editor-move-stat "up"))
+                    (if (= key KEY-DOWN) (rpg-editor-move-stat "down"))
+                    (if (= key KEY-LEFT)
+                        (rpg-editor-default-adjust
+                          (entity-get rpg-state "selected-stat") -1))
+                    (if (= key KEY-RIGHT)
+                        (rpg-editor-default-adjust
+                          (entity-get rpg-state "selected-stat") 1))
+                    (rpg-editor-stat-name-event key))))))
+      (if (entity-get rpg-state "character-name-editing")
+          (rpg-editor-character-name-event key)
+          (if (= key KEY-E)
+              (begin
+                (entity-set rpg-state "editor-mode" "closed")
+                (rpg-menu-invalidate))
+              (if (= key KEY-S)
+                  (entity-set rpg-state "editor-mode" "stats")
+                  (if (= key KEY-N)
+                      (rpg-editor-add-character)
+                      (begin
+                        (if (= key KEY-TAB)
+                            (rpg-editor-select-character "down"))
+                        (if (= key KEY-UP) (rpg-editor-move-stat "up"))
+                        (if (= key KEY-DOWN) (rpg-editor-move-stat "down"))
+                        (if (= key KEY-BACKSPACE) (rpg-editor-backspace))
+                        (rpg-editor-number-event key)))))))
+
+(define (rpg-editor-stat-click index row mx my)
+  (if (or (>= index (length (entity-get rpg-state "stat-definitions")))
+          (>= row 7))
+      nil
+      (let ((row-y (+ 204 (* row 38))))
+        (if (ui-hit? 272 row-y 736 34 mx my)
+            (rpg-editor-move-stat
+              (if (= index (entity-get rpg-state "selected-stat")) "down"
+                  (if (> index (entity-get rpg-state "selected-stat"))
+                      "down" "up")))
+            (rpg-editor-stat-click (+ index 1) (+ row 1) mx my)))))
+
+(define (rpg-editor-mouse-event button mx my)
+  (if (= button MOUSE-LEFT)
+      (if (equal? (entity-get rpg-state "editor-mode") "closed")
+          (let ((hit (ui-menu-hit (rpg-menu) 650 190 580 36 1 mx my)))
+            (if hit (rpg-menu-index hit)))
+          (if (equal? (entity-get rpg-state "editor-mode") "stats")
+              (if (ui-hit? 280 530 220 36 mx my)
+                  (rpg-editor-add-stat-type)
+                  (if (ui-hit? 520 530 150 36 mx my)
+                      (rpg-editor-save)
+                      (rpg-editor-stat-click
+                        (entity-get rpg-state "visible-stat-start") 0 mx my)))
+              (if (ui-hit? 800 126 80 30 mx my)
+                  (rpg-editor-select-character "up")
+                  (if (ui-hit? 888 126 80 30 mx my)
+                      (rpg-editor-select-character "down")
+                      (if (ui-hit? 280 164 180 32 mx my)
+                          (rpg-editor-add-character)
+                          (if (ui-hit? 470 164 220 32 mx my)
+                              (entity-set rpg-state "editor-mode" "stats")
+                              (if (ui-hit? 710 164 150 32 mx my)
+                                  (rpg-editor-save)
+                                  (rpg-editor-mouse-rows
+                                    (entity-get rpg-state "visible-stat-start")
+                                     0 mx my))))))))))
+
+(define (on-key-pressed key)
+  (if (not (equal? (entity-get rpg-state "editor-mode") "closed"))
+      (rpg-editor-key-event key)
+      (if (= key KEY-E)
+          (entity-set rpg-state "editor-mode" "characters")
+          (let ((menu (rpg-menu))
+                (count (length (nth 1 (rpg-menu)))))
+            (if (rpg-action-key-matches? "menu-up" key)
+                (entity-set rpg-state "selected"
+                  (ui-menu-move (entity-get rpg-state "selected") count "up")))
+            (if (rpg-action-key-matches? "menu-down" key)
+                (entity-set rpg-state "selected"
+                  (ui-menu-move (entity-get rpg-state "selected") count "down")))
+            (if (rpg-action-key-matches? "menu-confirm" key)
+                (rpg-menu-index (entity-get rpg-state "selected")))))))
+
+(define (on-mouse-button-pressed button x y)
+  (rpg-editor-mouse-event button x y))
+
+(define (update)
+  ; Input policy is handled by on-key-pressed/on-mouse-button-pressed.
+  ; Keep a no-op update for headless hosts and compatibility with older runners.
+  nil)
+
+(define (render)
+  (ui-draw-label 40 34 "Turn RPG — REAL inverse-parser battle test"
+                 1180 34 "left" 1 #f)
+  (ui-draw-label 40 82 "Ember Slime  |  Fire weakness: 2× damage and a press turn"
+                 1180 26 "left" 1 #f)
+  (ui-draw-label 40 116 "Press E to open the REAL Character Stats Editor"
+                 560 22 "left" 1 #f)
+  (ui-draw-label 40 150
+    (string-append "Hero HP " (write-to-string (entity-get rpg-state "hero-hp"))
+                    "/" (write-to-string (rpg-character-stat rpg-hero "health"))
+                   "    MP " (write-to-string (entity-get rpg-state "hero-mp"))
+                     "/" (write-to-string (rpg-character-stat rpg-hero "mana")))
+    560 28 "left" 1 #f)
+  (ui-draw-label 40 205
+    (string-append "Slime HP "
+                   (write-to-string (entity-get rpg-state "enemy-hp"))
+                    "/" (write-to-string (rpg-character-stat rpg-slime "health")))
+    560 28 "left" 1 #f)
+  (ui-draw-label 40 250
+    (string-append "Press turns: "
+                   (write-to-string (entity-get rpg-state "turn-units"))
+                   " half-units")
+    560 24 "left" 1 #f)
+  (rpg-draw-turn-icons 0 (entity-get rpg-state "turn-units"))
+  (ui-draw-label 40 330 (entity-get rpg-state "message") 560 60 "left" 1 #f)
+  (ui-draw-label 40 390
+    (string-append "Player actions: "
+                   (write-to-string (entity-get rpg-state "actions")))
+    560 24 "left" 1 #f)
+  (if (equal? (entity-get rpg-state "editor-mode") "closed")
+      (ui-draw-menu (rpg-menu) (entity-get rpg-state "selected")
+                    650 190 580 36 1)
+      nil)
+  (if (not (equal? (entity-get rpg-state "editor-mode") "closed"))
+      (rpg-editor-render)))

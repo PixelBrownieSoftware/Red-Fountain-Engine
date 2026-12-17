@@ -1,0 +1,247 @@
+; examples/lib/source.real
+; Source-preserving editing helpers built on the source-forms/source-spans
+; primitives. All spans are byte offsets; string-byte-take/string-byte-drop
+; slice by byte so UTF-8 source round-trips exactly. These helpers compute the
+; new source in REAL; a host (or file primitive) only writes the result back.
+
+(define (source-count source)
+  (length (source-forms source)))
+
+(define (source-span source index)
+  (nth index (source-forms source)))
+
+; Text of the top-level form at index, or nil when index is out of range.
+(define (source-form-text source index)
+  (let ((span (source-span source index)))
+    (if (null? span)
+        nil
+        (string-byte-take (string-byte-drop source (car span))
+                          (- (car (cdr span)) (car span))))))
+
+; Replace the form at index with expression, preserving everything else.
+(define (source-replace-form source index expression)
+  (let ((span (source-span source index)))
+    (if (null? span)
+        source
+        (string-append (string-append (string-byte-take source (car span)) expression)
+                       (string-byte-drop source (car (cdr span)))))))
+
+; Remove the form at index, preserving the rest.
+(define (source-delete-form source index)
+  (let ((span (source-span source index)))
+    (if (null? span)
+        source
+        (string-append (string-byte-take source (car span))
+                       (string-byte-drop source (car (cdr span)))))))
+
+; Insert expression before index (or append after the last form).
+(define (source-insert-form source index expression)
+  (let ((count (source-count source)))
+    (if (>= index count)
+        (string-append source "\n" expression)
+        (let ((span (source-span source index)))
+          (string-append (string-append (string-byte-take source (car span))
+                                        expression "\n")
+                         (string-byte-drop source (car span)))))))
+
+; Insert after the form at index, matching the editor's trailing-comment rule:
+; the insertion point is the form's end, extended past trailing spaces/tabs and
+; any inline `;` comment on the same line.
+(define (insert-point-comment source pos)
+  (let ((ch (string-utf8-first-char (string-byte-drop source pos))))
+    (if (or (equal? ch "") (equal? ch "\n"))
+        pos
+        (insert-point-comment source (+ pos (string-byte-length ch))))))
+
+(define (insert-point source pos)
+  (let ((ch (string-utf8-first-char (string-byte-drop source pos))))
+    (if (or (equal? ch " ") (equal? ch "\t"))
+        (insert-point source (+ pos (string-byte-length ch)))
+        (if (equal? ch ";")
+            (insert-point-comment source (+ pos 1))
+            pos))))
+
+; True when the source's final byte is a newline (single-byte, so safe for UTF-8).
+(define (string-ends-with-newline? source)
+  (let ((len (string-byte-length source)))
+    (and (> len 0)
+         (equal? (string-byte-take (string-byte-drop source (- len 1)) 1) "\n"))))
+
+(define (source-insert-after source index expression)
+  (if (= (source-count source) 0)
+      (if (string-ends-with-newline? source)
+          (string-append source expression)
+          (if (= (string-byte-length source) 0)
+              expression
+              (string-append source "\n" expression)))
+      (let ((span (source-span source index)))
+        (if (null? span)
+            (string-append source "\n" expression)
+            (let ((pos (insert-point source (car (cdr span)))))
+              (string-append (string-append (string-byte-take source pos)
+                                            "\n" expression)
+                             (string-byte-drop source pos)))))))
+
+; ============================ NESTED SPANS ============================
+
+; Replace an arbitrary byte range [start end), preserving everything else.
+(define (source-replace-span source start end expression)
+  (string-append (string-append (string-byte-take source start) expression)
+                 (string-byte-drop source end)))
+
+(define (source-delete-span source start end)
+  (string-append (string-byte-take source start) (string-byte-drop source end)))
+
+; Innermost span (start end depth) containing the byte offset, or nil.
+(define (source-form-at-helper spans offset best best-depth)
+  (if (null? spans)
+      best
+      (let ((span (car spans)))
+        (let ((start (car span))
+              (end (nth 1 span))
+              (depth (nth 2 span)))
+          (if (and (>= offset start) (<= offset end) (>= depth best-depth))
+              (source-form-at-helper (cdr spans) offset span depth)
+              (source-form-at-helper (cdr spans) offset best best-depth))))))
+
+(define (source-form-at source offset)
+  (source-form-at-helper (source-spans source) offset nil -1))
+
+; ============================ STRUCTURAL TREE ============================
+
+(define (source-span-start span) (nth 0 span))
+(define (source-span-end span) (nth 1 span))
+(define (source-span-depth span) (nth 2 span))
+
+(define (source-node-start node) (nth 0 node))
+(define (source-node-end node) (nth 1 node))
+(define (source-node-depth node) (nth 2 node))
+(define (source-node-text node) (nth 3 node))
+(define (source-node-children node) (nth 4 node))
+
+(define (source-node-list? node)
+  (let ((text (source-node-text node)))
+    (and (> (string-byte-length text) 0)
+         (equal? (string-byte-take text 1) "("))))
+
+(define (source-node-text-at source start end)
+  (string-byte-take (string-byte-drop source start) (- end start)))
+
+(define (source-parse-subtree source span rest)
+  (let ((start (source-span-start span))
+        (end (source-span-end span))
+        (depth (source-span-depth span)))
+    (let ((text (source-node-text-at source start end)))
+      (let ((parsed (source-parse-children source rest depth end nil)))
+        (let ((children (car parsed))
+              (remaining (nth 1 parsed)))
+          (list (list start end depth text children) remaining))))))
+
+(define (source-parse-children source spans parent-depth parent-end acc)
+  (if (null? spans)
+      (list (reverse acc) spans)
+      (let ((span (car spans)))
+        (if (not (< (source-span-start span) parent-end))
+            (list (reverse acc) spans)
+            (if (and (= (source-span-depth span) (+ parent-depth 1))
+                     (<= (source-span-end span) parent-end))
+                (let ((parsed (source-parse-subtree source span (cdr spans))))
+                  (source-parse-children source (nth 1 parsed)
+                    parent-depth parent-end (cons (car parsed) acc)))
+                (source-parse-children source (cdr spans)
+                  parent-depth parent-end acc))))))
+
+(define (source-parse-top source spans acc)
+  (if (null? spans)
+      (reverse acc)
+      (let ((span (car spans)))
+        (let ((parsed (source-parse-subtree source span (cdr spans))))
+          (source-parse-top source (nth 1 parsed) (cons (car parsed) acc))))))
+
+(define (source-tree source)
+  (source-parse-top source (source-spans source) nil))
+
+(define (source-node-contains? node offset)
+  (and (>= offset (source-node-start node))
+       (<= offset (source-node-end node))))
+
+(define (source-node-at-list nodes offset best)
+  (if (null? nodes)
+      best
+      (let ((node (car nodes)))
+        (if (source-node-contains? node offset)
+            (source-node-at-list (source-node-children node) offset
+              (source-node-at-list (cdr nodes) offset node))
+            (source-node-at-list (cdr nodes) offset best)))))
+
+(define (source-node-at source offset)
+  (source-node-at-list (source-tree source) offset nil))
+
+(define (source-node-parent-helper nodes offset best)
+  (if (null? nodes)
+      best
+      (let ((node (car nodes)))
+        (if (source-node-contains? node offset)
+            (if (null? (source-node-at-list (source-node-children node) offset nil))
+                best
+                (source-node-parent-helper (source-node-children node) offset node))
+            (source-node-parent-helper (cdr nodes) offset best)))))
+
+(define (source-node-parent source offset)
+  (source-node-parent-helper (source-tree source) offset nil))
+
+(define (source-node-index nodes target index)
+  (cond
+    ((null? nodes) nil)
+    ((equal? (source-node-start (car nodes)) (source-node-start target)) index)
+    (else (source-node-index (cdr nodes) target (+ index 1)))))
+
+(define (source-sibling-nodes source node)
+  (if (null? node)
+      nil
+      (let ((offset (source-node-start node)))
+        (let ((parent (source-node-parent source offset)))
+          (if (null? parent)
+              (source-tree source)
+              (source-node-children parent))))))
+
+(define (source-node-next-sibling source node)
+  (let ((siblings (source-sibling-nodes source node)))
+    (let ((index (source-node-index siblings node 0)))
+      (if (or (not (integer? index))
+              (>= (+ index 1) (length siblings)))
+          nil
+          (nth (+ index 1) siblings)))))
+
+(define (source-node-previous-sibling source node)
+  (let ((siblings (source-sibling-nodes source node)))
+    (let ((index (source-node-index siblings node 0)))
+      (if (or (not (integer? index)) (<= index 0))
+          nil
+          (nth (- index 1) siblings)))))
+
+(define (source-replace-node source node expression)
+  (source-replace-span source (source-node-start node)
+    (source-node-end node) expression))
+
+(define (source-delete-node source node)
+  (source-delete-span source (source-node-start node) (source-node-end node)))
+
+(define (source-insert-node-after source node expression)
+  (source-replace-span source (source-node-end node) (source-node-end node)
+    (string-append " " expression)))
+
+; 1-based line and character column for a byte offset.
+(define (source-line-column-loop text target position line column)
+  (if (>= position target)
+      (list line column)
+      (let ((ch (string-utf8-first-char (string-byte-drop text position))))
+        (if (equal? ch "\n")
+            (source-line-column-loop text target (+ position 1) (+ line 1) 1)
+            (source-line-column-loop text target
+              (+ position (string-byte-length ch)) line (+ column 1))))))
+
+(define (source-line-column source offset)
+  (let ((limit (string-byte-length source)))
+    (let ((clamped (if (< offset 0) 0 (if (> offset limit) limit offset))))
+      (source-line-column-loop source clamped 0 1 1))))

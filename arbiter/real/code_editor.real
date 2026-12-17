@@ -1,0 +1,291 @@
+; Each editor step is (choice-id source-token). Parentheses and atom types
+; determine the grammar for the next slot; the host supplies literal text.
+(load-file "arbiter/real/syntax.real")
+
+; Word choices come from the shared syntax metadata plus literal placeholders.
+(define code-editor-words (syntax-word-list))
+
+(define (code-editor-ids steps)
+  (map (lambda (step) (car step)) steps))
+
+(define (code-editor-depth-from ids depth)
+  (if (null? ids)
+      depth
+      (code-editor-depth-from
+        (cdr ids)
+        (if (equal? (car ids) "(")
+            (+ depth 1)
+            (if (equal? (car ids) ")") (- depth 1) depth)))))
+
+(define (code-editor-finished? ids)
+  (and (not (null? ids)) (= (code-editor-depth-from ids 0) 0)))
+
+(define (code-editor-frames steps frames)
+  (if (null? steps)
+      frames
+      (let ((step (car steps)) (id (car (car steps))))
+        (cond
+          ((equal? id "(") (code-editor-frames (cdr steps) (cons nil frames)))
+          ((equal? id ")")
+           (code-editor-frames (cdr steps)
+             (if (or (null? frames) (null? (cdr frames)))
+                 nil
+                 (cons (cons (list "expression"
+                                   (if (and (equal? (code-editor-head (car (cdr frames))) "cond")
+                                            (not (null? (car frames)))
+                                            (equal? (nth 1 (car (reverse (car frames)))) "else"))
+                                       "else" ""))
+                             (car (cdr frames)))
+                       (cdr (cdr frames))))))
+          (else
+            (code-editor-frames (cdr steps)
+              (if (null? frames) nil
+                  (cons (cons step (car frames)) (cdr frames)))))))))
+
+(define (code-editor-head frame)
+  (if (null? frame) "" (nth 1 (car (reverse frame)))))
+
+(define (code-editor-data-frame? frame)
+  (let ((head (code-editor-head frame)))
+    (or (equal? head "quote") (equal? head "quasiquote"))))
+
+(define (code-editor-data-context? frames)
+  (if (null? frames)
+      #f
+      (or (code-editor-data-frame? (car frames))
+          (code-editor-data-context? (cdr frames)))))
+
+(define (code-editor-frame-role frames)
+  (if (or (null? frames) (null? (cdr frames)))
+      "call"
+      (let ((parent (nth 1 frames)))
+        (let ((head (code-editor-head parent)) (args (- (length parent) 1)))
+          (cond
+            ((and (= args 0) (equal? head "lambda")) "parameters")
+            ((and (= args 0) (equal? head "define")) "header")
+            ((and (= args 0) (equal? head "let")) "bindings")
+            ((and (= args 0) (equal? head "let*")) "bindings")
+            ((and (= args 0) (equal? head "letrec")) "bindings")
+            ((and (= args 0) (equal? head "letrec*")) "bindings")
+            ((equal? head "cond") "clause")
+            ((and (not (null? (cdr (cdr frames))))
+                  (or (equal? (code-editor-head (nth 2 frames)) "let")
+                      (equal? (code-editor-head (nth 2 frames)) "let*")
+                      (equal? (code-editor-head (nth 2 frames)) "letrec")
+                      (equal? (code-editor-head (nth 2 frames)) "letrec*"))
+                  (= (length (nth 2 frames)) 1)) "binding")
+            (else "call"))))))
+
+(define (code-editor-data-value? id)
+  (and (not (equal? id ")"))
+       (not (equal? id "define")) (not (equal? id "define-persistent"))
+       (not (equal? id "define-macro")) (not (equal? id "defmacro"))
+       (not (equal? id "if")) (not (equal? id "lambda"))
+       (not (equal? id "quote")) (not (equal? id "quasiquote"))
+       (not (equal? id "let*")) (not (equal? id "letrec"))
+       (not (equal? id "letrec*")) (not (equal? id "set!"))))
+
+(define (code-editor-role-allows? role frame id)
+  (let ((count (length frame)))
+    (cond
+      ((equal? role "parameters") (or (equal? id "name") (equal? id ")")))
+      ((equal? role "header")
+       (or (equal? id "name") (and (> count 0) (equal? id ")"))))
+      ((equal? role "bindings") (or (equal? id "(") (equal? id ")")))
+      ((equal? role "binding")
+       (cond ((= count 0) (equal? id "name"))
+             ((= count 1) (code-editor-data-value? id))
+             (else (equal? id ")"))))
+      ((equal? role "clause")
+       (if (< count 2) (code-editor-data-value? id) (equal? id ")")))
+      (else #f))))
+
+(define (code-editor-numeric-head? head)
+  (or (equal? head "+") (equal? head "-") (equal? head "*")
+      (equal? head "/") (equal? head "=") (equal? head "<") (equal? head ">")))
+
+(define (code-editor-min-args head known)
+  (if known
+      (syntax-min-args head)
+      (if (or (equal? head "quote") (equal? head "quasiquote")
+              (equal? head "unquote") (equal? head "unquote-splicing"))
+          1
+          (if (or (equal? head "not") (equal? head "-") (equal? head "/"))
+              1
+              0))))
+
+(define (code-editor-max-args head frame known)
+  (cond
+    ((and (or (equal? head "define") (equal? head "define-macro")
+              (equal? head "defmacro"))
+          (> (length frame) 1)
+          (not (equal? (car (nth 1 (reverse frame))) "expression"))) 2)
+    ((equal? head "if") 3)
+    ((not known) -1)
+    (else (syntax-max-args head))))
+
+(define (code-editor-context-allows? frames id)
+  (if (null? frames)
+      (not (equal? id ")"))
+      (if (code-editor-data-context? (cdr frames))
+          #t
+          (let ((frame (car frames)) (role (code-editor-frame-role frames)))
+            (if (not (equal? role "call"))
+                (code-editor-role-allows? role frame id)
+                (if (null? frame)
+                (or (equal? id ")") (equal? id "(") (equal? id "name")
+                    (and (not (equal? id "number")) (not (equal? id "text"))
+                         (not (equal? id "#t")) (not (equal? id "#f"))
+                         (not (equal? id "nil"))))
+                (let ((head (code-editor-head frame)) (args (- (length frame) 1))
+                      (known (not (equal? (car (car (reverse frame))) "name"))))
+                  (let ((maximum (code-editor-max-args head frame known)))
+                    (cond
+                      ((equal? id ")") (>= args (code-editor-min-args head known)))
+                      ((and (>= maximum 0) (>= args maximum)) #f)
+                      ((or (equal? head "quote") (equal? head "quasiquote")) #t)
+                      ((equal? head "cond")
+                       (and (equal? id "(")
+                            (not (and (> args 0)
+                                      (equal? (nth 1 (car frame)) "else")))))
+                      ((and (= args 0) (equal? head "define-persistent"))
+                       (equal? id "name"))
+                      ((and (= args 0) (or (equal? head "define")
+                                           (equal? head "define-macro")
+                                           (equal? head "defmacro")))
+                       (or (equal? id "name") (equal? id "(")))
+                      ((and (= args 0) (equal? head "set!"))
+                       (equal? id "name"))
+                      ((and (= args 0) (or (equal? head "lambda") (equal? head "let")
+                                           (equal? head "let*") (equal? head "letrec")
+                                           (equal? head "letrec*")))
+                       (or (equal? id "(") (equal? id "nil")))
+                      ((and known (code-editor-numeric-head? head))
+                       (or (equal? id "number") (equal? id "name") (equal? id "(")))
+                      ((and known (or (equal? head "map") (equal? head "filter")) (= args 0))
+                       (and (not (equal? id "number")) (not (equal? id "text"))
+                            (not (equal? id "#t")) (not (equal? id "#f"))
+                            (not (equal? id "nil")) (not (equal? id "define"))
+                            (not (equal? id "define-persistent")) (not (equal? id "if"))
+                            (not (equal? id "lambda")) (not (equal? id "quote"))))
+                      ((and known (or (equal? head "car") (equal? head "cdr")
+                                      (and (or (equal? head "map") (equal? head "filter"))
+                                           (= args 1))))
+                       (or (equal? id "nil") (equal? id "name") (equal? id "(")))
+                      ((and known (or (equal? head "entity-create")
+                                      (and (or (equal? head "entity-get") (equal? head "entity-set"))
+                                           (= args 1))))
+                       (or (equal? id "text") (equal? id "name") (equal? id "(")))
+                      ((and known (or (equal? head "entity-get") (equal? head "entity-set"))
+                            (= args 0))
+                       (or (equal? id "name") (equal? id "(")))
+                      ((or (equal? id "define") (equal? id "define-persistent")
+                           (equal? id "define-macro") (equal? id "defmacro")
+                           (equal? id "if") (equal? id "lambda") (equal? id "quote")
+                           (equal? id "quasiquote") (equal? id "let*")
+                           (equal? id "letrec") (equal? id "letrec*")
+                           (equal? id "set!"))
+                       #f)
+                      (else #t))))))))))
+
+(define (code-editor-rule-words words prefix frames finished)
+  (if (null? words)
+      nil
+      (let ((id (car (car words))))
+        (if (if finished
+                (equal? id "@end")
+                (and (not (equal? id "@end"))
+                     (code-editor-context-allows? frames id)))
+            (cons (list (length prefix) id nil)
+                  (code-editor-rule-words (cdr words) prefix frames finished))
+            (code-editor-rule-words (cdr words) prefix frames finished)))))
+
+(define (code-editor-slot-rules prefix)
+  (code-editor-rule-words code-editor-words prefix (code-editor-frames prefix nil)
+                          (code-editor-finished? (code-editor-ids prefix))))
+
+(define (code-editor-check-from prefix remaining)
+  (if (null? remaining)
+      #t
+      (let ((step (car remaining)))
+        (let ((id (car step)) (token (nth 1 step)))
+          (let ((word (ip-find-word code-editor-words id))
+                (frames (code-editor-frames prefix nil))
+                (ids (code-editor-ids prefix)))
+            (if (not (code-editor-token-allowed-in-frames? frames id token))
+                (error "Code editor: duplicate parameter name") nil)
+            (if (and (not (null? word)) (not (equal? id "@end"))
+                     (not (code-editor-finished? ids))
+                     (code-editor-context-allows? frames id)
+                     (ip-allowed? (list (list (length prefix) id nil)) ids nil word))
+                (code-editor-check-from (append prefix (list step)) (cdr remaining))
+                (error "Code editor: invalid or stale selection")))))))
+
+(define (code-editor-check steps)
+  (begin
+    (ip-validate code-editor-words nil)
+    (code-editor-check-from nil steps)))
+
+(define (code-editor-options steps)
+  (begin
+    (code-editor-check steps)
+    (let ((rules (code-editor-slot-rules steps)) (ids (code-editor-ids steps)))
+      (filter (lambda (word)
+                (and (not (equal? (car word) "@end"))
+                     (ip-allowed? rules ids nil word)))
+              code-editor-words))))
+
+(define (code-editor-complete? steps)
+  (begin
+    (code-editor-check steps)
+    (ip-allowed? (code-editor-slot-rules steps) (code-editor-ids steps) nil
+                 (ip-find-word code-editor-words "@end"))))
+
+(define (code-editor-has-name? steps name)
+  (if (null? steps)
+      #f
+      (or (equal? (nth 1 (car steps)) name)
+          (code-editor-has-name? (cdr steps) name))))
+
+(define (code-editor-token-allowed-in-frames? frames id token)
+  (let ((role (code-editor-frame-role frames)))
+    (if (and (not (code-editor-data-context? frames))
+             (equal? id "name")
+             (or (equal? role "parameters") (equal? role "header")))
+        (let ((items (reverse (car frames))))
+          (not (code-editor-has-name?
+                 (if (equal? role "header") (if (null? items) nil (cdr items)) items)
+                 token)))
+        #t)))
+
+(define (code-editor-token-allowed? steps id token)
+  (code-editor-token-allowed-in-frames? (code-editor-frames steps nil) id token))
+
+(define (code-editor-add steps id token)
+  (begin
+    (code-editor-check steps)
+    (if (not (code-editor-token-allowed? steps id token))
+        (error "Code editor: duplicate parameter name") nil)
+    (let ((word (ip-find-word code-editor-words id)))
+      (if (and (not (null? word)) (not (equal? id "@end"))
+               (ip-allowed? (code-editor-slot-rules steps) (code-editor-ids steps) nil word))
+          (append steps (list (list id token)))
+          (error "Code editor: invalid or stale selection")))))
+
+(define (code-editor-back steps)
+  (if (null? steps)
+      (error "Code editor: no step to remove")
+      (reverse (cdr (reverse steps)))))
+
+(define (code-editor-source-from steps previous)
+  (if (null? steps)
+      ""
+      (let ((id (car (car steps))) (token (nth 1 (car steps))))
+        (string-append
+          (if (or (equal? previous "") (equal? previous "(") (equal? id ")"))
+              "" " ")
+          token
+          (code-editor-source-from (cdr steps) id)))))
+
+(define (code-editor-source steps)
+  (code-editor-source-from steps ""))

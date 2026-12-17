@@ -1,0 +1,92 @@
+; Reusable search bar + case-insensitive filtering helpers in REAL.
+; Load input.real, ui.real, text-ui.real and editable-field.real first.
+; The caller routes key presses and on-text-input events to the focused bar.
+
+(define (sbar-create max-bytes)
+  (let ((bar (entity-create "search-bar")))
+    (entity-set bar "field"
+      (edit-field "" max-bytes
+        (lambda (text) (<= (string-byte-length text) max-bytes))))
+    (entity-set bar "focused" #f)
+    bar))
+
+(define (sbar-field bar) (entity-get bar "field"))
+(define (sbar-text bar) (edit-text (sbar-field bar)))
+(define (sbar-set-text bar text) (edit-set-text (sbar-field bar) text))
+(define (sbar-clear bar) (edit-set-text (sbar-field bar) ""))
+(define (sbar-focused? bar) (entity-get bar "focused"))
+
+(define (sbar-set-focus bar focused)
+  (entity-set bar "focused" focused)
+  (input-text-mode focused)
+  focused)
+
+(define (sbar-handle-key bar key)
+  (if (sbar-focused? bar)
+      (edit-handle-key (sbar-field bar) key)
+      #f))
+
+(define (sbar-handle-text bar text)
+  (if (sbar-focused? bar)
+      (edit-handle-text (sbar-field bar) text)
+      #f))
+
+(define (sbar-click bar x width scale mx)
+  (if (sbar-focused? bar)
+      (let ((offset (edit-hit-offset (sbar-field bar) x width scale mx)))
+        (edit-select (sbar-field bar) offset offset))
+      nil))
+
+(define (sbar-draw bar x y width height scale bg fg placeholder)
+  (let ((focused (sbar-focused? bar))
+        (field (sbar-field bar)))
+    (renderer-draw-rect x y width height
+      (nth 0 bg) (nth 1 bg) (nth 2 bg) 255 1)
+    (let ((text (sbar-text bar)))
+      (if (and (= (string-byte-length text) 0) (not focused))
+          (ui-draw-colored-text placeholder (+ x 8)
+            (+ y (/ (- height (line-height scale)) 2))
+            (nth 0 fg) (nth 1 fg) (nth 2 fg) 255 scale)
+          (let ((visible (edit-visible field (- width 16) scale)))
+            (let ((shown (nth 1 visible))
+                  (start (car visible)))
+              (ui-draw-colored-text shown (+ x 8)
+                (+ y (/ (- height (line-height scale)) 2))
+                (nth 0 fg) (nth 1 fg) (nth 2 fg) 255 scale)
+              (if focused
+                  (let ((caret (- (entity-get field "caret") start)))
+                    (renderer-draw-rect
+                      (+ x 8 (string-width (string-take shown caret) scale))
+                      (+ y 5) 2 (- height 10)
+                      (nth 0 fg) (nth 1 fg) (nth 2 fg) 255 1)
+                    nil)
+                  nil)))))))
+
+(define (sbar-lower-cp cp)
+  (if (and (>= cp 65) (<= cp 90)) (+ cp 32) cp))
+
+(define (sbar-lower-list text)
+  (map sbar-lower-cp (string-utf8-codepoints text)))
+
+(define (sbar-prefix? needle haystack)
+  (cond
+    ((null? needle) #t)
+    ((null? haystack) #f)
+    ((= (car needle) (car haystack))
+     (sbar-prefix? (cdr needle) (cdr haystack)))
+    (else #f)))
+
+(define (sbar-substring? needle haystack)
+  (cond
+    ((null? needle) #t)
+    ((null? haystack) #f)
+    ((sbar-prefix? needle haystack) #t)
+    (else (sbar-substring? needle (cdr haystack)))))
+
+(define (sbar-match? query text)
+  (if (= (string-byte-length query) 0)
+      #t
+      (sbar-substring? (sbar-lower-list query) (sbar-lower-list text))))
+
+(define (sbar-filter query items label-fn)
+  (filter (lambda (item) (sbar-match? query (label-fn item))) items))

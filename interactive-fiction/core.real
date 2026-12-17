@@ -1,0 +1,176 @@
+; Reusable inverse-parser action controller.
+; Actions are (id label arity target-predicate handler); arity is 0 or 1.
+; Targets are (id label). Predicates take (world target-id); handlers take
+; the same arguments and return a message. The story owns the world.
+
+(define (if-find id records)
+  (if (null? records)
+      nil
+      (if (equal? id (car (car records)))
+          (car records)
+          (if-find id (cdr records)))))
+
+(define (if-reserved-id? id)
+  (or (equal? id "@end") (equal? id "@execute") (equal? id "@back")))
+
+(define (if-valid-actions actions)
+  (if (null? actions)
+      #t
+      (let ((action (car actions)))
+        (if (and (= (length action) 5)
+                 (string? (nth 0 action)) (string? (nth 1 action))
+                 (not (if-reserved-id? (nth 0 action))) (integer? (nth 2 action))
+                 (or (= (nth 2 action) 0) (= (nth 2 action) 1))
+                 (callable? (nth 3 action)) (callable? (nth 4 action))
+                 (null? (if-find (car action) (cdr actions))))
+            (if-valid-actions (cdr actions))
+            (error "Interactive fiction: invalid action")))))
+
+(define (if-valid-targets targets actions)
+  (if (null? targets)
+      #t
+      (let ((target (car targets)))
+        (if (and (= (length target) 2)
+                 (string? (nth 0 target)) (string? (nth 1 target))
+                 (not (if-reserved-id? (nth 0 target)))
+                 (null? (if-find (car target) actions))
+                 (null? (if-find (car target) (cdr targets))))
+            (if-valid-targets (cdr targets) actions)
+            (error "Interactive fiction: invalid target")))))
+
+(define (if-target-available? action world targets)
+  (if (null? targets)
+      #f
+      (or ((nth 3 action) world (car (car targets)))
+          (if-target-available? action world (cdr targets)))))
+
+(define (if-action-word action targets)
+  (list (nth 0 action) (nth 1 action)
+        (lambda (sentence world)
+          (if (= (nth 2 action) 0)
+              ((nth 3 action) world "")
+              (if-target-available? action world targets)))))
+
+(define (if-target-word target actions)
+  (list (nth 0 target) (nth 1 target)
+        (lambda (sentence world)
+          (let ((action (if-find (car sentence) actions)))
+            (and action ((nth 3 action) world (car target)))))))
+
+(define (if-words actions targets all-targets)
+  (append (map (lambda (action) (if-action-word action all-targets)) actions)
+          (map (lambda (target) (if-target-word target actions)) targets)
+          (list (list "@end" "Do it" nil))))
+
+(define (if-target-rules action targets)
+  (if (null? targets)
+      nil
+      (cons (list 1 (car (car targets)) (list (list 0 (car action))))
+            (if-target-rules action (cdr targets)))))
+
+(define (if-action-rules action targets active)
+  (append (list (list 0 (car action) nil))
+          (if (= (nth 2 action) 0)
+              (list (list 1 "@end" (list (list 0 (car action)))))
+              (if (equal? (car action) active)
+                  (append (if-target-rules action targets)
+                          (list (list 2 "@end" (list (list 0 (car action))))))
+                  nil))))
+
+(define (if-rules actions targets active)
+  (if (null? actions)
+      nil
+      (append (if-action-rules (car actions) targets active)
+              (if-rules (cdr actions) targets active))))
+
+; Only build target rules for the current action. This keeps grammar validation
+; bounded by the current menu rather than all action/target combinations.
+(define (if-prepare controller)
+  (let ((actions (entity-get controller "actions"))
+        (targets (entity-get controller "targets"))
+        (world (entity-get controller "world"))
+        (sentence (entity-get controller "sentence")))
+    (let ((action (if (null? sentence) nil (if-find (car sentence) actions))))
+      (let ((available
+              (if (and action (= (nth 2 action) 1))
+                  (filter (lambda (target) ((nth 3 action) world (car target))) targets)
+                  nil)))
+        (entity-set controller "words" (if-words actions available targets))
+        (entity-set controller "rules"
+          (if-rules actions available (if action (car action) "")))))))
+
+(define (if-controller world actions targets)
+  (begin
+    (if-valid-actions actions)
+    (if-valid-targets targets actions)
+    (let ((controller (entity-create "interactive-fiction-controller")))
+      (entity-set controller "world" world)
+      (entity-set controller "actions" actions)
+      (entity-set controller "targets" targets)
+      (entity-set controller "sentence" nil)
+      (entity-set controller "selected" 0)
+      (if-prepare controller)
+      (ip-validate (entity-get controller "words") (entity-get controller "rules"))
+      controller)))
+
+(define (if-refresh controller)
+  (begin
+    (if-prepare controller)
+    (let ((sentence (ip-refresh (entity-get controller "words")
+                                (entity-get controller "rules")
+                                (entity-get controller "sentence")
+                                (entity-get controller "world"))))
+      (if (not (equal? sentence (entity-get controller "sentence")))
+          (begin
+            (entity-set controller "sentence" sentence)
+            (if-prepare controller)
+            (ip-validate (entity-get controller "words") (entity-get controller "rules"))))
+      sentence)))
+
+; Entries are (id label), including the explicit execute/back controls.
+(define (if-options-refreshed controller sentence)
+    (let ((words (entity-get controller "words"))
+          (rules (entity-get controller "rules"))
+          (world (entity-get controller "world")))
+      (append (map (lambda (word) (list (nth 0 word) (nth 1 word)))
+                   (ip-options-refreshed words rules sentence world))
+              (if (ip-complete-refreshed? words rules sentence world)
+                  (list (list "@execute" "Do it")) nil)
+              (if (null? sentence) nil (list (list "@back" "Back"))))))
+
+(define (if-options controller)
+  (if-options-refreshed controller (if-refresh controller)))
+
+(define (if-command-text-refreshed controller sentence)
+  (if (null? sentence) "Choose an action"
+      (ip-sentence-text (entity-get controller "words") sentence)))
+
+; Refresh once for the options and label belonging to the same menu.
+(define (if-menu controller)
+  (let ((sentence (if-refresh controller)))
+    (list (if-options-refreshed controller sentence)
+          (if-command-text-refreshed controller sentence))))
+
+(define (if-choose controller id)
+  (let ((sentence (if-refresh controller)))
+   (let ((words (entity-get controller "words"))
+         (rules (entity-get controller "rules"))
+         (world (entity-get controller "world")))
+    (cond
+      ((equal? id "@back")
+       (if (null? sentence)
+           (error "Interactive fiction: nothing to undo")
+           (entity-set controller "sentence" (reverse (cdr (reverse sentence))))))
+      ((equal? id "@execute")
+       (if (ip-complete-refreshed? words rules sentence world)
+           (let ((action (if-find (car sentence) (entity-get controller "actions"))))
+             (let ((message ((nth 4 action) world
+                             (if (= (length sentence) 2) (nth 1 sentence) ""))))
+               (entity-set controller "sentence" nil)
+               message))
+           (error "Interactive fiction: incomplete action")))
+      (else
+        (entity-set controller "sentence" (ip-select-refreshed words rules sentence world id)))))))
+
+(define (if-command-text controller)
+  (if-command-text-refreshed controller (if-refresh controller)))

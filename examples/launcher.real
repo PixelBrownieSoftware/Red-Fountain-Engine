@@ -1,0 +1,83 @@
+; REAL project browser. The global inverse-parser command overlay is available
+; here and in every launched project with the configurable command-menu action.
+
+(load-file "arbiter/real/ui.real")
+(load-file "examples/lib/text-ui.real")
+(load-file "examples/config/projects.real")
+
+(define (strip-suffix text suffix)
+  (let ((text-length (string-byte-length text))
+        (suffix-length (string-byte-length suffix)))
+    (if (and (>= text-length suffix-length)
+             (equal? (string-byte-drop text (- text-length suffix-length)) suffix))
+        (string-byte-take text (- text-length suffix-length))
+        text)))
+
+(define (strip-prefix text prefix)
+  (let ((prefix-length (string-byte-length prefix)))
+    (if (and (>= (string-byte-length text) prefix-length)
+             (equal? (string-byte-take text prefix-length) prefix))
+        (string-byte-drop text prefix-length)
+        text)))
+
+(define (humanize-project-name text)
+  (if (= (string-byte-length text) 0)
+      ""
+      (let ((ch (string-utf8-first-char text))
+            (rest (string-utf8-rest text)))
+        (string-append (if (equal? ch "_") " " ch)
+                       (humanize-project-name rest)))))
+
+(define (project-label filename)
+  (let ((title (engine-project-title filename)))
+    (if title
+        title
+        (if (equal? filename "character-editor/main.real")
+            "Character appearance editor"
+            (humanize-project-name
+              (strip-suffix (strip-prefix filename "examples/game/") ".real"))))))
+
+(define launcher (entity-create "launcher"))
+(entity-set launcher "selected" 0)
+(entity-set launcher "status" "F1 opens the global command prompt")
+
+(define (project-menu)
+  (list "Choose a project"
+        (map project-label (engine-project-files))))
+
+(define (launch-project-index index)
+  (let ((path (nth index (engine-project-files))))
+    (if path (engine-launch-project path) nil)))
+
+(define (launcher-key-matches? action key)
+  (equal? key (engine-keybinding-find action engine-keybindings)))
+
+(define (on-key-pressed key)
+  (let ((count (length (engine-project-files))))
+    (if (launcher-key-matches? "menu-up" key)
+        (entity-set launcher "selected"
+          (ui-menu-move (entity-get launcher "selected") count "up")))
+    (if (launcher-key-matches? "menu-down" key)
+        (entity-set launcher "selected"
+          (ui-menu-move (entity-get launcher "selected") count "down")))
+    (if (launcher-key-matches? "menu-confirm" key)
+        (launch-project-index (entity-get launcher "selected")))))
+
+(define (on-mouse-move mx my)
+  (let ((hit (ui-menu-hit (project-menu) 40 150 800 34 1 mx my)))
+    (if hit (entity-set launcher "selected" hit))))
+
+(define (on-mouse-button-pressed button mx my)
+  (if (= button MOUSE-LEFT)
+      (let ((hit (ui-menu-hit (project-menu) 40 150 800 34 1 mx my)))
+        (if hit (launch-project-index hit)))))
+
+(define (update) nil)
+
+(define (render)
+  (ui-draw-label 40 40 "RedenFountain — projects" 800 32 "left" 1 #f)
+  (ui-draw-label 40 90 "Click or Enter opens. F1 opens commands anywhere."
+                 1180 24 "left" 1 #f)
+  (ui-draw-menu (project-menu) (entity-get launcher "selected")
+                40 150 800 34 1)
+  (ui-draw-label 40 650 (entity-get launcher "status") 1180 24 "left" 1 #f))

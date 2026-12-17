@@ -1,0 +1,104 @@
+; Reusable deterministic dream primitives: hashing, seeded sampling and
+; continuous mood vectors. No engine RNG state is used, so a dream is
+; reproducible from its seed parts.
+
+; ---------------------------------------------------------------- deterministic hash
+
+(define (dreams-mod value divisor)
+  (- value (* (floor (/ value divisor)) divisor)))
+
+(define (dreams-hash-string text)
+  (dreams-hash-codepoints (string-utf8-codepoints text) 5381))
+
+(define (dreams-hash-codepoints codepoints hash)
+  (if (null? codepoints)
+      hash
+      (dreams-hash-codepoints (cdr codepoints)
+        (dreams-mod (+ (* hash 33) (car codepoints)) 2147483647))))
+
+(define (dreams-part-string value)
+  (if (string? value) value (write-to-string value)))
+
+; Hash a list of string/number parts into a stable non-negative seed.
+(define (dreams-seed-parts parts)
+  (dreams-seed-loop parts 2166136261))
+
+(define (dreams-seed-loop parts hash)
+  (if (null? parts)
+      (dreams-mod hash 2147483647)
+      (dreams-seed-loop (cdr parts)
+        (dreams-mod
+          (+ (* hash 65599) (dreams-hash-string (dreams-part-string (car parts))))
+          2147483647))))
+
+(define (dreams-mix seed salt)
+  (let ((base (dreams-mod (+ seed salt 17) 2147483647)))
+    (dreams-mod (+ (* base 48271) 12345) 2147483647)))
+
+(define (dreams-next seed)
+  (dreams-mix seed 0))
+
+(define (dreams-index seed salt count)
+  (if (<= count 0)
+      0
+      (dreams-mod (dreams-mix seed salt) count)))
+
+(define (dreams-chance seed salt)
+  (/ (dreams-mod (dreams-mix seed salt) 10000) 10000))
+
+(define (dreams-pick seed salt items)
+  (if (null? items)
+      nil
+      (nth (dreams-index seed salt (length items)) items)))
+
+(define (dreams-signed seed salt)
+  (- (* 2 (dreams-chance seed salt)) 1))
+
+; ---------------------------------------------------------------- continuous mood
+
+; Mood vector: (domestic urban warm familiar), each a float in [-1, 1].
+; domestic: -1 wild / +1 domestic
+; urban:    -1 natural / +1 urban
+; warm:     -1 cold / +1 warm
+; familiar: -1 uncanny / +1 familiar
+
+(define (dreams-clamp value)
+  (cond ((< value -1) -1)
+        ((> value 1) 1)
+        (else value)))
+
+(define (dreams-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (dreams-proper-list? (cdr value)))
+        (else #f)))
+
+(define (dreams-mood-valid? mood)
+  (and (dreams-proper-list? mood)
+       (= (length mood) 4)
+       (number? (nth 0 mood))
+       (number? (nth 1 mood))
+       (number? (nth 2 mood))
+       (number? (nth 3 mood))))
+
+(define (dreams-mood domestic urban warm familiar)
+  (list (dreams-clamp domestic)
+        (dreams-clamp urban)
+        (dreams-clamp warm)
+        (dreams-clamp familiar)))
+
+(define (dreams-mood-axis mood index)
+  (dreams-clamp (nth index mood)))
+
+(define (dreams-mood-shift mood deltas)
+  (dreams-mood
+    (+ (nth 0 mood) (nth 0 deltas))
+    (+ (nth 1 mood) (nth 1 deltas))
+    (+ (nth 2 mood) (nth 2 deltas))
+    (+ (nth 3 mood) (nth 3 deltas))))
+
+(define (dreams-mood-from-seed seed)
+  (dreams-mood
+    (dreams-signed seed 1)
+    (dreams-signed seed 2)
+    (dreams-signed seed 3)
+    (dreams-signed seed 4)))

@@ -1,0 +1,322 @@
+; Platform-independent widget models. A host renders and routes events.
+; Button descriptions are (id label), matching the structured editor's menu.
+(define (ui-button id label)
+  (if (string? id)
+      (if (string? label) (list id label) (error "UI button label must be text"))
+      (error "UI button id must be text")))
+
+(define (ui-menu-move selected count direction)
+  (if (or (equal? direction "up") (equal? direction "down"))
+      (if (<= count 0) 0
+          (if (equal? direction "up")
+              (if (= selected 0) (- count 1) (- selected 1))
+              (if (= (+ selected 1) count) 0 (+ selected 1))))
+      (error "UI menu direction must be up or down")))
+
+(define (ui-menu-clamp selected count)
+  (if (<= count 0) 0
+      (if (< selected 0) 0 (if (>= selected count) (- count 1) selected))))
+
+; Text fields are immutable (text max-bytes) values; nil from insert means full.
+; Backspace removes one UTF-8 code point, not an entire grapheme cluster.
+(define (ui-text-field max-bytes)
+  (if (integer? max-bytes)
+      (if (>= max-bytes 0) (list "" max-bytes) (error "UI field limit must be nonnegative"))
+      (error "UI field limit must be an integer")))
+
+(define (ui-text-clear field)
+  (list "" (nth 1 field)))
+
+(define (ui-text-insert field text)
+  (begin
+    (string-utf8-pop text)
+    (if (> (+ (string-byte-length (car field)) (string-byte-length text)) (nth 1 field))
+        nil
+        (list (string-append (car field) text) (nth 1 field)))))
+
+; Backspace removes one Unicode grapheme-like cluster rather than always a
+; single code point. Covers combining marks, variation selectors, emoji
+; modifiers, regional-indicator pairs and ZWJ chains; it is not a full UAX #29
+; implementation and does not handle every script or IME composition.
+(define (ui-combining-cp? cp)
+  (or (and (>= cp 1155) (<= cp 1161))
+      (and (>= cp 1425) (<= cp 1469))
+      (and (>= cp 1471) (<= cp 1479))
+      (and (>= cp 1552) (<= cp 1562))
+      (and (>= cp 1611) (<= cp 1631))
+      (and (>= cp 1648) (<= cp 1648))
+      (and (>= cp 1750) (<= cp 1756))
+      (and (>= cp 768) (<= cp 879))
+      (and (>= cp 6864) (<= cp 6911))
+      (and (>= cp 7616) (<= cp 7679))
+      (and (>= cp 8400) (<= cp 8447))
+      (and (>= cp 12330) (<= cp 12335))
+      (and (>= cp 12441) (<= cp 12442))
+      (and (>= cp 65024) (<= cp 65039))
+      (and (>= cp 65056) (<= cp 65071))
+      (and (>= cp 127995) (<= cp 127999))))
+
+(define (ui-zwj-cp? cp)
+  (= cp 8205))
+
+(define (ui-ri-cp? cp)
+  (and (>= cp 127462) (<= cp 127487)))
+
+(define (ui-cluster-walk cps i)
+  (if (< i 0)
+      0
+      (let ((cp (nth i cps)))
+        (if (or (ui-combining-cp? cp) (ui-zwj-cp? cp) (ui-ri-cp? cp))
+            (ui-cluster-walk cps (- i 1))
+            (if (and (>= i 1) (ui-zwj-cp? (nth (- i 1) cps)))
+                (ui-cluster-walk cps (- i 2))
+                i)))))
+
+(define (ui-cluster-start cps n)
+  (if (<= n 0)
+      0
+      (let ((last (nth (- n 1) cps)))
+        (if (or (ui-combining-cp? last)
+                (ui-zwj-cp? last)
+                (and (>= n 2) (ui-zwj-cp? (nth (- n 2) cps)))
+                (and (>= n 2) (ui-ri-cp? last) (ui-ri-cp? (nth (- n 2) cps))))
+            (if (and (>= n 2) (ui-ri-cp? last) (ui-ri-cp? (nth (- n 2) cps)))
+                (- n 2)
+                (ui-cluster-walk cps (- n 2)))
+            (- n 1)))))
+
+(define (ui-pop-n text n)
+  (if (<= n 0)
+      text
+      (ui-pop-n (string-utf8-pop text) (- n 1))))
+
+(define (ui-text-backspace field)
+  (let ((text (car field)))
+    (let ((cps (string-utf8-codepoints text)))
+      (list (ui-pop-n text (- (length cps) (ui-cluster-start cps (length cps))))
+            (nth 1 field)))))
+
+; Selection is a pair of code-point offsets (start end), end exclusive.
+; It is immutable data; the host owns keyboard/mouse gestures and clipboard.
+(define (ui-selection start end)
+  (if (and (integer? start) (integer? end) (>= start 0) (>= end start))
+      (list start end)
+      (error "UI selection needs ordered nonnegative integer offsets")))
+
+(define (ui-selection-clamp selection char-count)
+  (let ((limit (if (and (integer? char-count) (>= char-count 0)) char-count 0))
+        (start (car selection))
+        (end (car (cdr selection))))
+    (let ((s (ui-menu-clamp start (+ limit 1)))
+          (e (ui-menu-clamp end (+ limit 1))))
+      (if (<= s e) (list s e) (list e s)))))
+
+; Basic HTML-like control models. They contain no SDL/UI objects: REAL owns
+; their values and transitions, and text-ui.real draws them with primitives.
+(define (ui-checkbox-toggle checked)
+  (not checked))
+
+(define (ui-radio-select selected count direction)
+  (if (or (equal? direction "left") (equal? direction "right"))
+      (if (equal? direction "left")
+          (ui-menu-move selected count "up")
+          (ui-menu-move selected count "down"))
+      (error "UI radio direction must be left or right")))
+
+(define (ui-slider-clamp value minimum maximum)
+  (if (< value minimum)
+      minimum
+      (if (> value maximum) maximum value)))
+
+(define (ui-slider-step value minimum maximum step direction)
+  (if (or (<= step 0) (not (or (equal? direction "left")
+                                (equal? direction "right"))))
+      (error "UI slider requires positive step and left/right direction")
+      (ui-slider-clamp
+        (if (equal? direction "left") (- value step) (+ value step))
+        minimum maximum)))
+
+(define (ui-progress-clamp value maximum)
+  (if (<= maximum 0)
+      0
+      (ui-slider-clamp value 0 maximum)))
+
+(define (ui-select-value options selected)
+  (nth selected options))
+
+(define (ui-select-move selected count direction)
+  (if (or (equal? direction "left") (equal? direction "right"))
+      (ui-radio-select selected count direction)
+      (error "UI select direction must be left or right")))
+
+; Dropdown values are immutable (options selected open active) records.
+; options is a nonempty list, selected is the committed index, open is a
+; boolean, and active is the highlighted index while the list is open.
+(define (ui-dropdown options selected)
+  (if (null? options)
+      (error "UI dropdown needs at least one option")
+      (let ((index (ui-menu-clamp selected (length options))))
+        (list options index #f index))))
+
+(define (ui-dropdown-options dropdown)
+  (car dropdown))
+
+(define (ui-dropdown-selected dropdown)
+  (nth 1 dropdown))
+
+(define (ui-dropdown-open? dropdown)
+  (nth 2 dropdown))
+
+(define (ui-dropdown-active dropdown)
+  (nth 3 dropdown))
+
+(define (ui-dropdown-value dropdown)
+  (ui-select-value (ui-dropdown-options dropdown)
+                   (ui-dropdown-selected dropdown)))
+
+(define (ui-dropdown-clamp-index dropdown index)
+  (ui-menu-clamp index (length (ui-dropdown-options dropdown))))
+
+(define (ui-dropdown-open dropdown)
+  (let ((selected (ui-dropdown-selected dropdown)))
+    (list (ui-dropdown-options dropdown) selected #t selected)))
+
+(define (ui-dropdown-close dropdown)
+  (let ((selected (ui-dropdown-selected dropdown)))
+    (list (ui-dropdown-options dropdown) selected #f selected)))
+
+(define (ui-dropdown-toggle dropdown)
+  (if (ui-dropdown-open? dropdown)
+      (ui-dropdown-close dropdown)
+      (ui-dropdown-open dropdown)))
+
+(define (ui-dropdown-move dropdown direction)
+  (if (or (equal? direction "up") (equal? direction "down"))
+      (if (ui-dropdown-open? dropdown)
+          (list (ui-dropdown-options dropdown)
+                (ui-dropdown-selected dropdown)
+                #t
+                (ui-menu-move (ui-dropdown-active dropdown)
+                              (length (ui-dropdown-options dropdown))
+                              direction))
+          dropdown)
+      (error "UI dropdown direction must be up or down")))
+
+(define (ui-dropdown-hover dropdown index)
+  (if (ui-dropdown-open? dropdown)
+      (list (ui-dropdown-options dropdown)
+            (ui-dropdown-selected dropdown)
+            #t
+            (ui-dropdown-clamp-index dropdown index))
+      dropdown))
+
+(define (ui-dropdown-commit dropdown)
+  (if (ui-dropdown-open? dropdown)
+      (let ((active (ui-dropdown-active dropdown)))
+        (list (ui-dropdown-options dropdown) active #f active))
+      dropdown))
+
+(define (ui-dropdown-choose dropdown index)
+  (let ((clamped (ui-dropdown-clamp-index dropdown index)))
+    (list (ui-dropdown-options dropdown) clamped #f clamped)))
+
+(define (ui-dropdown-activate dropdown)
+  (if (ui-dropdown-open? dropdown)
+      (ui-dropdown-commit dropdown)
+      (ui-dropdown-open dropdown)))
+
+(define (ui-dropdown-trigger-height) 32)
+(define (ui-dropdown-row-height) 28)
+
+(define (ui-dropdown-trigger-hit? x y width mx my)
+  (ui-hit? (+ x 150) y (- width 150) (ui-dropdown-trigger-height) mx my))
+
+(define (ui-dropdown-option-hit-rows options x y width mx my index)
+  (if (null? options)
+      nil
+      (if (ui-hit? x y width (ui-dropdown-row-height) mx my)
+          index
+          (ui-dropdown-option-hit-rows
+            (cdr options) x (+ y (ui-dropdown-row-height))
+            width mx my (+ index 1)))))
+
+; Returns the option index under the pointer while the dropdown is open.
+(define (ui-dropdown-option-hit dropdown x y width mx my)
+  (if (ui-dropdown-open? dropdown)
+      (ui-dropdown-option-hit-rows
+        (ui-dropdown-options dropdown)
+        (+ x 150) (+ y (ui-dropdown-trigger-height))
+        (- width 150) mx my 0)
+      nil))
+
+(define (ui-describe-checkbox label checked)
+  (string-append label (if checked ", checked" ", not checked")))
+
+(define (ui-describe-radio label options selected)
+  (string-append label ", " (ui-select-value options selected)
+                 ", option " (write-to-string (+ selected 1)) " of "
+                 (write-to-string (length options))))
+
+(define (ui-describe-slider label value minimum maximum)
+  (string-append label ", " (write-to-string value) ", range "
+                 (write-to-string minimum) " to " (write-to-string maximum)))
+
+(define (ui-describe-select label options selected)
+  (string-append label ", " (ui-select-value options selected)
+                 ", option " (write-to-string (+ selected 1)) " of "
+                 (write-to-string (length options))))
+
+(define (ui-describe-dropdown label dropdown)
+  (let ((options (ui-dropdown-options dropdown))
+        (selected (ui-dropdown-selected dropdown)))
+    (string-append label ", " (ui-dropdown-value dropdown)
+                   ", option " (write-to-string (+ selected 1)) " of "
+                   (write-to-string (length options))
+                   (if (ui-dropdown-open? dropdown)
+                       (string-append ", expanded, highlighted "
+                                      (ui-select-value
+                                        options (ui-dropdown-active dropdown)))
+                       ", collapsed"))))
+
+(define (ui-describe-progress label value maximum)
+  (string-append label ", " (write-to-string (ui-progress-clamp value maximum))
+                 " of " (write-to-string (if (< maximum 0) 0 maximum))))
+
+(define (ui-describe-text-area label)
+  (string-append label ", multiline text area"))
+
+; Shared panel/focus/scroll models used by REAL-owned overlays and viewers.
+(define (ui-clamp value minimum maximum)
+  (if (< value minimum)
+      minimum
+      (if (> value maximum) maximum value)))
+
+(define (ui-focus-next focused count direction)
+  (ui-menu-move focused count direction))
+
+(define (ui-panel-position-clamp x y width height screen-width screen-height)
+  (list (ui-clamp x 0 (if (> screen-width width) (- screen-width width) 0))
+        (ui-clamp y 0 (if (> screen-height height) (- screen-height height) 0))))
+
+(define (ui-panel-drag-position mouse-x mouse-y offset-x offset-y
+                                width height screen-width screen-height)
+  (ui-panel-position-clamp (- mouse-x offset-x) (- mouse-y offset-y)
+                           width height screen-width screen-height))
+
+(define (ui-scrollbar-thumb-size track-size content-size page-size)
+  (if (or (<= track-size 0) (<= content-size 0) (>= page-size content-size))
+      track-size
+      (ui-clamp (* track-size (/ page-size content-size)) 24 track-size)))
+
+(define (ui-scrollbar-thumb-position value maximum track-size thumb-size)
+  (if (<= maximum 0)
+      0
+      (* (- track-size thumb-size)
+         (/ (ui-clamp value 0 maximum) maximum))))
+
+(define (ui-scrollbar-value-at mouse-position track-origin track-size maximum)
+  (if (or (<= maximum 0) (<= track-size 0))
+      0
+      (ui-clamp (* maximum
+                   (/ (- mouse-position track-origin) track-size))
+                0 maximum)))

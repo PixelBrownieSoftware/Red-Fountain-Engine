@@ -1,0 +1,26 @@
+; Visible version of the minimal variable example.
+; Headless check: ./build/linux-debug/game --headless --ticks 1 examples/game/variable_print.real
+
+(load-file "examples/lib/text-ui.real")
+
+(define health 5)
+(define unsure 67)
+(define-persistent score-state (entity-create "variable-print"))
+(define-persistent score-reported-init
+  (entity-set score-state "reported" #f))
+
+(define (update)
+  (if (not (entity-get score-state "reported"))
+      (begin
+        (print health)
+        (entity-set score-state "reported" #t))))
+
+(define (render)
+  (ui-draw-label 40 40 "REAL variable example" 800 36 "left" 1 #f)
+  (ui-draw-label 40 105 "This value is defined and displayed by REAL:" 900 26 "left" 1 #f)
+  (ui-draw-label 40 150 (string-append "score = " (write-to-string health))
+                 900 48 "left" 2 #f)
+  (ui-draw-label 307 150 (string-append "bunda = " (write-to-string unsure))
+                 900 48 "left" 2 #f)
+  (ui-draw-label 40 230 "Edit score in examples/game/variable_print.real and save to hot-reload."
+                 1100 26 "left" 1 #f))

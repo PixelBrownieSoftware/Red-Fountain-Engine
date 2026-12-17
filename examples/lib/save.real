@@ -1,0 +1,22 @@
+; examples/lib/save.real
+; Save/load helpers backed by encrypted .resvsl vessels.
+; All policy is REAL; C provides the authenticated container and storage path.
+
+(define (save-path slot)
+  (vessel-path slot))
+
+(define (save-game slot data)
+  (vessel-save slot (write-to-string data)))
+
+(define (load-game slot)
+  (let ((text (vessel-load slot)))
+    (if text (read-data text) nil)))
+
+(define (save-exists? slot)
+  (vessel-exists? slot))
+
+(define (delete-save slot)
+  (vessel-delete slot))
+
+(define (list-saves)
+  (vessel-list))

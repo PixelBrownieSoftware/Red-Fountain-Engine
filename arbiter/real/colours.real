@@ -1,0 +1,122 @@
+; Reusable colour parsing for manually authored text colours.
+; Accepts "#rrggbb", "#rgb", "rrggbb", "rgb", or common lowercase colour names.
+
+(define colours-named
+  (list
+    (list "black" 0 0 0)
+    (list "white" 255 255 255)
+    (list "gray" 128 128 128)
+    (list "grey" 128 128 128)
+    (list "silver" 192 192 192)
+    (list "red" 235 70 70)
+    (list "orange" 255 165 0)
+    (list "yellow" 245 225 80)
+    (list "gold" 238 196 92)
+    (list "green" 90 190 110)
+    (list "lime" 150 235 100)
+    (list "teal" 50 170 160)
+    (list "cyan" 90 210 230)
+    (list "blue" 95 145 230)
+    (list "navy" 45 70 150)
+    (list "purple" 154 130 184)
+    (list "violet" 180 120 225)
+    (list "magenta" 210 108 190)
+    (list "pink" 240 145 185)
+    (list "brown" 145 95 55)
+    (list "coral" 232 142 116)
+    (list "mint" 112 222 176)))
+
+(define (colours-trim-left text)
+  (if (= (string-byte-length text) 0)
+      text
+      (let ((cp (car (string-utf8-codepoints text))))
+        (if (or (= cp 32) (= cp 9) (= cp 10) (= cp 13))
+            (colours-trim-left (string-utf8-rest text))
+            text))))
+
+(define (colours-trim-right text)
+  (if (= (string-byte-length text) 0)
+      text
+      (let ((cps (string-utf8-codepoints text)))
+        (let ((last (nth (- (length cps) 1) cps)))
+          (if (or (= last 32) (= last 9) (= last 10) (= last 13))
+              (colours-trim-right (string-utf8-pop text))
+              text)))))
+
+(define (colours-trim text)
+  (colours-trim-left (colours-trim-right text)))
+
+(define (colours-hex-digit cp)
+  (cond
+    ((and (>= cp 48) (<= cp 57)) (- cp 48))
+    ((and (>= cp 65) (<= cp 70)) (+ 10 (- cp 65)))
+    ((and (>= cp 97) (<= cp 102)) (+ 10 (- cp 97)))
+    (else nil)))
+
+(define (colours-hex-pair a b)
+  (let ((hi (colours-hex-digit a))
+        (lo (colours-hex-digit b)))
+    (if (and (number? hi) (number? lo))
+        (+ (* hi 16) lo)
+        nil)))
+
+(define (colours-parse-hex cps)
+  (cond
+    ((= (length cps) 3)
+     (let ((r (colours-hex-pair (nth 0 cps) (nth 0 cps)))
+           (g (colours-hex-pair (nth 1 cps) (nth 1 cps)))
+           (b (colours-hex-pair (nth 2 cps) (nth 2 cps))))
+       (if (and (number? r) (number? g) (number? b))
+           (list r g b)
+           nil)))
+    ((= (length cps) 6)
+     (let ((r (colours-hex-pair (nth 0 cps) (nth 1 cps)))
+           (g (colours-hex-pair (nth 2 cps) (nth 3 cps)))
+           (b (colours-hex-pair (nth 4 cps) (nth 5 cps))))
+       (if (and (number? r) (number? g) (number? b))
+           (list r g b)
+           nil)))
+    (else nil)))
+
+(define (colours-parse-named name entries)
+  (cond
+    ((null? entries) nil)
+    ((equal? name (nth 0 (car entries)))
+     (list (nth 1 (car entries)) (nth 2 (car entries))
+           (nth 3 (car entries))))
+    (else (colours-parse-named name (cdr entries)))))
+
+(define (colours-parse text)
+  (if (not (string? text))
+      nil
+      (let ((s (colours-trim text)))
+        (if (= (string-byte-length s) 0)
+            nil
+            (let ((cps (string-utf8-codepoints s)))
+              (if (= (car cps) 35)
+                  (colours-parse-hex (cdr cps))
+                  (let ((named (colours-parse-named s colours-named)))
+                    (if (not (null? named))
+                        named
+                        (colours-parse-hex cps)))))))))
+
+(define (colours-valid? text)
+  (not (null? (colours-parse text))))
+
+(define (colours-hex-char value)
+  (nth value (list "0" "1" "2" "3" "4" "5" "6" "7"
+                   "8" "9" "a" "b" "c" "d" "e" "f")))
+
+(define (colours-byte-hex value)
+  (let ((v (floor value)))
+    (let ((v (if (< v 0) 0 (if (> v 255) 255 v))))
+      (let ((hi (floor (/ v 16)))
+            (lo (- v (* 16 (floor (/ v 16))))))
+        (string-append (colours-hex-char hi)
+                       (colours-hex-char lo))))))
+
+(define (colours-format-hex rgb)
+  (string-append "#"
+    (colours-byte-hex (nth 0 rgb))
+    (colours-byte-hex (nth 1 rgb))
+    (colours-byte-hex (nth 2 rgb))))

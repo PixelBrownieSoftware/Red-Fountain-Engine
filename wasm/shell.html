@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RedFountainEngine — RedFountain Worlds</title>
+  <style>
+    body { margin: 0; padding: 1rem; background: #101218; color: #eee; font: 16px sans-serif; }
+    main { max-width: 1280px; margin: auto; }
+    canvas { display: block; width: 100%; height: auto; aspect-ratio: 5 / 3; background: black; }
+    canvas:focus { outline: 2px solid #95abcf; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>RedFountainEngine</h1>
+    <p id="status" role="status">Loading game...</p>
+    <p>Click the game to focus it. Use the arrow keys and Enter, or the mouse.
+       Browser builds are player-focused; local saves use portable .resvsl
+       vessels.</p>
+    <canvas id="canvas" tabindex="0" aria-label="Game screen"></canvas>
+    <details><summary>Engine log</summary><pre id="log"></pre></details>
+    <p>Text uses <a href="DejaVu-LICENSE.txt">DejaVu Sans</a>.
+       This software is based in part on the work of the FreeType Team.</p>
+  </main>
+  <script>
+    const canvas = document.getElementById('canvas');
+    const status = document.getElementById('status');
+    const log = document.getElementById('log');
+    canvas.addEventListener('pointerdown', () => canvas.focus());
+    function appendLog(args) {
+      const line = args.join(' ');
+      log.textContent += line + '\n';
+      if (line.includes('[GAME] Running.')) status.textContent = 'Ready';
+    }
+    var Module = {
+      canvas,
+      print: (...args) => appendLog(args),
+      printErr: (...args) => { appendLog(args); console.error(...args); },
+      onAbort: reason => { status.textContent = 'Game failed: ' + reason; }
+    };
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

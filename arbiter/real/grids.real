@@ -1,0 +1,124 @@
+; Reusable grid helpers: cardinal directions, coordinates, window checks and
+; deterministic self-avoiding walks for map/room generation.
+
+(define grids-directions
+  (list (list "north" 0 -1)
+        (list "south" 0 1)
+        (list "east" 1 0)
+        (list "west" -1 0)))
+
+(define (grids-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (grids-proper-list? (cdr value)))
+        (else #f)))
+
+(define (grids-list-in? value items)
+  (cond ((null? items) #f)
+        ((equal? value (car items)) #t)
+        (else (grids-list-in? value (cdr items)))))
+
+(define (grids-pos col row) (list col row))
+(define (grids-pos-valid? pos)
+  (and (grids-proper-list? pos)
+       (= (length pos) 2)
+       (number? (nth 0 pos))
+       (number? (nth 1 pos))))
+(define (grids-col pos) (nth 0 pos))
+(define (grids-row pos) (nth 1 pos))
+(define (grids-same-pos? a b)
+  (and (grids-pos-valid? a) (grids-pos-valid? b)
+       (= (grids-col a) (grids-col b))
+       (= (grids-row a) (grids-row b))))
+(define (grids-pos-in? pos positions)
+  (cond
+    ((null? positions) #f)
+    ((grids-same-pos? pos (car positions)) #t)
+    (else (grids-pos-in? pos (cdr positions)))))
+
+(define (grids-direction-record name)
+  (cond
+    ((equal? name "north") (nth 0 grids-directions))
+    ((equal? name "south") (nth 1 grids-directions))
+    ((equal? name "east") (nth 2 grids-directions))
+    ((equal? name "west") (nth 3 grids-directions))
+    (else nil)))
+
+(define (grids-direction-name dx dy)
+  (cond
+    ((and (= dx 0) (< dy 0)) "north")
+    ((and (= dx 0) (> dy 0)) "south")
+    ((and (> dx 0) (= dy 0)) "east")
+    ((and (< dx 0) (= dy 0)) "west")
+    (else nil)))
+
+(define (grids-opposite name)
+  (cond
+    ((equal? name "north") "south")
+    ((equal? name "south") "north")
+    ((equal? name "east") "west")
+    ((equal? name "west") "east")
+    (else nil)))
+
+(define (grids-step pos direction-name)
+  (let ((direction (grids-direction-record direction-name)))
+    (if (null? direction)
+        pos
+        (list (+ (grids-col pos) (nth 1 direction))
+              (+ (grids-row pos) (nth 2 direction))))))
+
+(define (grids-direction-to from to)
+  (if (or (not (grids-pos-valid? from)) (not (grids-pos-valid? to)))
+      nil
+      (let ((dx (- (grids-col to) (grids-col from)))
+            (dy (- (grids-row to) (grids-row from))))
+        (grids-direction-name dx dy))))
+
+(define (grids-abs value) (if (< value 0) (- 0 value) value))
+
+(define (grids-in-window? center-col center-row col row radius)
+  (and (<= (grids-abs (- col center-col)) radius)
+       (<= (grids-abs (- row center-row)) radius)))
+
+(define (grids-mod value divisor)
+  (- value (* (floor (/ value divisor)) divisor)))
+
+(define (grids-rotate items count)
+  (cond
+    ((null? items) nil)
+    ((<= count 0) items)
+    (else (grids-rotate (append (cdr items) (list (car items)))
+                        (- count 1)))))
+
+; Deterministic self-avoiding walk of count new positions from start, avoiding
+; forbidden positions (base rooms etc.). Returns the full path including start,
+; or nil if no walk could be found.
+(define (grids-self-avoiding-walk seed start forbidden count)
+  (if (or (< count 0) (not (grids-pos-valid? start)))
+      nil
+      (grids-walk-search seed start
+        (append forbidden (list start))
+        (list start) count 0)))
+
+(define (grids-walk-search seed current forbidden path remaining step)
+  (if (= remaining 0)
+      path
+      (let ((offset (grids-mod (+ seed (* step 37)) 4)))
+        (grids-walk-try seed current forbidden path remaining step
+          (grids-rotate grids-directions offset)))))
+
+(define (grids-walk-try seed current forbidden path remaining step candidates)
+  (if (null? candidates)
+      nil
+      (let* ((direction (car candidates))
+             (next (grids-step current (nth 0 direction))))
+        (if (grids-pos-in? next forbidden)
+            (grids-walk-try seed current forbidden path remaining step (cdr candidates))
+            (let ((result
+                    (grids-walk-search seed next
+                      (append forbidden (list next))
+                      (append path (list next))
+                      (- remaining 1) (+ step 1))))
+              (if (null? result)
+                  (grids-walk-try seed current forbidden path remaining step
+                    (cdr candidates))
+                  result))))))

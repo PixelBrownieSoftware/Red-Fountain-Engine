@@ -1,0 +1,30 @@
+; Palette indexes for each selectable cell in ce-parts order. These describe
+; the current PNG pixels, including colours on layers covered by another part.
+; Update this metadata when changing the supplied sprite sheets or cell lists.
+(define ce-part-crops
+  (list (list 11 44 18 20)
+        (list 14 31 12 15) (list 13 20 13 14) (list 7 13 28 27)
+        (list 24 36 6 16) (list 14 27 9 11)))
+
+(define ce-cell-colours
+  (list
+    (list (list 17 18 19) (list 9 15 16) (list 16 17 18 19)
+          (list 13 15 16 17 18 19) (list 13)
+          (list 16 17 18 19) (list 13 14 15 16 17 18 19)
+          (list 13 14 15 16 17 18 19))
+    (list (list 7 8 9 13) (list 7 8 9 13) (list 7 8 9 13)
+          (list 7 8 9 13) (list 7 8 9 13) (list 7 8 9 13)
+          (list 7 8 9 10 11 12 13) (list 7 8 10 11 12 13)
+          (list 7 8 9 13) (list 7 8 9 10 11 12 13)
+          (list 7 8 9 10 11 12 13 16))
+    (list (list 9 13) (list 13 14 15 16) (list 2 13 14 15 16)
+          (list 2 13 14 15 16) (list 9 13))
+    (list (list 0 1 2 9) (list 0 1 2) (list 0 1 2) (list 0 1 2)
+          (list 0 1 2) (list 0 1 2) (list 0 1 2) (list 0 1 2 10 11 12)
+          (list 0 1 2) (list 0 1 2) (list 0 1 2))
+    (list (list 13) (list 13 14 15) (list 7 8 9 13 14 15)
+          (list 7 8 9 13 14 15) (list 7 8 9 13 14 15)
+          (list 7 8 9 13 14 15) (list 8 9 13 14 15 16)
+          (list 8 9 10 11 12 13 14 15) (list 13 15 16))
+    (list nil (list 0 1 2) (list 0 1) (list 0 1 2)
+          (list 0 1 2) (list 0 1))))

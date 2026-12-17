@@ -1,0 +1,174 @@
+cmake_minimum_required(VERSION 3.21)
+project(RedFountainEngine C)
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+if(MSVC)
+    add_compile_options(/W3)
+else()
+    add_compile_options(-Wall -Wextra -pedantic)
+endif()
+
+option(REDEN_WITH_SDL "Build with SDL3 rendering/input support" ON)
+set(REDEN_WEB_WORLD "" CACHE PATH "External world folder (containing manifest.real) to bundle into a WASM build")
+
+if(REDEN_WITH_SDL)
+    include(FetchContent)
+    find_package(SDL3 3.2 QUIET CONFIG)
+    if(NOT SDL3_FOUND AND NOT TARGET SDL3::SDL3)
+        message(STATUS "SDL3 not found; fetching pinned SDL3 release")
+        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "" FORCE)
+        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(SDL3
+            GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+            GIT_TAG release-3.2.20
+            GIT_SHALLOW TRUE
+            GIT_PROGRESS TRUE)
+        FetchContent_MakeAvailable(SDL3)
+    endif()
+    find_package(SDL3_ttf 3.2 QUIET CONFIG)
+    if(NOT SDL3_ttf_FOUND AND NOT TARGET SDL3_ttf::SDL3_ttf)
+        message(STATUS "SDL3_ttf not found; fetching pinned SDL3_ttf release")
+        set(SDLTTF_VENDORED ON CACHE BOOL "" FORCE)
+        set(SDLTTF_HARFBUZZ OFF CACHE BOOL "" FORCE)
+        set(SDLTTF_PLUTOSVG OFF CACHE BOOL "" FORCE)
+        set(SDLTTF_SAMPLES OFF CACHE BOOL "" FORCE)
+        set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(SDL3_ttf
+            GIT_REPOSITORY https://github.com/libsdl-org/SDL_ttf.git
+            GIT_TAG release-3.2.2
+            GIT_SHALLOW TRUE
+            GIT_PROGRESS TRUE)
+        FetchContent_MakeAvailable(SDL3_ttf)
+    endif()
+endif()
+
+# Anima (C host/platform layer)
+file(GLOB ANIMA_SOURCES CONFIGURE_DEPENDS "anima/src/*.c")
+list(FILTER ANIMA_SOURCES EXCLUDE REGEX "main\\.c$")
+add_library(anima STATIC ${ANIMA_SOURCES} third_party/monocypher/monocypher.c)
+target_include_directories(anima PUBLIC anima/include PRIVATE arbiter/include third_party/monocypher)
+if(NOT MSVC)
+    target_link_libraries(anima PUBLIC m)
+endif()
+if(WIN32 AND NOT MINGW)
+    target_link_libraries(anima PUBLIC ws2_32)
+endif()
+if(REDEN_WITH_SDL AND TARGET SDL3::SDL3)
+    target_compile_definitions(anima PUBLIC REDEN_HAVE_SDL3)
+    target_link_libraries(anima PUBLIC SDL3::SDL3)
+    if(TARGET SDL3_ttf::SDL3_ttf)
+        target_compile_definitions(anima PUBLIC REDEN_HAVE_TTF)
+        target_link_libraries(anima PUBLIC SDL3_ttf::SDL3_ttf)
+    endif()
+endif()
+
+# Arbiter (REAL interpreter and runtime)
+file(GLOB ARBITER_SOURCES CONFIGURE_DEPENDS "arbiter/src/*.c")
+add_library(arbiter STATIC ${ARBITER_SOURCES})
+target_include_directories(arbiter PUBLIC arbiter/include)
+if(MSVC)
+    target_link_libraries(arbiter PUBLIC ${CMAKE_DL_LIBS})
+else()
+    target_link_libraries(arbiter PUBLIC m ${CMAKE_DL_LIBS})
+endif()
+
+# Game executable. REAL content and worlds are loaded from files at runtime.
+add_executable(game anima/src/main.c)
+target_link_libraries(game PRIVATE anima arbiter)
+target_include_directories(game PRIVATE anima/include arbiter/include)
+
+if(EMSCRIPTEN)
+    if(NOT TARGET SDL3::SDL3 OR NOT TARGET SDL3_ttf::SDL3_ttf)
+        message(FATAL_ERROR "The browser build requires SDL3 and SDL3_ttf 3.2+ for Emscripten.")
+    endif()
+    set_target_properties(game PROPERTIES SUFFIX ".html" OUTPUT_NAME "index")
+    configure_file(fonts/DejaVu-LICENSE.txt DejaVu-LICENSE.txt COPYONLY)
+    set(REDEN_WEB_PATHS
+        red_fountain_pull.real
+        redenfountaininteractivelogo.png
+        fonts/DejaVuSans.ttf
+        arbiter/real
+        examples/launcher.real
+        examples/config/engine.real
+        examples/config/keybindings.real
+        examples/config/projects.real
+        examples/game
+        examples/lib
+        examples/assets
+        character-editor
+        interactive-fiction/core.real)
+    foreach(path IN LISTS REDEN_WEB_PATHS)
+        target_link_options(game PRIVATE
+            "SHELL:--preload-file \"${CMAKE_SOURCE_DIR}/${path}@/${path}\"")
+    endforeach()
+    target_link_options(game PRIVATE
+        "SHELL:--preload-file \"${CMAKE_SOURCE_DIR}/wasm/display.real@/examples/config/display.real\"")
+    if(REDEN_WEB_WORLD)
+        if(NOT EXISTS "${REDEN_WEB_WORLD}/manifest.real")
+            message(FATAL_ERROR "REDEN_WEB_WORLD must contain manifest.real: ${REDEN_WEB_WORLD}")
+        endif()
+        target_link_options(game PRIVATE
+            "SHELL:--preload-file \"${REDEN_WEB_WORLD}@/world\"")
+        target_compile_definitions(game PRIVATE "REDEN_WEB_DEFAULT_PROJECT=\"/world\"")
+    endif()
+    target_link_options(game PRIVATE
+        "-sALLOW_MEMORY_GROWTH=1"
+        "-sSTACK_SIZE=8388608"
+        "SHELL:--shell-file \"${CMAKE_SOURCE_DIR}/wasm/shell.html\"")
+    return()
+endif()
+
+enable_testing()
+
+function(reden_add_real_test name file)
+    add_test(NAME ${name} COMMAND game --headless --ticks 1 ${file})
+    set_tests_properties(${name} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+endfunction()
+
+add_executable(gc_profile_test tests/gc_profile_test.c)
+target_link_libraries(gc_profile_test PRIVATE arbiter)
+add_test(NAME GCProfileTest COMMAND gc_profile_test)
+
+if(TARGET SDL3::SDL3)
+    add_executable(performance_interactive_test tests/performance_interactive_test.c)
+    target_include_directories(performance_interactive_test PRIVATE anima/include arbiter/include)
+    target_link_libraries(performance_interactive_test PRIVATE anima arbiter SDL3::SDL3)
+    add_test(NAME PerformanceLogTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/performance_log_test.sh"
+        $<TARGET_FILE:game> $<TARGET_FILE:performance_interactive_test>)
+else()
+    add_test(NAME PerformanceLogTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/performance_log_test.sh"
+        $<TARGET_FILE:game>)
+endif()
+set_tests_properties(PerformanceLogTest PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+
+reden_add_real_test(CharacterEditorLogicTest character-editor/logic-test.real)
+reden_add_real_test(UIControlsGalleryTest tests/ui_controls_gallery.real)
+reden_add_real_test(REALLanguageTest tests/real_language_test.real)
+reden_add_real_test(REALITYTest tests/reality_test.real)
+add_test(NAME VesselTest COMMAND game --headless --ticks 1 --project tests/fixtures/vessel-world tests/vessel_test.real)
+set_tests_properties(VesselTest PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+    ENVIRONMENT "REDEN_SAVE_DIR=${CMAKE_BINARY_DIR}/test-saves")
+add_test(NAME ProjectManifestTest COMMAND game --headless --ticks 1 --project tests/fixtures/vessel-world)
+set_tests_properties(ProjectManifestTest PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+
+if(TARGET SDL3::SDL3)
+    add_test(NAME CharacterEditorRenderTest COMMAND game character-editor/render-test.real)
+    add_test(NAME ImageRenderTest COMMAND game examples/game/image_render_test.real)
+    set_tests_properties(CharacterEditorRenderTest ImageRenderTest PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+endif()

@@ -1,0 +1,60 @@
+# RedFountainEngine .gitignore
+
+# Build artifacts
+/build/
+/cmake_build/
+/build-*/
+/saves/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.dll
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Test artifacts
+test_anima
+test_*.out
+
+# Temporary files
+*.log
+*.tmp
+*.bak
+
+# Compiled Lisp/REAL bytecode (future)
+*.fasl
+*.compiled
+*.lfasl
+
+# Hot-reload artifacts
+*.so.old
+*.prev
+
+# Local fonts are not necessarily licensed for redistribution.
+/fonts/local/
+/fonts/Handel Gothic EF Bold.ttf
+/fonts/RusselSquareOpti.otf
+/fonts/times new roman*.ttf
+
+# Local character-editor output
+/character-look.real
+
+# Local/private notes excluded from the public engine repository
+/OPENCODE_HANDOFF.md
+/DEV_DIARY.md
+
+# Local save containers
+*.resvsl

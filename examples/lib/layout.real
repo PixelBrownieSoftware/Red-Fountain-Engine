@@ -1,0 +1,216 @@
+; Minimal pure-REAL layout containers: vbox, hbox and grid.
+; Dimensions are screen-space pixels. A leaf dimension can be:
+;   - a fixed number
+;   - "fill" (share remaining space along the parent's main axis)
+;   - (list "weight" n) (weighted share of remaining main-axis space)
+; layout-arrange returns a flat list of (id x y width height) rects.
+
+(define (layout-leaf id width height)
+  (list "leaf" id width height))
+
+(define (layout-vbox gap children)
+  (list "vbox" gap children))
+
+(define (layout-hbox gap children)
+  (list "hbox" gap children))
+
+(define (layout-grid columns rows column-gap row-gap children)
+  (if (and (integer? columns) (> columns 0)
+           (integer? rows) (> rows 0))
+      (list "grid" columns rows column-gap row-gap children)
+      (error "layout-grid needs positive integer columns and rows")))
+
+(define (layout-node-kind node)
+  (if (and (pair? node) (string? (car node))) (car node) "leaf"))
+
+(define (layout-intrinsic-width node)
+  (cond
+    ((equal? (layout-node-kind node) "leaf")
+     (let ((width (nth 2 node)))
+       (if (number? width) width 0)))
+    ((equal? (layout-node-kind node) "hbox")
+     (let ((gap (nth 1 node)) (children (nth 2 node)))
+       (+ (layout-sum-width children) (* gap (layout-extra-count children)))))
+    ((equal? (layout-node-kind node) "vbox")
+     (layout-max-width (nth 2 node) 0))
+    (else 0)))
+
+(define (layout-intrinsic-height node)
+  (cond
+    ((equal? (layout-node-kind node) "leaf")
+     (let ((height (nth 3 node)))
+       (if (number? height) height 0)))
+    ((equal? (layout-node-kind node) "vbox")
+     (let ((gap (nth 1 node)) (children (nth 2 node)))
+       (+ (layout-sum-height children) (* gap (layout-extra-count children)))))
+    ((equal? (layout-node-kind node) "hbox")
+     (layout-max-height (nth 2 node) 0))
+    (else 0)))
+
+(define (layout-extra-count items)
+  (if (or (null? items) (null? (cdr items)))
+      0
+      (+ 1 (layout-extra-count (cdr items)))))
+
+(define (layout-sum-width children)
+  (if (null? children)
+      0
+      (+ (layout-intrinsic-width (car children))
+         (layout-sum-width (cdr children)))))
+
+(define (layout-sum-height children)
+  (if (null? children)
+      0
+      (+ (layout-intrinsic-height (car children))
+         (layout-sum-height (cdr children)))))
+
+(define (layout-max-width children current)
+  (if (null? children)
+      current
+      (layout-max-width (cdr children)
+        (if (> (layout-intrinsic-width (car children)) current)
+            (layout-intrinsic-width (car children))
+            current))))
+
+(define (layout-max-height children current)
+  (if (null? children)
+      current
+      (layout-max-height (cdr children)
+        (if (> (layout-intrinsic-height (car children)) current)
+            (layout-intrinsic-height (car children))
+            current))))
+
+(define (layout-main-weight node axis)
+  (let ((kind (layout-node-kind node)))
+    (cond
+      ((equal? kind "leaf")
+       (let ((dimension (if (equal? axis "vertical")
+                            (nth 3 node) (nth 2 node))))
+         (cond
+           ((number? dimension) 0)
+           ((and (pair? dimension) (equal? (car dimension) "weight"))
+            (nth 1 dimension))
+           (else 1))))
+      ((= (layout-main-size node axis) 0) 1)
+      (else 0))))
+
+(define (layout-main-size node axis)
+  (if (equal? axis "vertical")
+      (layout-intrinsic-height node)
+      (layout-intrinsic-width node)))
+
+(define (layout-total-fixed specs)
+  (if (null? specs)
+      0
+      (+ (if (= (nth 1 (car specs)) 0) (nth 0 (car specs)) 0)
+         (layout-total-fixed (cdr specs)))))
+
+(define (layout-total-weight specs)
+  (if (null? specs)
+      0
+      (+ (nth 1 (car specs)) (layout-total-weight (cdr specs)))))
+
+(define (layout-allocate specs space weight-left)
+  (if (null? specs)
+      nil
+      (let ((intrinsic (nth 0 (car specs)))
+            (weight (nth 1 (car specs))))
+        (if (= weight 0)
+            (cons intrinsic
+                  (layout-allocate (cdr specs) space weight-left))
+            (let ((share
+                    (if (= weight weight-left)
+                        space
+                        (ui-floor (* space (/ weight weight-left))))))
+              (cons share
+                    (layout-allocate (cdr specs)
+                      (- space share) (- weight-left weight))))))))
+
+(define (layout-main-allocation children axis available gap)
+  (let ((specs
+          (map (lambda (node)
+                 (list (layout-main-size node axis)
+                       (layout-main-weight node axis)))
+               children)))
+    (let ((fixed (layout-total-fixed specs))
+          (weight (layout-total-weight specs))
+          (gaps (* gap (layout-extra-count children))))
+      (let ((remaining (ui-max 0 (- available fixed gaps))))
+        (layout-allocate specs remaining weight)))))
+
+(define (layout-resolve-dimension dimension available)
+  (if (number? dimension) dimension available))
+
+(define (layout-places-append left right)
+  (if (null? left) right (append left right)))
+
+(define (layout-arrange node x y width height)
+  (let ((kind (layout-node-kind node)))
+    (cond
+      ((equal? kind "leaf")
+       (list (list (nth 1 node) x y
+                   (layout-resolve-dimension (nth 2 node) width)
+                   (layout-resolve-dimension (nth 3 node) height))))
+      ((equal? kind "vbox")
+       (let ((gap (nth 1 node))
+             (children (nth 2 node)))
+         (layout-arrange-vbox children
+           (layout-main-allocation children "vertical" height gap)
+           x y width gap)))
+      ((equal? kind "hbox")
+       (let ((gap (nth 1 node))
+             (children (nth 2 node)))
+         (layout-arrange-hbox children
+           (layout-main-allocation children "horizontal" width gap)
+           x y height gap)))
+      (else
+       (layout-arrange-grid (nth 5 node)
+         (nth 1 node) (nth 2 node)
+         (nth 3 node) (nth 4 node)
+         x y width height 0 0)))))
+
+(define (layout-arrange-vbox children sizes x y width gap)
+  (if (null? children)
+      nil
+      (let ((size (car sizes)))
+        (layout-places-append
+          (layout-arrange (car children) x y width size)
+          (layout-arrange-vbox (cdr children) (cdr sizes)
+            x (+ y size gap) width gap)))))
+
+(define (layout-arrange-hbox children sizes x y height gap)
+  (if (null? children)
+      nil
+      (let ((size (car sizes)))
+        (layout-places-append
+          (layout-arrange (car children) x y size height)
+          (layout-arrange-hbox (cdr children) (cdr sizes)
+            (+ x size gap) y height gap)))))
+
+(define (layout-arrange-grid children columns rows col-gap row-gap
+                             x y width height col row)
+  (if (or (null? children) (>= row rows))
+      nil
+      (let ((cell-width
+              (ui-floor (/ (- width (* col-gap (- columns 1))) columns))))
+        (let ((cell-height
+                (ui-floor (/ (- height (* row-gap (- rows 1))) rows))))
+          (let ((cx (+ x (* col (+ cell-width col-gap))))
+                (cy (+ y (* row (+ cell-height row-gap)))))
+            (let ((next-col (if (= (+ col 1) columns) 0 (+ col 1)))
+                  (next-row (if (= (+ col 1) columns) (+ row 1) row)))
+              (layout-places-append
+                (layout-arrange (car children) cx cy cell-width cell-height)
+                (layout-arrange-grid (cdr children) columns rows
+                  col-gap row-gap x y width height next-col next-row))))))))
+
+(define (layout-arrange-root root x y width height)
+  (layout-arrange root x y width height))
+
+(define (layout-rect placements id)
+  (cond
+    ((null? placements) nil)
+    ((equal? (nth 0 (car placements)) id)
+     (let ((p (car placements)))
+       (list (nth 1 p) (nth 2 p) (nth 3 p) (nth 4 p))))
+    (else (layout-rect (cdr placements) id))))

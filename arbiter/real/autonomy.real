@@ -1,0 +1,247 @@
+; Reusable autonomous-character controller.
+;
+; A character has needs with urgency values in [0, 1] that rise each turn,
+; and a list of actions. The action with the highest-urgency need is chosen,
+; with commitment to an in-progress action until it reports completion.
+;
+; Need record:   (id label value rate)
+; Action record: (id label need-id gain available-fn perform-fn)
+;   available-fn: (agent world) -> truthy/false
+;   perform-fn:   (agent world) -> (message done?)
+;
+; The host story owns the world and the action behavior; this module only
+; manages need drift, deterministic selection, intent commitment and the
+; bounded run-until loop.
+
+(define (autonomy-clamp value)
+  (cond
+    ((< value 0) 0)
+    ((> value 1) 1)
+    (else value)))
+
+(define (autonomy-nonempty-string? value)
+  (and (string? value) (> (string-byte-length value) 0)))
+
+(define (autonomy-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (autonomy-proper-list? (cdr value)))
+        (else #f)))
+
+(define (autonomy-need id label value rate)
+  (let ((need (list id label (autonomy-clamp value) rate)))
+    (if (and (autonomy-proper-list? need)
+             (= (length need) 4)
+             (autonomy-nonempty-string? id)
+             (autonomy-nonempty-string? label)
+             (number? value)
+             (number? rate))
+        need
+        (error "Autonomy: invalid need"))))
+
+(define (autonomy-need-valid? need)
+  (and (autonomy-proper-list? need)
+       (= (length need) 4)
+       (autonomy-nonempty-string? (nth 0 need))
+       (autonomy-nonempty-string? (nth 1 need))
+       (number? (nth 2 need))
+       (number? (nth 3 need))))
+
+(define (autonomy-needs-valid? needs)
+  (and (autonomy-proper-list? needs)
+       (autonomy-valid-needs? needs nil)))
+
+(define (autonomy-valid-needs? needs seen)
+  (cond
+    ((null? needs) #t)
+    ((not (autonomy-need-valid? (car needs))) #f)
+    ((autonomy-list-in? (nth 0 (car needs)) seen) #f)
+    (else
+     (autonomy-valid-needs? (cdr needs)
+       (cons (nth 0 (car needs)) seen)))))
+
+(define (autonomy-list-in? value items)
+  (cond
+    ((null? items) #f)
+    ((equal? value (car items)) #t)
+    (else (autonomy-list-in? value (cdr items)))))
+
+(define (autonomy-need-find needs id)
+  (cond
+    ((null? needs) nil)
+    ((equal? id (nth 0 (car needs))) (car needs))
+    (else (autonomy-need-find (cdr needs) id))))
+
+(define (autonomy-need-value needs id)
+  (let ((need (autonomy-need-find needs id)))
+    (if (null? need) 0 (nth 2 need))))
+
+(define (autonomy-need-set needs id value)
+  (if (null? needs)
+      nil
+      (let ((need (car needs)))
+        (if (equal? id (nth 0 need))
+            (cons (list (nth 0 need) (nth 1 need)
+                        (autonomy-clamp value) (nth 3 need))
+                  (cdr needs))
+            (cons need (autonomy-need-set (cdr needs) id value))))))
+
+(define (autonomy-need-adjust needs id amount)
+  (autonomy-need-set needs id
+    (+ (autonomy-need-value needs id) amount)))
+
+(define (autonomy-needs-tick needs)
+  (if (null? needs)
+      nil
+      (let ((need (car needs)))
+        (cons (list (nth 0 need) (nth 1 need)
+                    (autonomy-clamp (+ (nth 2 need) (nth 3 need)))
+                    (nth 3 need))
+              (autonomy-needs-tick (cdr needs))))))
+
+(define (autonomy-action id label need-id gain available perform)
+  (let ((action (list id label need-id gain available perform)))
+    (if (and (autonomy-proper-list? action)
+             (= (length action) 6)
+             (autonomy-nonempty-string? id)
+             (autonomy-nonempty-string? label)
+             (autonomy-nonempty-string? need-id)
+             (number? gain)
+             (callable? available)
+             (callable? perform))
+        action
+        (error "Autonomy: invalid action"))))
+
+(define (autonomy-action-valid? action)
+  (and (autonomy-proper-list? action)
+       (= (length action) 6)
+       (autonomy-nonempty-string? (nth 0 action))
+       (autonomy-nonempty-string? (nth 1 action))
+       (autonomy-nonempty-string? (nth 2 action))
+       (number? (nth 3 action))
+       (callable? (nth 4 action))
+       (callable? (nth 5 action))))
+
+(define (autonomy-actions-valid? actions)
+  (and (autonomy-proper-list? actions)
+       (autonomy-valid-actions? actions nil)))
+
+(define (autonomy-valid-actions? actions seen)
+  (cond
+    ((null? actions) #t)
+    ((not (autonomy-action-valid? (car actions))) #f)
+    ((autonomy-list-in? (nth 0 (car actions)) seen) #f)
+    (else
+     (autonomy-valid-actions? (cdr actions)
+       (cons (nth 0 (car actions)) seen)))))
+
+(define (autonomy-action-find actions id)
+  (cond
+    ((null? actions) nil)
+    ((equal? id (nth 0 (car actions))) (car actions))
+    (else (autonomy-action-find (cdr actions) id))))
+
+(define (autonomy-action-available? action agent world)
+  (and action ((nth 4 action) agent world)))
+
+(define (autonomy-score needs action)
+  (let ((need-id (nth 2 action)))
+    (* (autonomy-need-value needs need-id) (nth 3 action))))
+
+(define (autonomy-best-action needs actions agent world)
+  (let ((best (autonomy-best-loop needs actions agent world nil -1)))
+    best))
+
+(define (autonomy-best-loop needs actions agent world best best-score)
+  (if (null? actions)
+      best
+      (let ((action (car actions)))
+        (if (autonomy-action-available? action agent world)
+            (let ((score (autonomy-score needs action)))
+              (if (> score best-score)
+                  (autonomy-best-loop needs (cdr actions) agent world action score)
+                  (autonomy-best-loop needs (cdr actions) agent world best best-score)))
+            (autonomy-best-loop needs (cdr actions) agent world best best-score)))))
+
+(define (autonomy-create needs actions)
+  (begin
+    (if (not (autonomy-needs-valid? needs))
+        (error "Autonomy: invalid needs"))
+    (if (not (autonomy-actions-valid? actions))
+        (error "Autonomy: invalid actions"))
+    (let ((agent (entity-create "autonomy-agent")))
+      (entity-set agent "needs" needs)
+      (entity-set agent "actions" actions)
+      (entity-set agent "intent" nil)
+      agent)))
+
+(define (autonomy-needs agent) (entity-get agent "needs"))
+(define (autonomy-actions agent) (entity-get agent "actions"))
+(define (autonomy-intent agent) (entity-get agent "intent"))
+
+(define (autonomy-set-intent agent id)
+  (entity-set agent "intent" id))
+
+(define (autonomy-current-action agent world)
+  (let ((actions (autonomy-actions agent))
+        (intent (autonomy-intent agent))
+        (needs (autonomy-needs agent)))
+    (if (string? intent)
+        (let ((action (autonomy-action-find actions intent)))
+          (if (autonomy-action-available? action agent world)
+              (let ((best (autonomy-best-action needs actions agent world)))
+                ; Keep commitment unless another action is clearly more urgent.
+                (if (and (not (null? best))
+                         (> (autonomy-score needs best)
+                            (+ (autonomy-score needs action) 0.15)))
+                    best
+                    action))
+              (begin
+                (entity-set agent "intent" nil)
+                (autonomy-best-action needs actions agent world))))
+        (autonomy-best-action needs actions agent world))))
+
+; Run one autonomous turn. Returns the action message (or an idle message).
+(define (autonomy-step agent world)
+  (begin
+    (if (not (autonomy-needs-valid? (autonomy-needs agent)))
+        (error "Autonomy: invalid needs state"))
+    (entity-set agent "needs"
+      (autonomy-needs-tick (autonomy-needs agent)))
+    (let ((action (autonomy-current-action agent world)))
+      (if (null? action)
+          (begin
+            (entity-set agent "intent" nil)
+            (if (string? (entity-get agent "idle-message"))
+                (entity-get agent "idle-message")
+                "The character waits."))
+          (begin
+            (entity-set agent "intent" (nth 0 action))
+            (let ((result ((nth 5 action) agent world)))
+              (if (and (autonomy-proper-list? result)
+                       (= (length result) 2))
+                  (let ((message (nth 0 result))
+                        (done (nth 1 result)))
+                    (if done
+                        (begin
+                          (entity-set agent "intent" nil)
+                          (entity-set agent "needs"
+                            (autonomy-need-adjust (autonomy-needs agent)
+                              (nth 2 action) (- 0 (nth 3 action))))))
+                    message)
+                  (error "Autonomy: action must return (message done?)"))))))))
+
+; Run until stop? returns true, or until max-steps is reached.
+; Returns (step-count stopped? messages-newest-first).
+(define (autonomy-run-until agent world stop? max-steps)
+  (autonomy-run-loop agent world stop? max-steps 0 nil))
+
+(define (autonomy-run-loop agent world stop? max-steps steps messages)
+  (cond
+    ((stop? agent world)
+     (list steps #t messages))
+    ((>= steps max-steps)
+     (list steps #f messages))
+    (else
+     (let ((message (autonomy-step agent world)))
+       (autonomy-run-loop agent world stop? max-steps (+ steps 1)
+         (cons message messages))))))

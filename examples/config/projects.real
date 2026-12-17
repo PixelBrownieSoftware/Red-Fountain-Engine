@@ -1,0 +1,41 @@
+; Built-in runnable engine examples plus external worlds discovered through
+; REDEN_WORLDS_DIR. Each world is a folder containing manifest.real.
+(define engine-example-project-files
+  (list "examples/game/ui_showcase.real"
+        "character-editor/main.real"
+        "examples/game/image_demo.real"
+        "examples/game/ui_controls_gallery.real"
+        "examples/game/ui_text_demo.real"
+        "examples/game/turn_rpg.real"
+        "examples/game/source_demo.real"
+        "examples/game/variable_print.real"
+        "examples/game/main.real"))
+
+(define (engine-project-file? filename)
+  (let ((size (string-byte-length filename)))
+    (and (>= size 5)
+         (equal? (string-byte-drop filename (- size 5)) ".real"))))
+
+(define (engine-world-entries)
+  (engine-world-project-entries))
+
+(define (engine-world-project-files)
+  (map (lambda (entry) (nth 2 entry)) (engine-world-entries)))
+
+(define (engine-project-files)
+  (append engine-example-project-files (engine-world-project-files)))
+
+(define (engine-project-title path)
+  (let ((entries (engine-world-entries)))
+    (if (null? entries)
+        nil
+        (if (equal? path (nth 2 (car entries)))
+            (nth 1 (car entries))
+            (engine-project-title-in path (cdr entries))))))
+
+(define (engine-project-title-in path entries)
+  (if (null? entries)
+      nil
+      (if (equal? path (nth 2 (car entries)))
+          (nth 1 (car entries))
+          (engine-project-title-in path (cdr entries)))))

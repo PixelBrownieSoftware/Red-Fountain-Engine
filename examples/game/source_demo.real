@@ -1,0 +1,47 @@
+; examples/game/source_demo.real
+; Visible demo of REAL inspecting and editing REAL source.
+; Headless check: ./build/linux-debug/game --headless --ticks 1 examples/game/source_demo.real
+
+(load-file "examples/lib/source.real")
+(load-file "examples/lib/text-ui.real")
+
+(define program "(define health 100)\n(define (update)\n  (print health))")
+(define top-forms (write-to-string (source-forms program)))
+(define nested-spans (write-to-string (source-spans "(a (b c))")))
+(define replaced (source-replace-form program 0 "(define health 200)"))
+(define inserted (source-insert-after program 0 "(define score 0)"))
+(define deleted (source-delete-form "(a) (b)" 0))
+(define found-form (write-to-string (source-form-at "(a (b c))" 4)))
+
+(define-persistent source-demo-state (entity-create "source-demo"))
+(define-persistent source-demo-printed-init
+  (entity-set source-demo-state "printed" #f))
+
+(define (update)
+  ; Keep the headless example useful without flooding the interactive terminal.
+  (if (not (entity-get source-demo-state "printed"))
+      (begin
+        (print "forms: " top-forms)
+        (print "nested spans: " nested-spans)
+        (print "replace: " replaced)
+        (print "insert: " inserted)
+        (print "delete: " deleted)
+        (print "form at cursor: " found-form)
+        (entity-set source-demo-state "printed" #t))))
+
+(define (render)
+  (ui-draw-label 40 35 "REAL source editing" 1000 36 "left" 1 #f)
+  (ui-draw-label 40 95 "The source is data. REAL computes these edits; C only validates and writes."
+                 1180 26 "left" 1 #f)
+  (ui-draw-label 40 155 "Top-level form spans" 1180 26 "left" 1 #f)
+  (draw-text-box top-forms 40 185 1160 40 "left" 1)
+  (ui-draw-label 40 245 "Nested spans (start, end, depth)" 1180 26 "left" 1 #f)
+  (draw-text-box nested-spans 40 275 1160 40 "left" 1)
+  (ui-draw-label 40 335 "Replace first form" 1180 26 "left" 1 #f)
+  (draw-text-box replaced 40 365 1160 70 "left" 1)
+  (ui-draw-label 40 445 "Insert after first form" 1180 26 "left" 1 #f)
+  (draw-text-box inserted 40 475 1160 70 "left" 1)
+  (ui-draw-label 40 555 "Delete first form" 1180 26 "left" 1 #f)
+  (draw-text-box deleted 40 585 1160 32 "left" 1)
+  (ui-draw-label 40 650 (string-append "Innermost form at byte 4: " found-form)
+                 1180 26 "left" 1 #f))

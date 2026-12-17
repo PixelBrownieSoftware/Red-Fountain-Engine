@@ -1,0 +1,2 @@
+(define vessel-fixture-loaded #t)
+(define (update) nil)

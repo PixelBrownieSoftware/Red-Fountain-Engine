@@ -1,0 +1,142 @@
+; Reusable presentation-level line and curve helpers for REAL.
+; The renderer supplies the straight-line primitive; this library chooses
+; colour, thickness, dash/dot patterns, polylines, and sampled curves.
+
+(define (shapes-max a b) (if (> a b) a b))
+(define (shapes-min a b) (if (< a b) a b))
+
+(define (shapes-colour-r colour) (nth 0 colour))
+(define (shapes-colour-g colour) (nth 1 colour))
+(define (shapes-colour-b colour) (nth 2 colour))
+(define (shapes-colour-a colour)
+  (if (and (pair? (cdr (cdr (cdr colour)))))
+      (nth 3 colour)
+      255))
+
+(define (shapes-thickness thickness)
+  (let ((value (if (number? thickness) thickness 1)))
+    (shapes-max 1 (shapes-min value 256))))
+
+(define (ui-line-solid thickness)
+  (list "solid" (shapes-thickness thickness)))
+
+(define (ui-line-dashed thickness dash gap)
+  (list "dashed" (shapes-thickness thickness)
+        (shapes-max 1 dash) (shapes-max 1 gap)))
+
+(define (ui-line-dotted thickness gap)
+  (list "dotted" (shapes-thickness thickness)
+        (shapes-max 1 gap)))
+
+(define (ui-line-style-kind style) (nth 0 style))
+(define (ui-line-style-thickness style) (nth 1 style))
+
+(define (ui-line-style-dash style)
+  (let ((kind (ui-line-style-kind style)))
+    (cond
+      ((equal? kind "dashed") (nth 2 style))
+      ((equal? kind "dotted") (nth 1 style))
+      (else 0))))
+
+(define (ui-line-style-gap style)
+  (let ((kind (ui-line-style-kind style)))
+    (cond
+      ((equal? kind "dashed") (nth 3 style))
+      ((equal? kind "dotted") (nth 2 style))
+      (else 0))))
+
+(define (ui-draw-primitive-line x1 y1 x2 y2 colour thickness)
+  (renderer-draw-line x1 y1 x2 y2
+    (shapes-colour-r colour) (shapes-colour-g colour)
+    (shapes-colour-b colour) (shapes-colour-a colour)
+    thickness))
+
+(define (ui-draw-solid-segments points colour thickness)
+  (if (or (null? points) (null? (cdr points)))
+      nil
+      (let ((a (car points)) (b (nth 1 points)))
+        (ui-draw-primitive-line
+          (nth 0 a) (nth 1 a) (nth 0 b) (nth 1 b)
+          colour thickness)
+        (ui-draw-solid-segments (cdr points) colour thickness))))
+
+(define (ui-dash-segments points colour thickness dash gap
+                          drawing? pattern-remaining)
+  (if (or (null? points) (null? (cdr points)))
+      nil
+      (let ((p1 (car points)) (p2 (nth 1 points)))
+        (let ((x1 (nth 0 p1)) (y1 (nth 1 p1)))
+          (let ((dx (- (nth 0 p2) x1)) (dy (- (nth 1 p2) y1)))
+            (let ((length (sqrt (+ (* dx dx) (* dy dy)))))
+              (if (<= length 0.0001)
+                  (ui-dash-segments (cdr points) colour thickness
+                    dash gap drawing? pattern-remaining)
+                  (let ((ux (/ dx length)) (uy (/ dy length)))
+                    (ui-dash-walk x1 y1 ux uy length colour thickness dash gap
+                      drawing? pattern-remaining (cdr points))))))))))
+
+(define (ui-dash-walk x y ux uy segment-left colour thickness dash gap
+                      drawing? pattern-remaining next-points)
+  (if (<= segment-left 0.0001)
+      (ui-dash-segments next-points colour thickness dash gap
+        drawing? pattern-remaining)
+      (let ((step (shapes-min segment-left pattern-remaining)))
+        (if drawing?
+            (ui-draw-primitive-line x y
+              (+ x (* ux step)) (+ y (* uy step))
+              colour thickness)
+            nil)
+        (let ((nx (+ x (* ux step)))
+              (ny (+ y (* uy step)))
+              (left (- segment-left step))
+              (pattern-left (- pattern-remaining step)))
+          (if (<= pattern-left 0.0001)
+              (let ((next-drawing (not drawing?))
+                    (next-pattern (if drawing? gap dash)))
+                (if (<= left 0.0001)
+                    (ui-dash-segments next-points colour thickness dash gap
+                      next-drawing next-pattern)
+                    (ui-dash-walk nx ny ux uy left colour thickness dash gap
+                      next-drawing next-pattern next-points)))
+              (ui-dash-walk nx ny ux uy left colour thickness dash gap
+                drawing? pattern-left next-points))))))
+
+(define (ui-draw-polyline points colour style)
+  (if (or (null? points) (null? (cdr points)))
+      nil
+      (let ((kind (ui-line-style-kind style))
+            (thickness (ui-line-style-thickness style)))
+        (if (equal? kind "solid")
+            (ui-draw-solid-segments points colour thickness)
+            (ui-dash-segments points colour thickness
+              (ui-line-style-dash style) (ui-line-style-gap style)
+              #t (ui-line-style-dash style))))))
+
+(define (ui-draw-line x1 y1 x2 y2 colour style)
+  (ui-draw-polyline
+    (list (list x1 y1) (list x2 y2)) colour style))
+
+(define (ui-draw-dashed-line x1 y1 x2 y2 colour thickness dash gap)
+  (ui-draw-line x1 y1 x2 y2 colour (ui-line-dashed thickness dash gap)))
+
+(define (ui-draw-dotted-line x1 y1 x2 y2 colour thickness gap)
+  (ui-draw-line x1 y1 x2 y2 colour (ui-line-dotted thickness gap)))
+
+(define (ui-quadratic-points x1 y1 cx cy x2 y2 segments)
+  (let ((count (shapes-max 1 segments)))
+    (ui-quadratic-points-loop x1 y1 cx cy x2 y2 count count nil)))
+
+(define (ui-quadratic-points-loop x1 y1 cx cy x2 y2 total index acc)
+  (if (< index 0)
+      acc
+      (let ((t (/ index total)))
+        (let ((u (- 1.0 t)))
+          (let ((x (+ (* u u x1) (* 2.0 u t cx) (* t t x2)))
+                (y (+ (* u u y1) (* 2.0 u t cy) (* t t y2))))
+            (ui-quadratic-points-loop x1 y1 cx cy x2 y2 total (- index 1)
+              (cons (list x y) acc)))))))
+
+(define (ui-draw-quadratic-curve x1 y1 cx cy x2 y2 colour style segments)
+  (ui-draw-polyline
+    (ui-quadratic-points x1 y1 cx cy x2 y2 segments)
+    colour style))
