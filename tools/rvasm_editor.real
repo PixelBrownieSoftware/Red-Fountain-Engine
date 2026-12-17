@@ -242,7 +242,7 @@
 
 (define (rve-focus-is-field? focus)
   (or (equal? focus "path") (equal? focus "value")
-      (equal? focus "address")))
+      (equal? focus "address") (equal? focus "label")))
 
 (define (rve-set-focus focus)
   (entity-set rve-state "focus" focus)
