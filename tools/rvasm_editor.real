@@ -187,6 +187,9 @@
     (entity-set rve-state "focus" "sentence")
     (entity-set rve-state "dirty" #f)
     (entity-set rve-state "output" "")
+    (entity-set rve-state "options" nil)
+    (entity-set rve-state "option-complete" #f)
+    (entity-set rve-state "preview" "")
     (entity-set rve-state "status" "Select a line or start a new line.")
     (edit-set-text (entity-get rve-state "value-field") "")
     (edit-set-text (entity-get rve-state "address-field") "")))
@@ -239,20 +242,37 @@
                 (set! next (- selected (- rve-page-size 1)))))
         (entity-set rve-state "scroll" (ui-clamp next 0 max-scroll))))))
 
-(define (rve-option-list)
-  (let ((sentence (entity-get rve-state "sentence")))
-    (append
-      (if (and (not (null? sentence))
-               (ip-complete? rve-words rve-rules sentence nil))
-          (list (list "finish" "Finish line"))
-          nil)
-      (map (lambda (word) (list (car word) (nth 1 word)))
-           (ip-options rve-words rve-rules sentence nil))
-      (if (null? sentence) nil
-          (list (list "@back" "Backspace"))))))
+(define (rve-compute-options sentence complete)
+  (append
+    (if complete (list (list "finish" "Finish line")) nil)
+    (map (lambda (word) (list (car word) (nth 1 word)))
+         (ip-options rve-words rve-rules sentence nil))
+    (if (null? sentence) nil
+        (list (list "@back" "Backspace")))))
+
+(define (rve-refresh-line-cache)
+  (if (not (entity-get rve-state "editing"))
+      (begin
+        (entity-set rve-state "options" nil)
+        (entity-set rve-state "option-complete" #f)
+        (entity-set rve-state "preview" ""))
+      (let* ((sentence (entity-get rve-state "sentence"))
+             (complete (and (not (null? sentence))
+                            (ip-complete? rve-words rve-rules sentence nil)))
+             (options (rve-compute-options sentence complete)))
+        (entity-set rve-state "options" options)
+        (entity-set rve-state "option-complete" complete)
+        (entity-set rve-state "preview" (rve-line-preview)))))
+
+(define (rve-refresh-preview)
+  (if (entity-get rve-state "editing")
+      (entity-set rve-state "preview" (rve-line-preview))
+      nil))
 
 (define (rve-options)
-  (if (entity-get rve-state "editing") (rve-option-list) nil))
+  (if (entity-get rve-state "editing")
+      (entity-get rve-state "options")
+      nil))
 
 (define (rve-option-selected)
   (let ((count (length (rve-options))))
@@ -260,10 +280,8 @@
         (ui-clamp (entity-get rve-state "option-selected") 0 (- count 1)))))
 
 (define (rve-sentence-complete?)
-  (let ((sentence (entity-get rve-state "sentence")))
-    (and (entity-get rve-state "editing")
-         (not (null? sentence))
-         (ip-complete? rve-words rve-rules sentence nil))))
+  (and (entity-get rve-state "editing")
+       (entity-get rve-state "option-complete")))
 
 (define (rve-error-message result)
   (let ((payload (nth 1 result)))
@@ -327,6 +345,7 @@
   (entity-set rve-state "option-selected" 0)
   (edit-set-text (entity-get rve-state "value-field") "")
   (edit-set-text (entity-get rve-state "address-field") "")
+  (rve-refresh-line-cache)
   (rve-set-focus "sentence"))
 
 (define (rve-start-add)
@@ -336,6 +355,7 @@
   (entity-set rve-state "option-selected" 0)
   (edit-set-text (entity-get rve-state "value-field") "")
   (edit-set-text (entity-get rve-state "address-field") "")
+  (rve-refresh-line-cache)
   (rve-set-focus "sentence")
   (rve-status "New line: choose a mnemonic."))
 
@@ -397,6 +417,7 @@
                   (rve-literal-text line))
                 (edit-set-text (entity-get rve-state "address-field")
                   (rve-address-text line))
+                (rve-refresh-line-cache)
                 (rve-set-focus "sentence")
                 (rve-status "Editing line. Choose operands or press Finish line.")))))))
 
@@ -430,11 +451,13 @@
               (entity-set rve-state "sentence"
                 (ip-back rve-words rve-rules sentence nil))
               (entity-set rve-state "option-selected" 0)
+              (rve-refresh-line-cache)
               (rve-status "Removed last choice.")))
         (begin
           (entity-set rve-state "sentence"
             (ip-select rve-words rve-rules sentence nil id))
           (entity-set rve-state "option-selected" 0)
+          (rve-refresh-line-cache)
           (if (equal? id "imm")
               (begin (rve-set-focus "value")
                      (rve-status "Enter a numeric value.")))
@@ -597,13 +620,15 @@
            (rve-set-focus "address")
            (if (= key KEY-ESCAPE)
                (rve-set-focus "sentence")
-               (edit-handle-key (entity-get rve-state "value-field") key))))
+               (begin (edit-handle-key (entity-get rve-state "value-field") key)
+                      (rve-refresh-preview)))))
       ((equal? focus "address")
        (if (= key KEY-TAB)
            (rve-set-focus "value")
            (if (= key KEY-ESCAPE)
                (rve-set-focus "sentence")
-               (edit-handle-key (entity-get rve-state "address-field") key))))
+               (begin (edit-handle-key (entity-get rve-state "address-field") key)
+                      (rve-refresh-preview)))))
       ((equal? focus "sentence")
        (if (entity-get rve-state "editing")
            (rve-key-sentence key)
@@ -618,9 +643,11 @@
       ((equal? focus "path")
        (edit-handle-text (entity-get rve-state "path-field") text))
       ((equal? focus "value")
-       (edit-handle-text (entity-get rve-state "value-field") text))
+       (edit-handle-text (entity-get rve-state "value-field") text)
+       (rve-refresh-preview))
       ((equal? focus "address")
-       (edit-handle-text (entity-get rve-state "address-field") text))
+       (edit-handle-text (entity-get rve-state "address-field") text)
+       (rve-refresh-preview))
       (else nil))))
 
 (define (rve-line-row-hit mx my)
@@ -650,9 +677,9 @@
 
 (define (rve-option-at mx my)
   (if (and (>= mx 636) (< mx 1236) (>= my 196) (< my 416))
-      (let ((col (ui-floor (/ (- mx 636) 300)))
-            (row (ui-floor (/ (- my 196) 22)))
-            (index (+ (* row 2) col)))
+      (let* ((col (ui-floor (/ (- mx 636) 300)))
+             (row (ui-floor (/ (- my 196) 22)))
+             (index (+ (* row 2) col)))
         (if (< index (length (rve-options))) index nil))
       nil))
 
@@ -774,7 +801,7 @@
             (ip-sentence-text rve-words (entity-get rve-state "sentence")))
           590 24 "left" 0.85 #f)
         (ui-draw-label 632 170
-          (string-append "Preview: " (rve-line-preview))
+          (string-append "Preview: " (entity-get rve-state "preview"))
           590 24 "left" 0.8 #f)
         (rve-draw-options (rve-options) 0 (rve-option-selected))
         (ui-draw-label 632 418 "Value" 150 18 "left" 0.7 #f)

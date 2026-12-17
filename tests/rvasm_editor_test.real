@@ -25,6 +25,13 @@
 (rve-test-check (> rve-test-draws 10) "Editor did not draw")
 
 (define rve-start-count (rve-line-count))
+; Mouse click on the add option at row 1, column 1 (index 3 when starting).
+(rve-start-add)
+(on-mouse-button-pressed MOUSE-LEFT 1000 230)
+(rve-test-check (equal? (entity-get rve-state "sentence") (list "op-add"))
+                "Mouse click did not select the add opcode")
+(rve-clear-editing)
+
 (rve-start-add)
 (rve-choose-option "op-lda")
 (rve-choose-option "r0")
