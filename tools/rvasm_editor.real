@@ -1,0 +1,799 @@
+; Visual REAL assembly editor.
+; Edits the active (asm ...) .real source file, builds lines with the inverse
+; parser, validates them through compiler/rvasm.real and runs them on the VM.
+
+(load-file "examples/lib/input.real")
+(load-file "arbiter/real/inverse_parser.real")
+(load-file "arbiter/real/ui.real")
+(load-file "examples/lib/text-ui.real")
+(load-file "examples/lib/editable-field.real")
+(load-file "compiler/rvasm.real")
+
+(define rve-register-ids
+  (list "r0" "r1" "r2" "r3" "r4" "r5" "r6" "r7"
+        "r8" "r9" "r10" "r11" "r12" "r13" "r14" "r15"))
+
+(define rve-op-ids
+  (list (list "op-halt" "halt")
+        (list "op-lda" "lda")
+        (list "op-mov" "mov")
+        (list "op-add" "add")
+        (list "op-sub" "sub")
+        (list "op-mul" "mul")
+        (list "op-div" "div")
+        (list "op-print" "print")
+        (list "op-sta" "sta")
+        (list "op-ldm" "ldm")))
+
+(define (rve-register-symbol id)
+  (cond
+    ((equal? id "r0") 'r0) ((equal? id "r1") 'r1)
+    ((equal? id "r2") 'r2) ((equal? id "r3") 'r3)
+    ((equal? id "r4") 'r4) ((equal? id "r5") 'r5)
+    ((equal? id "r6") 'r6) ((equal? id "r7") 'r7)
+    ((equal? id "r8") 'r8) ((equal? id "r9") 'r9)
+    ((equal? id "r10") 'r10) ((equal? id "r11") 'r11)
+    ((equal? id "r12") 'r12) ((equal? id "r13") 'r13)
+    ((equal? id "r14") 'r14) ((equal? id "r15") 'r15)
+    (else (error (string-append "RVASM editor: bad register id " id)))))
+
+(define (rve-op-symbol id)
+  (cond
+    ((equal? id "op-halt") 'halt) ((equal? id "op-lda") 'lda)
+    ((equal? id "op-mov") 'mov) ((equal? id "op-add") 'add)
+    ((equal? id "op-sub") 'sub) ((equal? id "op-mul") 'mul)
+    ((equal? id "op-div") 'div) ((equal? id "op-print") 'print)
+    ((equal? id "op-sta") 'sta) ((equal? id "op-ldm") 'ldm)
+    (else (error (string-append "RVASM editor: bad op id " id)))))
+
+(define rve-words
+  (append
+    (map (lambda (entry) (list (car entry) (nth 1 entry) nil)) rve-op-ids)
+    (map (lambda (reg) (list reg reg nil)) rve-register-ids)
+    (list (list "imm" "value" nil)
+          (list "addr" "address" nil)
+          (list "@end" "Finish line" nil))))
+
+(define (rve-reg-rules slot op-id)
+  (map (lambda (reg) (list slot reg (list (list 0 op-id)))) rve-register-ids))
+
+(define (rve-mode-rules slot op-id modes)
+  (map (lambda (mode) (list slot mode (list (list 0 op-id)))) modes))
+
+(define (rve-end-rule slot op-id)
+  (list (list slot "@end" (list (list 0 op-id)))))
+
+(define (rve-rules-for op-id kind)
+  (cond
+    ((equal? kind "halt")
+     (rve-end-rule 1 op-id))
+    ((equal? kind "print")
+     (append (rve-reg-rules 1 op-id) (rve-end-rule 2 op-id)))
+    ((equal? kind "lda")
+     (append (rve-reg-rules 1 op-id)
+             (rve-mode-rules 2 op-id (list "imm" "addr"))
+             (rve-end-rule 3 op-id)))
+    ((equal? kind "sta")
+     (append (rve-reg-rules 1 op-id)
+             (rve-mode-rules 2 op-id (list "addr"))
+             (rve-end-rule 3 op-id)))
+    ((equal? kind "ldm")
+     (append (rve-reg-rules 1 op-id)
+             (rve-mode-rules 2 op-id (list "addr"))
+             (rve-end-rule 3 op-id)))
+    ((equal? kind "mov")
+     (append (rve-reg-rules 1 op-id) (rve-reg-rules 2 op-id)
+             (rve-end-rule 3 op-id)))
+    (else
+     (append (rve-reg-rules 1 op-id) (rve-reg-rules 2 op-id)
+             (rve-reg-rules 3 op-id) (rve-end-rule 4 op-id)))))
+
+(define rve-rules
+  (append
+    (map (lambda (entry) (list 0 (car entry) nil)) rve-op-ids)
+    (rve-rules-for "op-halt" "halt")
+    (rve-rules-for "op-lda" "lda")
+    (rve-rules-for "op-mov" "mov")
+    (rve-rules-for "op-add" "add")
+    (rve-rules-for "op-sub" "sub")
+    (rve-rules-for "op-mul" "mul")
+    (rve-rules-for "op-div" "div")
+    (rve-rules-for "op-print" "print")
+    (rve-rules-for "op-sta" "sta")
+    (rve-rules-for "op-ldm" "ldm")))
+
+(define (rve-drop items count)
+  (if (or (<= count 0) (null? items)) items
+      (rve-drop (cdr items) (- count 1))))
+
+(define (rve-take items count)
+  (if (or (<= count 0) (null? items)) nil
+      (cons (car items) (rve-take (cdr items) (- count 1)))))
+
+(define (rve-list-set items index value)
+  (if (null? items) nil
+      (if (= index 0)
+          (cons value (cdr items))
+          (cons (car items) (rve-list-set (cdr items) (- index 1) value)))))
+
+(define (rve-list-remove items index)
+  (if (null? items) nil
+      (if (= index 0) (cdr items)
+          (cons (car items) (rve-list-remove (cdr items) (- index 1))))))
+
+; Simpler recursive decimal parser: walks code points, returns number or 'invalid.
+(define (rve-num-walk cps value frac dot negative digit-seen)
+  (if (null? cps)
+      (if (not digit-seen)
+          'invalid
+          (let ((signed (if negative (- 0 value) value)))
+            (if dot (/ signed frac) signed)))
+      (let ((cp (car cps)))
+        (cond
+          ((and (>= cp 48) (<= cp 57))
+           (rve-num-walk (cdr cps) (+ (* value 10) (- cp 48))
+                         (if dot (* frac 10) frac) dot negative #t))
+          ((and (= cp 46) (not dot))
+           (rve-num-walk (cdr cps) value frac #t negative digit-seen))
+          ((and (= cp 45) (not digit-seen) (not negative) (= value 0))
+           (rve-num-walk (cdr cps) value frac dot #t digit-seen))
+          (else 'invalid)))))
+
+(define (rve-number-invalid? value) (equal? value 'invalid))
+
+(define (rve-number-value text)
+  (let ((cps (string-utf8-codepoints text)))
+    (if (null? cps) 'invalid
+        (rve-num-walk cps 0 1 #f #f #f))))
+
+(define (rve-address-value text)
+  (let ((value (rve-number-value text)))
+    (if (and (number? value) (integer? value)
+             (>= value 0) (<= value 255))
+        value
+        'invalid)))
+
+(define (rve-path-accepts? text) #t)
+(define (rve-number-accepts? text)
+  (or (equal? text "") (or (number? (rve-number-value text)) #t)))
+(define (rve-address-accepts? text)
+  (or (equal? text "") (not (rve-number-invalid? (rve-number-value text)))))
+
+(define-persistent rve-state (entity-create "rvasm-editor"))
+(define-persistent rve-fields-initialized
+  (begin
+    (entity-set rve-state "path-field" (edit-field "examples/asm/arithmetic.real" 512 rve-path-accepts?))
+    (entity-set rve-state "value-field" (edit-field "" 64 rve-number-accepts?))
+    (entity-set rve-state "address-field" (edit-field "" 8 rve-address-accepts?))
+    #t))
+
+(define (rve-read-lines path)
+  (if (not (file-exists? path))
+      (error (string-append "RVASM editor: file not found: " path)))
+  (let ((data (read-data-file path)))
+    (if (and (pair? data) (equal? (car data) 'asm))
+        (cdr data)
+        (error (string-append "RVASM editor: not an (asm ...) file: " path)))))
+
+(define (rve-init-state)
+  (let ((lines (rve-read-lines "examples/asm/arithmetic.real")))
+    (entity-set rve-state "lines" lines)
+    (entity-set rve-state "selected" 0)
+    (entity-set rve-state "scroll" 0)
+    (entity-set rve-state "editing" #f)
+    (entity-set rve-state "edit-index" nil)
+    (entity-set rve-state "sentence" nil)
+    (entity-set rve-state "option-selected" 0)
+    (entity-set rve-state "focus" "sentence")
+    (entity-set rve-state "dirty" #f)
+    (entity-set rve-state "output" "")
+    (entity-set rve-state "status" "Select a line or start a new line.")
+    (edit-set-text (entity-get rve-state "value-field") "")
+    (edit-set-text (entity-get rve-state "address-field") "")))
+
+(define-persistent rve-initialized
+  (begin
+    (if (null? (entity-get rve-state "lines"))
+        (rve-init-state)
+        nil)
+    #t))
+
+(define (rve-focus-is-field? focus)
+  (or (equal? focus "path") (equal? focus "value")
+      (equal? focus "address")))
+
+(define (rve-set-focus focus)
+  (entity-set rve-state "focus" focus)
+  (input-text-mode (rve-focus-is-field? focus)))
+
+(define (rve-lines) (entity-get rve-state "lines"))
+(define (rve-line-count) (length (rve-lines)))
+(define (rve-selected) (entity-get rve-state "selected"))
+
+(define (rve-status text)
+  (entity-set rve-state "status" text))
+
+(define (rve-selected-line)
+  (let ((lines (rve-lines)) (index (rve-selected)))
+    (if (and (>= index 0) (< index (length lines)))
+        (nth index lines)
+        nil)))
+
+(define (rve-select-index index)
+  (let ((count (rve-line-count)))
+    (if (= count 0)
+        (entity-set rve-state "selected" 0)
+        (let ((next (ui-clamp index 0 (- count 1))))
+          (entity-set rve-state "selected" next)
+          (rve-keep-visible)))))
+
+(define rve-page-size 15)
+
+(define (rve-keep-visible)
+  (let ((selected (rve-selected)) (scroll (entity-get rve-state "scroll"))
+        (count (rve-line-count)))
+    (let ((max-scroll (ui-max 0 (- count rve-page-size))))
+      (let ((next (ui-clamp scroll 0 max-scroll)))
+        (if (< selected next) (set! next selected)
+            (if (>= selected (+ next rve-page-size))
+                (set! next (- selected (- rve-page-size 1)))))
+        (entity-set rve-state "scroll" (ui-clamp next 0 max-scroll))))))
+
+(define (rve-option-list)
+  (let ((sentence (entity-get rve-state "sentence")))
+    (append
+      (if (and (not (null? sentence))
+               (ip-complete? rve-words rve-rules sentence nil))
+          (list (list "finish" "Finish line"))
+          nil)
+      (map (lambda (word) (list (car word) (nth 1 word)))
+           (ip-options rve-words rve-rules sentence nil))
+      (if (null? sentence) nil
+          (list (list "@back" "Backspace"))))))
+
+(define (rve-options)
+  (if (entity-get rve-state "editing") (rve-option-list) nil))
+
+(define (rve-option-selected)
+  (let ((count (length (rve-options))))
+    (if (= count 0) 0
+        (ui-clamp (entity-get rve-state "option-selected") 0 (- count 1)))))
+
+(define (rve-sentence-complete?)
+  (let ((sentence (entity-get rve-state "sentence")))
+    (and (entity-get rve-state "editing")
+         (not (null? sentence))
+         (ip-complete? rve-words rve-rules sentence nil))))
+
+(define (rve-error-message result)
+  (let ((payload (nth 1 result)))
+    (if (string? payload) payload (write-to-string payload))))
+
+(define (rve-line-from-state)
+  (let ((sentence (entity-get rve-state "sentence")))
+    (if (null? sentence)
+        (error "No line in progress")
+        (let ((op (car sentence)))
+          (cond
+            ((equal? op "op-halt")
+             (list 'halt))
+            ((equal? op "op-print")
+             (list 'print (rve-register-symbol (nth 1 sentence))))
+            ((equal? op "op-mov")
+             (list 'mov (rve-register-symbol (nth 1 sentence))
+                   (rve-register-symbol (nth 2 sentence))))
+            ((or (equal? op "op-add") (equal? op "op-sub")
+                 (equal? op "op-mul") (equal? op "op-div"))
+             (list (rve-op-symbol op)
+                   (rve-register-symbol (nth 1 sentence))
+                   (rve-register-symbol (nth 2 sentence))
+                   (rve-register-symbol (nth 3 sentence))))
+            ((equal? op "op-lda")
+             (let ((rd (rve-register-symbol (nth 1 sentence)))
+                   (mode (nth 2 sentence)))
+               (if (equal? mode "addr")
+                   (let ((addr (rve-address-value (edit-text (entity-get rve-state "address-field")))))
+                     (if (rve-number-invalid? addr)
+                         (error "Address must be an integer 0..255")
+                         (list 'lda rd (list 'mem addr))))
+                   (let ((value (rve-number-value (edit-text (entity-get rve-state "value-field")))))
+                     (if (rve-number-invalid? value)
+                         (error "Value must be a number or decimal")
+                         (list 'lda rd value))))))
+            ((or (equal? op "op-sta") (equal? op "op-ldm"))
+             (let ((addr (rve-address-value (edit-text (entity-get rve-state "address-field")))))
+               (if (rve-number-invalid? addr)
+                   (error "Address must be an integer 0..255")
+                   (list (rve-op-symbol op)
+                         (rve-register-symbol (nth 1 sentence)) addr))))
+            (else (error "Unknown assembly line")))))))
+
+(define (rve-validate-line line)
+  (let ((result (try-eval (list 'rvasm-assemble (list 'quote (list 'asm line))))))
+    (if (nth 0 result)
+        #t
+        (rve-error-message result))))
+
+(define (rve-line-preview)
+  (let ((result (try-eval '(rve-line-from-state))))
+    (if (nth 0 result)
+        (write-data (nth 1 result))
+        (string-append "incomplete: " (rve-error-message result)))))
+
+(define (rve-clear-editing)
+  (entity-set rve-state "editing" #f)
+  (entity-set rve-state "edit-index" nil)
+  (entity-set rve-state "sentence" nil)
+  (entity-set rve-state "option-selected" 0)
+  (edit-set-text (entity-get rve-state "value-field") "")
+  (edit-set-text (entity-get rve-state "address-field") "")
+  (rve-set-focus "sentence"))
+
+(define (rve-start-add)
+  (entity-set rve-state "editing" #t)
+  (entity-set rve-state "edit-index" nil)
+  (entity-set rve-state "sentence" nil)
+  (entity-set rve-state "option-selected" 0)
+  (edit-set-text (entity-get rve-state "value-field") "")
+  (edit-set-text (entity-get rve-state "address-field") "")
+  (rve-set-focus "sentence")
+  (rve-status "New line: choose a mnemonic."))
+
+(define (rve-sentence-tokens line)
+  (if (not (pair? line)) nil
+      (let ((op (car line)))
+        (cond
+          ((equal? op 'halt) (list "op-halt"))
+          ((equal? op 'print) (list "op-print" (rve-register-id (nth 1 line))))
+          ((equal? op 'mov)
+           (list "op-mov" (rve-register-id (nth 1 line))
+                 (rve-register-id (nth 2 line))))
+          ((or (equal? op 'add) (equal? op 'sub) (equal? op 'mul) (equal? op 'div))
+           (list (rve-op-id op) (rve-register-id (nth 1 line))
+                 (rve-register-id (nth 2 line)) (rve-register-id (nth 3 line))))
+          ((equal? op 'lda)
+           (let ((operand (nth 2 line)))
+             (list "op-lda" (rve-register-id (nth 1 line))
+                   (if (and (pair? operand) (equal? (car operand) 'mem))
+                       "addr" "imm"))))
+          ((or (equal? op 'sta) (equal? op 'ldm))
+           (list (rve-op-id op) (rve-register-id (nth 1 line)) "addr"))
+          (else nil)))))
+
+(define (rve-register-id sym)
+  (cond
+    ((equal? sym 'r0) "r0") ((equal? sym 'r1) "r1")
+    ((equal? sym 'r2) "r2") ((equal? sym 'r3) "r3")
+    ((equal? sym 'r4) "r4") ((equal? sym 'r5) "r5")
+    ((equal? sym 'r6) "r6") ((equal? sym 'r7) "r7")
+    ((equal? sym 'r8) "r8") ((equal? sym 'r9) "r9")
+    ((equal? sym 'r10) "r10") ((equal? sym 'r11) "r11")
+    ((equal? sym 'r12) "r12") ((equal? sym 'r13) "r13")
+    ((equal? sym 'r14) "r14") ((equal? sym 'r15) "r15")
+    (else (error "RVASM editor: bad register symbol"))))
+
+(define (rve-op-id sym)
+  (cond
+    ((equal? sym 'halt) "op-halt") ((equal? sym 'lda) "op-lda")
+    ((equal? sym 'mov) "op-mov") ((equal? sym 'add) "op-add")
+    ((equal? sym 'sub) "op-sub") ((equal? sym 'mul) "op-mul")
+    ((equal? sym 'div) "op-div") ((equal? sym 'print) "op-print")
+    ((equal? sym 'sta) "op-sta") ((equal? sym 'ldm) "op-ldm")
+    (else (error "RVASM editor: bad op symbol"))))
+
+(define (rve-start-edit)
+  (let ((line (rve-selected-line)))
+    (if (null? line)
+        (rve-status "No line selected.")
+        (let ((tokens (rve-sentence-tokens line)))
+          (if (null? tokens)
+              (rve-status "Cannot edit this line.")
+              (begin
+                (entity-set rve-state "editing" #t)
+                (entity-set rve-state "edit-index" (rve-selected))
+                (entity-set rve-state "sentence" tokens)
+                (entity-set rve-state "option-selected" 0)
+                (edit-set-text (entity-get rve-state "value-field")
+                  (rve-literal-text line))
+                (edit-set-text (entity-get rve-state "address-field")
+                  (rve-address-text line))
+                (rve-set-focus "sentence")
+                (rve-status "Editing line. Choose operands or press Finish line.")))))))
+
+(define (rve-literal-text line)
+  (if (and (pair? line) (equal? (car line) 'lda))
+      (let ((operand (nth 2 line)))
+        (if (and (pair? operand) (equal? (car operand) 'mem))
+            ""
+            (write-to-string operand)))
+      ""))
+
+(define (rve-address-text line)
+  (if (not (pair? line)) ""
+      (let ((op (car line)))
+        (cond
+          ((and (equal? op 'lda) (pair? (nth 2 line))
+                (equal? (car (nth 2 line)) 'mem))
+           (write-to-string (nth 1 (nth 2 line))))
+          ((or (equal? op 'sta) (equal? op 'ldm))
+           (write-to-string (nth 2 line)))
+          (else "")))))
+
+(define (rve-choose-option id)
+  (let ((sentence (entity-get rve-state "sentence")))
+    (if (equal? id "finish")
+        (begin (rve-finish-line) #t)
+        (if (equal? id "@back")
+        (if (null? sentence)
+            nil
+            (begin
+              (entity-set rve-state "sentence"
+                (ip-back rve-words rve-rules sentence nil))
+              (entity-set rve-state "option-selected" 0)
+              (rve-status "Removed last choice.")))
+        (begin
+          (entity-set rve-state "sentence"
+            (ip-select rve-words rve-rules sentence nil id))
+          (entity-set rve-state "option-selected" 0)
+          (if (equal? id "imm")
+              (begin (rve-set-focus "value")
+                     (rve-status "Enter a numeric value.")))
+          (if (equal? id "addr")
+              (begin (rve-set-focus "address")
+                     (rve-status "Enter a memory address 0..255.")))
+          (if (equal? id "op-halt")
+              (rve-status "Line complete: press Finish line."))
+          #t)))))
+
+(define (rve-finish-line)
+  (if (not (rve-sentence-complete?))
+      (rve-status "Line is not complete yet.")
+      (let ((line-result (try-eval '(rve-line-from-state))))
+        (if (not (nth 0 line-result))
+            (rve-status (rve-error-message line-result))
+            (let ((line (nth 1 line-result)))
+              (let ((valid (rve-validate-line line)))
+                (if (not (equal? valid #t))
+                    (rve-status (string-append "Assembler: " valid))
+                    (begin
+                      (if (null? (entity-get rve-state "edit-index"))
+                          (entity-set rve-state "lines"
+                            (append (rve-lines) (list line)))
+                          (entity-set rve-state "lines"
+                            (rve-list-set (rve-lines)
+                                          (entity-get rve-state "edit-index") line)))
+                      (entity-set rve-state "dirty" #t)
+                      (rve-select-index
+                        (if (null? (entity-get rve-state "edit-index"))
+                            (- (rve-line-count) 1)
+                            (entity-get rve-state "edit-index")))
+                      (rve-clear-editing)
+                      (rve-status "Line checked by the assembler and stored.")))))))))
+
+(define (rve-delete-selected)
+  (let ((count (rve-line-count)) (index (rve-selected)))
+    (if (or (= count 0) (>= index count))
+        (rve-status "No line to delete.")
+        (begin
+          (entity-set rve-state "lines" (rve-list-remove (rve-lines) index))
+          (entity-set rve-state "dirty" #t)
+          (rve-select-index (if (>= index (- count 1)) (- count 2) index))
+          (rve-status "Line deleted.")))))
+
+(define (rve-move-line direction)
+  (let ((index (rve-selected)) (count (rve-line-count)))
+    (if (or (< index 0) (>= index count))
+        nil
+        (if (equal? direction "up")
+            (if (= index 0) nil
+                (let ((lines (rve-lines)))
+                  (let ((a (nth (- index 1) lines)) (b (nth index lines)))
+                    (entity-set rve-state "lines"
+                      (rve-list-set (rve-list-set lines (- index 1) b) index a))
+                    (entity-set rve-state "dirty" #t)
+                    (rve-select-index (- index 1)))))
+            (if (= index (- count 1)) nil
+                (let ((lines (rve-lines)))
+                  (let ((a (nth index lines)) (b (nth (+ index 1) lines)))
+                    (entity-set rve-state "lines"
+                      (rve-list-set (rve-list-set lines index b) (+ index 1) a))
+                    (entity-set rve-state "dirty" #t)
+                    (rve-select-index (+ index 1)))))))))
+
+(define (rve-source-data)
+  (cons 'asm (rve-lines)))
+
+(define (rve-save)
+  (let ((path (edit-text (entity-get rve-state "path-field"))))
+    (if (= (string-byte-length path) 0)
+        (rve-status "Path is empty.")
+        (let ((written (file-write path (string-append (write-data (rve-source-data)) "\n"))))
+          (if written
+              (begin (entity-set rve-state "dirty" #f)
+                     (rve-status (string-append "Saved " path)))
+              (rve-status (string-append "Could not write " path)))))))
+
+(define (rve-load)
+  (let ((path (edit-text (entity-get rve-state "path-field"))))
+    (let ((result (try-eval (list 'rve-read-lines path))))
+      (if (nth 0 result)
+          (begin
+            (entity-set rve-state "lines" (nth 1 result))
+            (entity-set rve-state "selected" 0)
+            (entity-set rve-state "scroll" 0)
+            (entity-set rve-state "dirty" #f)
+            (rve-clear-editing)
+            (rve-status (string-append "Loaded " path)))
+          (rve-status (rve-error-message result))))))
+
+(define (rve-assemble-and-run)
+  (let ((prog-result (try-eval
+                      (list 'rvasm-assemble
+                            (list 'quote (rve-source-data))))))
+    (if (not (nth 0 prog-result))
+        (begin (rve-status (string-append "Assembler error: " (rve-error-message prog-result)))
+               (entity-set rve-state "output" "")
+               #f)
+        (let* ((bytecode (nth 1 prog-result))
+               (words (nth 1 (nth 2 bytecode)))
+               (consts (nth 1 (nth 3 bytecode)))
+               (run-result (try-eval
+                             (list 'rvm-run (list 'quote bytecode)))))
+          (if (nth 0 run-result)
+              (begin
+                (rve-status (string-append "Assembled and ran: "
+                                           (write-to-string (length words))
+                                           " words, "
+                                           (write-to-string (length consts))
+                                           " constants."))
+                (entity-set rve-state "output"
+                  (string-append "Printed: " (write-data (nth 1 run-result))))
+                #t)
+              (begin
+                (rve-status (string-append "VM error: "
+                                           (rve-error-message run-result)))
+                (entity-set rve-state "output" "")
+                #f))))))
+
+(define (rve-click-option index)
+  (let ((options (rve-options)))
+    (if (and (>= index 0) (< index (length options)))
+        (rve-choose-option (car (nth index options)))
+        nil)))
+
+(define (rve-option-key key)
+  (let ((count (length (rve-options))))
+    (if (= count 0)
+        nil
+        (if (= key KEY-UP)
+            (entity-set rve-state "option-selected"
+              (ui-menu-move (rve-option-selected) count "up"))
+            (if (= key KEY-DOWN)
+                (entity-set rve-state "option-selected"
+                  (ui-menu-move (rve-option-selected) count "down"))
+                (if (= key KEY-ENTER)
+                    (rve-click-option (rve-option-selected))))))))
+
+(define (rve-key-sentence key)
+  (cond
+    ((= key KEY-BACKSPACE)
+     (if (not (null? (entity-get rve-state "sentence")))
+         (rve-choose-option "@back")
+         nil))
+    ((= key KEY-ESCAPE) (rve-clear-editing))
+    (else (rve-option-key key))))
+
+(define (on-key-pressed key)
+  (let ((focus (entity-get rve-state "focus")))
+    (cond
+      ((equal? focus "path")
+       (if (= key KEY-TAB)
+           (rve-set-focus "sentence")
+           (if (= key KEY-ESCAPE)
+               (rve-set-focus "sentence")
+               (edit-handle-key (entity-get rve-state "path-field") key))))
+      ((equal? focus "value")
+       (if (= key KEY-TAB)
+           (rve-set-focus "address")
+           (if (= key KEY-ESCAPE)
+               (rve-set-focus "sentence")
+               (edit-handle-key (entity-get rve-state "value-field") key))))
+      ((equal? focus "address")
+       (if (= key KEY-TAB)
+           (rve-set-focus "value")
+           (if (= key KEY-ESCAPE)
+               (rve-set-focus "sentence")
+               (edit-handle-key (entity-get rve-state "address-field") key))))
+      ((equal? focus "sentence")
+       (if (entity-get rve-state "editing")
+           (rve-key-sentence key)
+           (cond
+             ((= key KEY-UP) (rve-select-index (- (rve-selected) 1)))
+             ((= key KEY-DOWN) (rve-select-index (+ (rve-selected) 1)))
+             (else nil)))))))
+
+(define (on-text-input text)
+  (let ((focus (entity-get rve-state "focus")))
+    (cond
+      ((equal? focus "path")
+       (edit-handle-text (entity-get rve-state "path-field") text))
+      ((equal? focus "value")
+       (edit-handle-text (entity-get rve-state "value-field") text))
+      ((equal? focus "address")
+       (edit-handle-text (entity-get rve-state "address-field") text))
+      (else nil))))
+
+(define (rve-line-row-hit mx my)
+  (let ((scroll (entity-get rve-state "scroll")))
+    (if (and (>= mx 32) (< mx 592) (>= my 150) (< my (+ 150 (* rve-page-size 28))))
+        (+ scroll (ui-floor (/ (- my 150) 28)))
+        nil)))
+
+(define (rve-action-hit name x y width height mx my)
+  (if (ui-hit? x y width height mx my)
+      (begin (rve-set-focus "sentence") (rve-action name) #t)
+      #f))
+
+(define (rve-action name)
+  (cond
+    ((equal? name "new") (rve-start-add))
+    ((equal? name "edit") (rve-start-edit))
+    ((equal? name "delete") (rve-delete-selected))
+    ((equal? name "up") (rve-move-line "up"))
+    ((equal? name "down") (rve-move-line "down"))
+    ((equal? name "finish") (rve-finish-line))
+    ((equal? name "cancel") (rve-clear-editing))
+    ((equal? name "load") (rve-load))
+    ((equal? name "save") (rve-save))
+    ((equal? name "run") (rve-assemble-and-run))
+    (else nil)))
+
+(define (rve-option-at mx my)
+  (if (and (>= mx 636) (< mx 1236) (>= my 196) (< my 416))
+      (let ((col (ui-floor (/ (- mx 636) 300)))
+            (row (ui-floor (/ (- my 196) 22)))
+            (index (+ (* row 2) col)))
+        (if (< index (length (rve-options))) index nil))
+      nil))
+
+(define (rve-line-scrollbar-click my)
+  (let ((count (rve-line-count)))
+    (let ((max-scroll (ui-max 0 (- count rve-page-size))))
+      (if (> max-scroll 0)
+          (entity-set rve-state "scroll"
+            (ui-clamp (ui-floor (+ 0.5 (ui-scrollbar-value-at
+                                         my 150 (* rve-page-size 28) max-scroll)))
+                      0 max-scroll))
+          nil))))
+
+(define (on-mouse-button-pressed button mx my)
+  (if (= button MOUSE-LEFT)
+      (cond
+        ((ui-hit? 32 60 480 32 mx my) (rve-set-focus "path"))
+        ((ui-hit? 636 442 200 30 mx my) (rve-set-focus "value"))
+        ((ui-hit? 856 442 200 30 mx my) (rve-set-focus "address"))
+        ((and (>= mx 596) (< mx 616) (>= my 150) (< my (+ 150 (* rve-page-size 28))))
+         (rve-line-scrollbar-click my))
+        ((rve-line-row-hit mx my)
+         (let ((row (rve-line-row-hit mx my)))
+           (if (< row (rve-line-count)) (rve-select-index row)))
+         #t)
+        ((rve-option-at mx my)
+         (rve-set-focus "sentence")
+         (rve-click-option (rve-option-at mx my))
+         #t)
+        ((rve-action-hit "load" 530 60 80 32 mx my) nil)
+        ((rve-action-hit "save" 620 60 80 32 mx my) nil)
+        ((rve-action-hit "run" 710 60 170 32 mx my) nil)
+        ((rve-action-hit "new" 32 588 90 32 mx my) nil)
+        ((rve-action-hit "edit" 130 588 90 32 mx my) nil)
+        ((rve-action-hit "delete" 228 588 90 32 mx my) nil)
+        ((rve-action-hit "up" 326 588 80 32 mx my) nil)
+        ((rve-action-hit "down" 414 588 80 32 mx my) nil)
+        ((rve-action-hit "finish" 636 486 130 30 mx my) nil)
+        ((rve-action-hit "cancel" 776 486 100 30 mx my) nil)
+        (else nil))))
+
+(define (on-mouse-wheel dx dy)
+  (let ((pos (renderer-mouse-pos)))
+    (if (and (not (= dy 0)) (>= (car pos) 32) (< (car pos) 616))
+        (let ((max-scroll (ui-max 0 (- (rve-line-count) rve-page-size))))
+          (entity-set rve-state "scroll"
+            (ui-clamp (+ (entity-get rve-state "scroll") (- dy)) 0 max-scroll))))))
+
+(define (rve-draw-button x y width height name label)
+  (let ((pos (renderer-mouse-pos)))
+    (let ((hover (ui-hit? x y width height (car pos) (nth 1 pos))))
+      (renderer-draw-rect x y width height
+        (if hover 80 50) (if hover 100 70) (if hover 140 90) 255 1)
+      (align-center x (+ y (/ (- height (line-height 0.8)) 2)) label 0.8 width))))
+
+(define (rve-draw-lines index end scroll)
+  (if (or (>= index end) (>= index (rve-line-count)))
+      nil
+      (let ((y (+ 150 (* (- index scroll) 28)))
+            (line (nth index (rve-lines))))
+        (if (= index (rve-selected))
+            (renderer-draw-rect 32 y 560 26 55 75 110 255 1))
+        (let ((text (string-append (write-to-string (+ index 1)) ". " (write-data line))))
+          (align-left 40 (+ y 4) (string-take text 60) 0.75))
+        (rve-draw-lines (+ index 1) end scroll))))
+
+(define (rve-draw-options options index selected)
+  (if (null? options) nil
+      (let ((col (if (= (mod-ish index 2) 0) 0 1))
+            (row (ui-floor (/ index 2))))
+        (let ((x (+ 636 (* col 300)))
+              (y (+ 196 (* row 22))))
+          (if (= index selected)
+              (renderer-draw-rect x y 292 21 55 75 110 255 1))
+          (align-left (+ x 8) (+ y 3) (nth 1 (car options)) 0.75)
+          (rve-draw-options (cdr options) (+ index 1) selected)))))
+
+(define (mod-ish a b)
+  (- a (* b (ui-floor (/ a b)))))
+
+(define (rve-draw-state-text value)
+  (if (equal? value "") "(empty)" value))
+
+(define (render)
+  (renderer-clear 16 18 24 255)
+  (ui-draw-label 32 20 "REAL assembler — visual editor" 700 30 "left" 1 #f)
+  (edit-draw (entity-get rve-state "path-field") 32 60 480 32 0.8
+             (equal? (entity-get rve-state "focus") "path"))
+  (rve-draw-button 530 60 80 32 "load" "Load")
+  (rve-draw-button 620 60 80 32 "save" "Save")
+  (rve-draw-button 710 60 170 32 "run" "Assemble & Run")
+
+  (renderer-draw-rect 32 110 560 470 26 29 38 255 1)
+  (ui-draw-label 40 118 "Assembly lines" 300 24 "left" 0.8 #f)
+  (rve-draw-lines (entity-get rve-state "scroll")
+                  (ui-min (rve-line-count) (+ (entity-get rve-state "scroll") rve-page-size))
+                  (entity-get rve-state "scroll"))
+  (let ((max-scroll (ui-max 0 (- (rve-line-count) rve-page-size))))
+    (if (> max-scroll 0)
+        (begin
+          (ui-draw-scrollbar 596 150 16 (* rve-page-size 28)
+                             (entity-get rve-state "scroll") max-scroll
+                             rve-page-size (rve-line-count))
+          (ui-draw-label 596 554 "▲▼"
+                         20 20 "left" 0.6 #f))
+        nil))
+  (rve-draw-button 32 588 90 32 "new" "New line")
+  (rve-draw-button 130 588 90 32 "edit" "Edit")
+  (rve-draw-button 228 588 90 32 "delete" "Delete")
+  (rve-draw-button 326 588 80 32 "up" "Up")
+  (rve-draw-button 414 588 80 32 "down" "Down")
+
+  (renderer-draw-rect 620 110 620 430 26 29 38 255 1)
+  (ui-draw-label 632 118 "Inverse-parser line builder" 400 24 "left" 0.85 #f)
+  (if (entity-get rve-state "editing")
+      (begin
+        (ui-draw-label 632 146
+          (string-append "Sentence: "
+            (ip-sentence-text rve-words (entity-get rve-state "sentence")))
+          590 24 "left" 0.85 #f)
+        (ui-draw-label 632 170
+          (string-append "Preview: " (rve-line-preview))
+          590 24 "left" 0.8 #f)
+        (rve-draw-options (rve-options) 0 (rve-option-selected))
+        (ui-draw-label 632 418 "Value" 150 18 "left" 0.7 #f)
+        (edit-draw (entity-get rve-state "value-field") 636 442 200 30 0.8
+                   (equal? (entity-get rve-state "focus") "value"))
+        (ui-draw-label 852 418 "Address" 150 18 "left" 0.7 #f)
+        (edit-draw (entity-get rve-state "address-field") 856 442 200 30 0.8
+                   (equal? (entity-get rve-state "focus") "address"))
+        (rve-draw-button 636 486 130 30 "finish" "Finish line")
+        (rve-draw-button 776 486 100 30 "cancel" "Cancel"))
+      (ui-draw-label 636 170
+        "Press New line or Edit to build an instruction with the inverse parser."
+        580 120 "left" 0.85 #f))
+
+  (renderer-draw-rect 620 555 620 130 22 25 33 255 1)
+  (ui-draw-label 632 563 "Status" 80 22 "left" 0.75 #f)
+  (draw-text-box (entity-get rve-state "status") 632 585 590 42 "left" 0.8)
+  (draw-text-box (entity-get rve-state "output") 632 630 590 46 "left" 0.8))
+
+(define (ui-min a b) (if (<= a b) a b))
+
+(define (update) nil)

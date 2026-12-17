@@ -5,6 +5,9 @@
 (load-file "examples/lib/text-ui.real")
 (load-file "examples/config/projects.real")
 
+(define launcher-page-size 10)
+(define launcher-row-height 34)
+
 (define (strip-suffix text suffix)
   (let ((text-length (string-byte-length text))
         (suffix-length (string-byte-length suffix)))
@@ -34,50 +37,158 @@
         title
         (if (equal? filename "character-editor/main.real")
             "Character appearance editor"
-            (humanize-project-name
-              (strip-suffix (strip-prefix filename "examples/game/") ".real"))))))
+            (if (equal? filename "tools/rvasm_editor.real")
+                "REAL assembler editor"
+                (humanize-project-name
+                  (strip-suffix (strip-prefix filename "examples/game/") ".real")))))))
 
 (define launcher (entity-create "launcher"))
 (entity-set launcher "selected" 0)
+(entity-set launcher "start" 0)
+(entity-set launcher "dragging" #f)
 (entity-set launcher "status" "F1 opens the global command prompt")
 
-(define (project-menu)
+(define (launcher-drop items count)
+  (if (or (<= count 0) (null? items)) items
+      (launcher-drop (cdr items) (- count 1))))
+
+(define (launcher-take items count)
+  (if (or (<= count 0) (null? items)) nil
+      (cons (car items) (launcher-take (cdr items) (- count 1)))))
+
+(define (launcher-files) (engine-project-files))
+(define (launcher-count) (length (launcher-files)))
+(define (launcher-max-start)
+  (let ((count (launcher-count)))
+    (if (> count launcher-page-size) (- count launcher-page-size) 0)))
+(define (launcher-start)
+  (ui-clamp (entity-get launcher "start") 0 (launcher-max-start)))
+(define (launcher-visible-files)
+  (launcher-take (launcher-drop (launcher-files) (launcher-start))
+                 launcher-page-size))
+(define (launcher-visible-menu)
   (list "Choose a project"
-        (map project-label (engine-project-files))))
+        (map project-label (launcher-visible-files))))
+(define (project-menu) (launcher-visible-menu))
+
+(define (launcher-keep-selected-visible)
+  (let ((selected (ui-clamp (entity-get launcher "selected") 0
+                            (ui-max 0 (- (launcher-count) 1))))
+        (start (launcher-start)))
+    (let ((next (if (< selected start)
+                    selected
+                    (if (>= selected (+ start launcher-page-size))
+                        (- selected (- launcher-page-size 1))
+                        start))))
+      (entity-set launcher "selected" selected)
+      (entity-set launcher "start" (ui-clamp next 0 (launcher-max-start))))))
+
+(define (launcher-set-start value)
+  (let ((next (ui-clamp value 0 (launcher-max-start))))
+    (entity-set launcher "start" next)
+    (let ((selected (entity-get launcher "selected")))
+      (if (< selected next)
+          (entity-set launcher "selected" next)
+          (if (>= selected (+ next launcher-page-size))
+              (entity-set launcher "selected" (- (+ next launcher-page-size) 1))
+              nil)))))
 
 (define (launch-project-index index)
-  (let ((path (nth index (engine-project-files))))
+  (let ((path (nth index (launcher-files))))
     (if path (engine-launch-project path) nil)))
 
 (define (launcher-key-matches? action key)
   (equal? key (engine-keybinding-find action engine-keybindings)))
 
 (define (on-key-pressed key)
-  (let ((count (length (engine-project-files))))
+  (let ((count (launcher-count)))
     (if (launcher-key-matches? "menu-up" key)
-        (entity-set launcher "selected"
-          (ui-menu-move (entity-get launcher "selected") count "up")))
+        (begin
+          (entity-set launcher "selected"
+            (ui-menu-move (entity-get launcher "selected") count "up"))
+          (launcher-keep-selected-visible)))
     (if (launcher-key-matches? "menu-down" key)
-        (entity-set launcher "selected"
-          (ui-menu-move (entity-get launcher "selected") count "down")))
+        (begin
+          (entity-set launcher "selected"
+            (ui-menu-move (entity-get launcher "selected") count "down"))
+          (launcher-keep-selected-visible)))
     (if (launcher-key-matches? "menu-confirm" key)
         (launch-project-index (entity-get launcher "selected")))))
 
+(define (launcher-menu-hit-index mx my)
+  (let ((hit (ui-menu-hit (launcher-visible-menu) 40 150 800
+                          launcher-row-height 1 mx my)))
+    (if hit (+ (launcher-start) hit) nil)))
+
+(define (launcher-scrollbar-x) 852)
+(define (launcher-scrollbar-y) (+ 150 (line-height 1) (* 12 1)))
+(define (launcher-scrollbar-height) (* launcher-page-size launcher-row-height))
+(define (launcher-scrollbar-hit? mx my)
+  (and (> (launcher-count) launcher-page-size)
+       (ui-hit? (launcher-scrollbar-x) (launcher-scrollbar-y) 16
+                (launcher-scrollbar-height) mx my)))
+
+(define (launcher-scrollbar-set my)
+  (let ((maximum (launcher-max-start)))
+    (if (> maximum 0)
+        (launcher-set-start
+          (ui-floor (+ 0.5 (ui-scrollbar-value-at
+                             my (launcher-scrollbar-y)
+                             (launcher-scrollbar-height) maximum))))
+        nil)))
+
 (define (on-mouse-move mx my)
-  (let ((hit (ui-menu-hit (project-menu) 40 150 800 34 1 mx my)))
-    (if hit (entity-set launcher "selected" hit))))
+  (if (entity-get launcher "dragging")
+      (launcher-scrollbar-set my)
+      (let ((hit (launcher-menu-hit-index mx my)))
+        (if hit (entity-set launcher "selected" hit) nil))))
 
 (define (on-mouse-button-pressed button mx my)
   (if (= button MOUSE-LEFT)
-      (let ((hit (ui-menu-hit (project-menu) 40 150 800 34 1 mx my)))
-        (if hit (launch-project-index hit)))))
+      (begin
+        (if (launcher-scrollbar-hit? mx my)
+            (begin
+              (entity-set launcher "dragging" #t)
+              (launcher-scrollbar-set my))
+            nil)
+        (let ((hit (launcher-menu-hit-index mx my)))
+          (if hit (launch-project-index hit) nil)))))
+
+(define (on-mouse-button-released button mx my)
+  (if (= button MOUSE-LEFT)
+      (begin
+        (if (entity-get launcher "dragging") (launcher-scrollbar-set my) nil)
+        (entity-set launcher "dragging" #f))))
+
+(define (on-mouse-wheel dx dy)
+  (if (not (= dy 0))
+      (begin
+        (launcher-set-start (+ (launcher-start) (- dy)))
+        nil)))
 
 (define (update) nil)
 
 (define (render)
+  (launcher-keep-selected-visible)
+  (renderer-clear 16 18 24 255)
   (ui-draw-label 40 40 "RedenFountain — projects" 800 32 "left" 1 #f)
-  (ui-draw-label 40 90 "Click or Enter opens. F1 opens commands anywhere."
+  (ui-draw-label 40 90 "Click or Enter opens. F1 opens commands anywhere. Mouse wheel or scrollbar scrolls."
                  1180 24 "left" 1 #f)
-  (ui-draw-menu (project-menu) (entity-get launcher "selected")
-                40 150 800 34 1)
+  (let ((start (launcher-start))
+        (selected (entity-get launcher "selected")))
+    (ui-draw-menu (launcher-visible-menu) (- selected start)
+                  40 150 800 launcher-row-height 1)
+    (if (> (launcher-count) launcher-page-size)
+        (progn-scrollbar start selected)
+        nil))
   (ui-draw-label 40 650 (entity-get launcher "status") 1180 24 "left" 1 #f))
+
+(define (progn-scrollbar start selected)
+  (ui-draw-scrollbar (launcher-scrollbar-x) (launcher-scrollbar-y)
+                     16 (launcher-scrollbar-height)
+                     start (launcher-max-start) launcher-page-size
+                     (launcher-count))
+  (ui-draw-label 850 (+ (launcher-scrollbar-y) (launcher-scrollbar-height) 8)
+                 (string-append (write-to-string (+ 1 selected)) "/"
+                                (write-to-string (launcher-count)))
+                 80 20 "left" 0.75 #f))

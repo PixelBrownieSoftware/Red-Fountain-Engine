@@ -20,7 +20,8 @@
 ; Invalid assembly must fail cleanly.
 (let ((bad (try-eval
              (list 'rvasm-assemble
-                   (list 'asm (list 'add 'r0 'r1))))))
+                   (list 'quote
+                     (list 'asm (list 'add 'r0 'r1)))))))
   (rvasm-test-check (equal? (nth 0 bad) #f)
                     "Malformed instruction was accepted"))
 
@@ -33,7 +34,8 @@
               (list 'print 'r2)
               (list 'halt))))
   (let ((result (try-eval
-                  (list 'rvm-run (rvasm-assemble zero-program)))))
+                  (list 'rvm-run
+                        (list 'quote (rvasm-assemble zero-program))))))
     (rvasm-test-check (equal? (nth 0 result) #f)
                       "Division by zero did not fail")))
 

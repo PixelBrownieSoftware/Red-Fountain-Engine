@@ -59,6 +59,15 @@ loading a memory cell: `(lda r0 (mem 10))`.
 (rvm-run (rvasm-assemble (read-data-file "examples/asm/arithmetic.real")))
 ```
 
+## Visual editor
+
+`tools/rvasm_editor.real` is available from the launcher as **REAL assembler
+editor**. It edits the active `(asm ...)` `.real` source file (default
+`examples/asm/arithmetic.real`), builds lines through the engine inverse
+parser, validates every line with `rvasm-assemble`, and can assemble/run the
+whole source on the VM. The bidirectional-memory and register preview remain
+future work; the editor currently shows printed VM output and assembler status.
+
 ## Scope and next steps
 
 Current v0 supports registers, arithmetic, print, halt and a tiny 256-cell

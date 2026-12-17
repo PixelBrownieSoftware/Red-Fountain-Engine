@@ -9,7 +9,8 @@
         "examples/game/turn_rpg.real"
         "examples/game/source_demo.real"
         "examples/game/variable_print.real"
-        "examples/game/main.real"))
+        "examples/game/main.real"
+        "tools/rvasm_editor.real"))
 
 (define (engine-project-file? filename)
   (let ((size (string-byte-length filename)))
