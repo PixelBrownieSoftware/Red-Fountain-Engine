@@ -1,0 +1,58 @@
+; Minimal REAL arithmetic-expression compiler.
+; Compiles a passive arithmetic expression into REAL assembly understood by
+; compiler/rvasm.real; the resulting program leaves the result in r0, prints
+; it, and halts.
+; Supported: numeric literals, unary (- x), binary (+ a b), (- a b),
+; (* a b), (/ a b), arbitrarily nested.
+
+(define (rxc-error message)
+  (error (string-append "RXC: " message)))
+
+(define (rxc-binary? op)
+  (or (equal? op '+) (equal? op '-) (equal? op '*) (equal? op '/)))
+
+(define (rxc-op-mnemonic op)
+  (cond
+    ((equal? op '+) 'add)
+    ((equal? op '-) 'sub)
+    ((equal? op '*) 'mul)
+    ((equal? op '/) 'div)
+    (else (rxc-error (string-append "unknown operator: " (write-to-string op))))))
+
+(define (rxc-emit-chain mnemonic rest code)
+  (if (null? rest)
+      code
+      (let ((right (rxc-emit-into (car rest))))
+        (rxc-emit-chain mnemonic (cdr rest)
+          (append code
+            (list (list 'push 'r0))
+            right
+            (list (list 'mov 'r1 'r0)
+                  (list 'pop 'r0)
+                  (list mnemonic 'r0 'r0 'r1)))))))
+
+(define (rxc-emit-into expr)
+  (cond
+    ((number? expr)
+     (list (list 'lda 'r0 expr)))
+    ((and (pair? expr) (equal? (car expr) '-) (= (length expr) 2))
+     (let ((operand (rxc-emit-into (nth 1 expr))))
+       (append operand
+         (list (list 'push 'r0)
+               (list 'lda 'r1 0)
+               (list 'pop 'r0)
+               (list 'sub 'r0 'r1 'r0)))))
+    ((and (pair? expr) (rxc-binary? (car expr)) (>= (length expr) 3))
+     (rxc-emit-chain (rxc-op-mnemonic (car expr))
+                     (cdr (cdr expr))
+                     (rxc-emit-into (nth 1 expr))))
+    (else
+     (rxc-error (string-append "unsupported expression: "
+                               (write-to-string expr))))))
+
+(define (rxc-compile expr)
+  (let ((body (rxc-emit-into expr)))
+    (cons 'asm
+      (append body
+        (list (list 'print 'r0)
+              (list 'halt))))))

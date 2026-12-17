@@ -1,0 +1,38 @@
+; Differential tests for the minimal REAL arithmetic-expression compiler.
+(load-file "compiler/rvasm.real")
+(load-file "compiler/real_expr_compiler.real")
+
+(define (rxc-test-check condition message)
+  (if condition #t (error message)))
+
+(define (rxc-compiled-value expr)
+  (let ((result (rvm-run (rvasm-assemble (rxc-compile expr)))))
+    (if (null? result)
+        (error "compiled program printed nothing")
+        (car result))))
+
+(define (rxc-check expr)
+  (let ((compiled (rxc-compiled-value expr))
+        (interpreted (eval expr)))
+    (rxc-test-check
+      (equal? compiled interpreted)
+      (string-append "compiled/interpreter mismatch for "
+                     (write-to-string expr)
+                     ": "
+                     (write-to-string compiled)
+                     " vs "
+                     (write-to-string interpreted)))))
+
+(rxc-check '42)
+(rxc-check '2.5)
+(rxc-check '(+ 2 3))
+(rxc-check '(- 10 4))
+(rxc-check '(* 6 7))
+(rxc-check '(/ 10 4))
+(rxc-check '(- 5))
+(rxc-check '(+ 2 (* 3 4)))
+(rxc-check '(* (+ 1 2) (- 10 (/ 9 3))))
+(rxc-check '(+ (- 3) (* 2.5 4) (/ 9 2)))
+(rxc-test-check (pair? (rxc-compile '(+ 1 1))) "compile did not return a program")
+
+(define (update) nil)

@@ -51,6 +51,43 @@
           (list 1 2 3 2))
   "inc/dec loop produced wrong output")
 
+; Stack push/pop and call/ret subroutines.
+(define stack-call-program
+  (list 'asm
+    (list 'lda 'r0 2)
+    (list 'push 'r0)
+    (list 'lda 'r0 5)
+    (list 'pop 'r1)
+    (list 'add 'r2 'r1 'r0)
+    (list 'push 'r2)
+    (list 'call 'double)
+    (list 'pop 'r3)
+    (list 'print 'r3)
+    (list 'print 'r0)
+    (list 'halt)
+    (list 'label 'double)
+    (list 'pop 'r0)
+    (list 'add 'r0 'r0 'r0)
+    (list 'push 'r0)
+    (list 'ret)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble stack-call-program)) (list 14 14))
+  "Stack/call program produced wrong output")
+
+; Underflow/return errors score as errors.
+(let ((underflow
+        (try-eval
+          (list 'rvm-run
+                (list 'quote (rvasm-assemble (list 'asm (list 'pop 'r0))))))))
+  (rvasm-test-check (equal? (nth 0 underflow) #f)
+                    "Stack underflow was accepted"))
+(let ((bad-ret
+        (try-eval
+          (list 'rvm-run
+                (list 'quote (rvasm-assemble (list 'asm (list 'ret))))))))
+  (rvasm-test-check (equal? (nth 0 bad-ret) #f)
+                    "ret with empty call stack was accepted"))
+
 ; Equality/inequality branches and unconditional jump.
 (define branch-program
   (list 'asm

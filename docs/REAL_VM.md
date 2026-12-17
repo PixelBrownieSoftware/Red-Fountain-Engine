@@ -45,6 +45,10 @@ Constants live in the `consts` table. `rvm-run` executes a program, prints
 | 16 | `(bge Ra Rb label)` | word + target word | branch if Ra >= Rb |
 | 17 | `(inc Rd)` | `a=Rd` | Rd = Rd + 1 (numeric) |
 | 18 | `(dec Rd)` | `a=Rd` | Rd = Rd - 1 (numeric) |
+| 19 | `(push Rs)` | `a=Rs` | push register onto the data stack |
+| 20 | `(pop Rd)` | `a=Rd` | pop top of data stack into register |
+| 21 | `(call label)` | word + target word | call subroutine (pushes return address) |
+| 22 | `(ret)` | — | return from subroutine |
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
@@ -96,6 +100,22 @@ whole source on the VM. **New file** clears the editor and path field so a new
 and default bare names into `examples/asm/`. The bidirectional-memory and
 register preview remain future work; the editor currently shows printed VM
 output and assembler status.
+
+## Minimal REAL expression compiler
+
+`compiler/real_expr_compiler.real` compiles nested arithmetic expressions
+(numbers, unary `-`, variadic `+ - * /`) into this assembly. It uses `r0`/`r1`
+for expression values and the hybrid data stack for temporaries, leaves the
+result in `r0`, prints it and halts:
+
+```lisp
+(load-file "compiler/rvasm.real")
+(load-file "compiler/real_expr_compiler.real")
+(rvm-run (rvasm-assemble (rxc-compile '(+ 2 (* 3 4)))))
+```
+
+`tests/real_expr_compiler_test.real` differential-tests compiled output against
+C-interpreter evaluation.
 
 ## Scope and next steps
 
