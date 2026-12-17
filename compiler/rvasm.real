@@ -1,0 +1,152 @@
+; Mini REAL assembler v0.
+; Source program shape:
+;   (asm
+;     (lda r0 2)       ; load constant into register
+;     (lda r1 3)
+;     (add r2 r0 r1)   ; r2 = r0 + r1
+;     (sta r2 10)      ; store register into memory cell 10
+;     (ldm r3 10)      ; load memory cell 10 into r3
+;     (print r3)
+;     (halt))
+; Bytecode shape: (rvm-code (version 1) (words (...)) (consts (...)))
+; Instruction word: (opcode << 24) | (a << 16) | (b << 8) | c
+
+(define (rvasm-error message)
+  (error (string-append "RVASM: " message)))
+
+(define (rvasm-register value)
+  (cond
+    ((equal? value 'r0) 0) ((equal? value 'r1) 1)
+    ((equal? value 'r2) 2) ((equal? value 'r3) 3)
+    ((equal? value 'r4) 4) ((equal? value 'r5) 5)
+    ((equal? value 'r6) 6) ((equal? value 'r7) 7)
+    ((equal? value 'r8) 8) ((equal? value 'r9) 9)
+    ((equal? value 'r10) 10) ((equal? value 'r11) 11)
+    ((equal? value 'r12) 12) ((equal? value 'r13) 13)
+    ((equal? value 'r14) 14) ((equal? value 'r15) 15)
+    (else (rvasm-error (string-append "unknown register: "
+                                      (write-to-string value))))))
+
+(define (rvasm-byte value label)
+  (if (and (number? value) (integer? value)
+           (>= value 0) (<= value 255))
+      value
+      (rvasm-error (string-append "invalid " label ": "
+                                  (write-to-string value)))))
+
+(define (rvasm-memory-address value)
+  (if (and (number? value) (integer? value)
+           (>= value 0) (<= value 255))
+      value
+      (rvasm-error (string-append "invalid memory address: "
+                                  (write-to-string value)))))
+
+(define (rvasm-word opcode a b c)
+  (+ (* (rvasm-byte opcode "opcode") 16777216)
+     (* (rvasm-byte a "operand a") 65536)
+     (* (rvasm-byte b "operand b") 256)
+     (rvasm-byte c "operand c")))
+
+(define (rvasm-check-length instr expected)
+  (if (not (= (length instr) expected))
+      (rvasm-error (string-append "wrong argument count for "
+                                  (write-to-string (car instr))))))
+
+(define (rvasm-opcode op)
+  (cond
+    ((equal? op 'halt) 0)
+    ((equal? op 'lda) 1)
+    ((equal? op 'mov) 2)
+    ((equal? op 'add) 3)
+    ((equal? op 'sub) 4)
+    ((equal? op 'mul) 5)
+    ((equal? op 'div) 6)
+    ((equal? op 'print) 7)
+    ((equal? op 'sta) 8)
+    ((equal? op 'ldm) 9)
+    (else (rvasm-error (string-append "unknown instruction: "
+                                      (write-to-string op))))))
+
+(define (rvasm-mem-form? value)
+  (and (pair? value) (equal? (car value) 'mem)))
+
+(define (rvasm-encode-lda instr consts)
+  (let ((rd (rvasm-register (nth 1 instr)))
+        (operand (nth 2 instr)))
+    (if (rvasm-mem-form? operand)
+        (begin
+          (if (not (and (= (length operand) 2)))
+              (rvasm-error "memory operand must be (mem address)"))
+          (let ((address (rvasm-memory-address (nth 1 operand))))
+            (list (rvasm-word (rvasm-opcode 'ldm) rd address 0) consts)))
+        (let ((index (length consts)))
+          (if (> index 65535)
+              (rvasm-error "too many constants"))
+          (let ((hi (floor (/ index 256)))
+                (lo (- index (* (floor (/ index 256)) 256))))
+            (list (rvasm-word (rvasm-opcode 'lda) rd hi lo)
+                  (append consts (list operand))))))))
+
+(define (rvasm-encode-instruction instr consts)
+  (if (not (pair? instr))
+      (rvasm-error "instruction must be a list"))
+  (let ((op (car instr)))
+    (cond
+      ((equal? op 'halt)
+       (rvasm-check-length instr 1)
+       (list (rvasm-word 0 0 0 0) consts))
+      ((equal? op 'lda)
+       (rvasm-check-length instr 3)
+       (rvasm-encode-lda instr consts))
+      ((equal? op 'mov)
+       (rvasm-check-length instr 3)
+       (list (rvasm-word (rvasm-opcode 'mov)
+                         (rvasm-register (nth 1 instr))
+                         (rvasm-register (nth 2 instr)) 0)
+             consts))
+      ((or (equal? op 'add) (equal? op 'sub)
+           (equal? op 'mul) (equal? op 'div))
+       (rvasm-check-length instr 4)
+       (list (rvasm-word (rvasm-opcode op)
+                         (rvasm-register (nth 1 instr))
+                         (rvasm-register (nth 2 instr))
+                         (rvasm-register (nth 3 instr)))
+             consts))
+      ((equal? op 'print)
+       (rvasm-check-length instr 2)
+       (list (rvasm-word (rvasm-opcode 'print)
+                         (rvasm-register (nth 1 instr)) 0 0)
+             consts))
+      ((equal? op 'sta)
+       (rvasm-check-length instr 3)
+       (list (rvasm-word (rvasm-opcode 'sta)
+                         (rvasm-register (nth 1 instr))
+                         (rvasm-memory-address (nth 2 instr)) 0)
+             consts))
+      ((equal? op 'ldm)
+       (rvasm-check-length instr 3)
+       (list (rvasm-word (rvasm-opcode 'ldm)
+                         (rvasm-register (nth 1 instr))
+                         (rvasm-memory-address (nth 2 instr)) 0)
+             consts))
+      (else (rvasm-opcode op)))))
+
+(define (rvasm-encode-all instructions consts)
+  (if (null? instructions)
+      (list nil consts)
+      (begin
+        (if (not (pair? instructions))
+            (rvasm-error "instruction stream must be a list"))
+        (let* ((encoded (rvasm-encode-instruction (car instructions) consts))
+               (rest (rvasm-encode-all (cdr instructions) (nth 1 encoded))))
+          (list (cons (nth 0 encoded) (nth 0 rest))
+                (nth 1 rest))))))
+
+(define (rvasm-assemble program)
+  (if (not (and (pair? program) (equal? (car program) 'asm)))
+      (rvasm-error "program must be (asm ...)"))
+  (let ((encoded (rvasm-encode-all (cdr program) nil)))
+    (list 'rvm-code
+          (list 'version 1)
+          (list 'words (nth 0 encoded))
+          (list 'consts (nth 1 encoded)))))

@@ -1,0 +1,40 @@
+; Headless checks for the REAL assembler and bootstrap register VM.
+(load-file "compiler/rvasm.real")
+
+(define (rvasm-test-check condition message)
+  (if condition #t (error message)))
+
+(define rvasm-arithmetic
+  (read-data-file "examples/asm/arithmetic.real"))
+
+(define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
+
+(rvasm-test-check (equal? (rvm-version) 1) "Unexpected VM version")
+(rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
+                  "Assembler did not return rvm-code")
+(rvasm-test-check
+  (equal? (rvm-run rvasm-bytecode)
+          (list 5 10 7 2.5 2.5 2.5))
+  "Arithmetic/print/memory program produced wrong output")
+
+; Invalid assembly must fail cleanly.
+(let ((bad (try-eval
+             (list 'rvasm-assemble
+                   (list 'asm (list 'add 'r0 'r1))))))
+  (rvasm-test-check (equal? (nth 0 bad) #f)
+                    "Malformed instruction was accepted"))
+
+; Division by zero must report an error.
+(let ((zero-program
+        (list 'asm
+              (list 'lda 'r0 4)
+              (list 'lda 'r1 0)
+              (list 'div 'r2 'r0 'r1)
+              (list 'print 'r2)
+              (list 'halt))))
+  (let ((result (try-eval
+                  (list 'rvm-run (rvasm-assemble zero-program)))))
+    (rvasm-test-check (equal? (nth 0 result) #f)
+                      "Division by zero did not fail")))
+
+(define (update) nil)

@@ -46,6 +46,7 @@
 #include "reload.h"
 #include "project.h"
 #include "vessel.h"
+#include "real_vm.h"
 
 static const char *engine_bootstrap = "red_fountain_pull.real";
 static const char *engine_bootstrap_watch_files[] = {
@@ -826,6 +827,7 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     lisp_release(&quit);
     project_bindings_register(ctx->game_env);
     vessel_bindings_register(ctx->game_env);
+    real_vm_bindings_register(ctx->game_env);
     if (lisp_error_occurred()) {
         game_destroy(ctx);
         return NULL;

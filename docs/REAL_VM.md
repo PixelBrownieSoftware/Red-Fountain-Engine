@@ -1,0 +1,69 @@
+# REAL VM v0 (bootstrap)
+
+`arbiter/src/real_vm.c` is a deliberately small stage-0 register VM written in
+C. It executes bytecode assembled by `compiler/rvasm.real` (written in REAL).
+The existing C interpreter remains the reference semantics and bootstrap host.
+
+## Bytecode
+
+```lisp
+(rvm-code
+  (version 1)
+  (words (W1 W2 ...))
+  (consts (C1 C2 ...)))
+```
+
+Each instruction word is a 32-bit unsigned integer:
+
+```text
+[31:24] opcode   [23:16] a   [15:8] b   [7:0] c
+```
+
+Constants live in the `consts` table. `rvm-run` executes a program, prints
+`print` output, and returns a list of the printed values (useful for tests).
+
+## Instructions
+
+| Opcode | Mnemonic | Encoding | Meaning |
+|---:|---|---|---|
+| 0 | `(halt)` | — | stop successfully |
+| 1 | `(lda Rd value)` | `a=Rd`, `bc=const index` | load constant value into register |
+| 2 | `(mov Rd Rs)` | `a=Rd`, `b=Rs` | copy register |
+| 3 | `(add Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | numeric add |
+| 4 | `(sub Rd Ra Rb)` | same | numeric subtract |
+| 5 | `(mul Rd Ra Rb)` | same | numeric multiply |
+| 6 | `(div Rd Ra Rb)` | same | numeric divide (zero errors) |
+| 7 | `(print Rs)` | `a=Rs` | print register value |
+| 8 | `(sta Rs addr)` | `a=Rs`, `b=addr` | store register in memory cell 0..255 |
+| 9 | `(ldm Rd addr)` | `a=Rd`, `b=addr` | load memory cell 0..255 into register |
+
+Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
+loading a memory cell: `(lda r0 (mem 10))`.
+
+## Example
+
+```lisp
+(asm
+  (lda r0 2)
+  (lda r1 3)
+  (add r2 r0 r1)
+  (mul r3 r2 r0)
+  (sta r3 10)
+  (ldm r4 10)
+  (print r4)
+  (halt))
+```
+
+```lisp
+(load-file "compiler/rvasm.real")
+(rvm-run (rvasm-assemble (read-data-file "examples/asm/arithmetic.real")))
+```
+
+## Scope and next steps
+
+Current v0 supports registers, arithmetic, print, halt and a tiny 256-cell
+memory. Values are existing REAL values (numbers use double precision).
+Not yet implemented: labels/branches, calls/returns, closures, strings/lists
+operations, heap objects, source locations and optimized register allocation.
+Keep opcode numbers and encoding versioned; add instructions only when
+exercised by tests.

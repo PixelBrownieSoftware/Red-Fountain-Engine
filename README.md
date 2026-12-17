@@ -67,6 +67,15 @@ and `random-u32`. See `REAL_REFERENCE.md` for the REAL language and APIs.
 Run from the engine repository root so engine-relative `load-file` paths and
 `fonts/DejaVuSans.ttf` resolve.
 
+## REAL VM bootstrap
+
+A small stage-0 register VM (`arbiter/src/real_vm.c`) and REAL assembler
+(`compiler/rvasm.real`) exist to begin the REAL-in-REAL compiler path. Example
+assembly lives in `examples/asm/`; see [docs/REAL_VM.md](docs/REAL_VM.md) for
+the bytecode format and instruction set. The C interpreter remains the
+reference implementation and fallback. This is an experimental bootstrap, not
+a complete REAL compiler.
+
 ## Worlds and manifests
 
 External worlds are discovered through the `REDEN_WORLDS_DIR` environment
