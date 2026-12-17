@@ -27,6 +27,8 @@ enum {
     RVM_OP_BGT = 14,
     RVM_OP_BLE = 15,
     RVM_OP_BGE = 16,
+    RVM_OP_INC = 17,
+    RVM_OP_DEC = 18,
 };
 
 static lisp_value *vm_field(lisp_value *record, const char *key) {
@@ -209,6 +211,22 @@ static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
                 }
             }
             if (take) ip = target;
+        } else if (op == RVM_OP_INC || op == RVM_OP_DEC) {
+            if (a >= RVM_REGISTER_COUNT) {
+                lisp_transaction_error("rvm: invalid register");
+                ok = false;
+                break;
+            }
+            if (!registers[a] || registers[a]->type != LISP_NUMBER) {
+                lisp_transaction_error("rvm: inc/dec requires a numeric register");
+                ok = false;
+                break;
+            }
+            double result = registers[a]->data.number +
+                            (op == RVM_OP_INC ? 1.0 : -1.0);
+            lisp_value *created = lisp_number(result);
+            vm_set_value(&registers[a], created);
+            lisp_release(&created);
         } else if (op == RVM_OP_LDA) {
             if (a >= RVM_REGISTER_COUNT) {
                 lisp_transaction_error("rvm: invalid destination register");

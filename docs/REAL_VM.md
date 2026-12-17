@@ -43,6 +43,8 @@ Constants live in the `consts` table. `rvm-run` executes a program, prints
 | 14 | `(bgt Ra Rb label)` | word + target word | branch if Ra > Rb |
 | 15 | `(ble Ra Rb label)` | word + target word | branch if Ra <= Rb |
 | 16 | `(bge Ra Rb label)` | word + target word | branch if Ra >= Rb |
+| 17 | `(inc Rd)` | `a=Rd` | Rd = Rd + 1 (numeric) |
+| 18 | `(dec Rd)` | `a=Rd` | Rd = Rd - 1 (numeric) |
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps

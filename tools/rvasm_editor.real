@@ -31,7 +31,9 @@
         (list "op-blt" "blt")
         (list "op-bgt" "bgt")
         (list "op-ble" "ble")
-        (list "op-bge" "bge")))
+        (list "op-bge" "bge")
+        (list "op-inc" "inc")
+        (list "op-dec" "dec")))
 
 (define (rve-register-symbol id)
   (cond
@@ -58,11 +60,12 @@
     ((equal? id "op-beq") 'beq) ((equal? id "op-bne") 'bne)
     ((equal? id "op-blt") 'blt) ((equal? id "op-bgt") 'bgt)
     ((equal? id "op-ble") 'ble) ((equal? id "op-bge") 'bge)
+    ((equal? id "op-inc") 'inc) ((equal? id "op-dec") 'dec)
     (else (if (string? id)
               (error (string-append "RVASM editor: bad op id " id))
               (error "RVASM editor: incomplete opcode")))))
 
-(define rve-words
+(define rve-base-words
   (append
     (map (lambda (entry) (list (car entry) (nth 1 entry) nil)) rve-op-ids)
     (map (lambda (reg) (list reg reg nil)) rve-register-ids)
@@ -102,14 +105,14 @@
      (append (rve-mode-rules 1 op-id (list "label"))
              (rve-end-rule 2 op-id)))
     ((equal? kind "jmp")
-     (append (rve-mode-rules 1 op-id (list "label"))
-             (rve-end-rule 2 op-id)))
+     (rve-end-rule 2 op-id))
     ((or (equal? kind "beq") (equal? kind "bne")
          (equal? kind "blt") (equal? kind "bgt")
          (equal? kind "ble") (equal? kind "bge"))
      (append (rve-reg-rules 1 op-id) (rve-reg-rules 2 op-id)
-             (rve-mode-rules 3 op-id (list "label"))
              (rve-end-rule 4 op-id)))
+    ((or (equal? kind "inc") (equal? kind "dec"))
+     (append (rve-reg-rules 1 op-id) (rve-end-rule 2 op-id)))
     ((equal? kind "mov")
      (append (rve-reg-rules 1 op-id) (rve-reg-rules 2 op-id)
              (rve-end-rule 3 op-id)))
@@ -117,7 +120,7 @@
      (append (rve-reg-rules 1 op-id) (rve-reg-rules 2 op-id)
              (rve-reg-rules 3 op-id) (rve-end-rule 4 op-id)))))
 
-(define rve-rules
+(define rve-base-rules
   (append
     (map (lambda (entry) (list 0 (car entry) nil)) rve-op-ids)
     (rve-rules-for "op-halt" "halt")
@@ -137,7 +140,64 @@
     (rve-rules-for "op-blt" "blt")
     (rve-rules-for "op-bgt" "bgt")
     (rve-rules-for "op-ble" "ble")
-    (rve-rules-for "op-bge" "bge")))
+    (rve-rules-for "op-bge" "bge")
+    (rve-rules-for "op-inc" "inc")
+    (rve-rules-for "op-dec" "dec")))
+
+
+(define (rve-name-member? name names)
+  (if (null? names) #f
+      (if (equal? name (car names)) #t
+          (rve-name-member? name (cdr names)))))
+
+(define (rve-collect-labels lines names)
+  (if (null? lines)
+      names
+      (let ((line (car lines)))
+        (if (and (pair? line) (equal? (car line) 'label))
+            (let ((name (write-to-string (nth 1 line))))
+              (if (rve-name-member? name names)
+                  (rve-collect-labels (cdr lines) names)
+                  (rve-collect-labels (cdr lines) (append names (list name)))))
+            (rve-collect-labels (cdr lines) names)))))
+
+(define (rve-label-word-id name)
+  (string-append "lbl:" name))
+
+(define (rve-label-id? id)
+  (and (string? id)
+       (>= (string-byte-length id) 4)
+       (equal? (string-byte-take id 4) "lbl:")))
+
+(define (rve-label-id-symbol id)
+  (if (not (rve-label-id? id))
+      (error "Label choice is invalid")
+      (let ((value (read-data (string-byte-drop id 4))))
+        (if (symbol? value)
+            value
+            (error "Label name must be a symbol")))))
+
+(define (rve-words)
+  (let ((names (rve-collect-labels (rve-lines) nil)))
+    (append rve-base-words
+            (map (lambda (name)
+                   (list (rve-label-word-id name) name nil))
+                 names))))
+
+(define (rve-label-target-rules op-id slot label-ids)
+  (map (lambda (id) (list slot id (list (list 0 op-id)))) label-ids))
+
+(define (rve-rules)
+  (let* ((names (rve-collect-labels (rve-lines) nil))
+         (label-ids (map rve-label-word-id names)))
+    (append rve-base-rules
+            (rve-label-target-rules "op-jmp" 1 label-ids)
+            (rve-label-target-rules "op-beq" 3 label-ids)
+            (rve-label-target-rules "op-bne" 3 label-ids)
+            (rve-label-target-rules "op-blt" 3 label-ids)
+            (rve-label-target-rules "op-bgt" 3 label-ids)
+            (rve-label-target-rules "op-ble" 3 label-ids)
+            (rve-label-target-rules "op-bge" 3 label-ids))))
 
 (define (rve-drop items count)
   (if (or (<= count 0) (null? items)) items
@@ -285,7 +345,7 @@
   (append
     (if complete (list (list "finish" "Finish line")) nil)
     (map (lambda (word) (list (car word) (nth 1 word)))
-         (ip-options rve-words rve-rules sentence nil))
+         (ip-options (rve-words) (rve-rules) sentence nil))
     (if (null? sentence) nil
         (list (list "@back" "Backspace")))))
 
@@ -297,7 +357,7 @@
         (entity-set rve-state "preview" ""))
       (let* ((sentence (entity-get rve-state "sentence"))
              (complete (and (not (null? sentence))
-                            (ip-complete? rve-words rve-rules sentence nil)))
+                            (ip-complete? (rve-words) (rve-rules) sentence nil)))
              (options (rve-compute-options sentence complete)))
         (entity-set rve-state "options" options)
         (entity-set rve-state "option-complete" complete)
@@ -345,6 +405,8 @@
              (list 'halt))
             ((equal? op "op-print")
              (list 'print (rve-register-symbol (nth 1 sentence))))
+            ((or (equal? op "op-inc") (equal? op "op-dec"))
+             (list (rve-op-symbol op) (rve-register-symbol (nth 1 sentence))))
             ((equal? op "op-mov")
              (list 'mov (rve-register-symbol (nth 1 sentence))
                    (rve-register-symbol (nth 2 sentence))))
@@ -372,15 +434,17 @@
                    (error "Address must be an integer 0..255")
                    (list (rve-op-symbol op)
                          (rve-register-symbol (nth 1 sentence)) addr))))
-            ((or (equal? op "op-label") (equal? op "op-jmp"))
-             (list (rve-op-symbol op) (rve-label-symbol)))
+            ((equal? op "op-label")
+             (list 'label (rve-label-symbol)))
+            ((equal? op "op-jmp")
+             (list 'jmp (rve-label-id-symbol (nth 1 sentence))))
             ((or (equal? op "op-beq") (equal? op "op-bne")
                  (equal? op "op-blt") (equal? op "op-bgt")
                  (equal? op "op-ble") (equal? op "op-bge"))
              (list (rve-op-symbol op)
                    (rve-register-symbol (nth 1 sentence))
                    (rve-register-symbol (nth 2 sentence))
-                   (rve-label-symbol)))
+                   (rve-label-id-symbol (nth 3 sentence))))
             (else (error "Unknown assembly line")))))))
 
 (define (rve-branch-line? line)
@@ -440,6 +504,8 @@
         (cond
           ((equal? op 'halt) (list "op-halt"))
           ((equal? op 'print) (list "op-print" (rve-register-id (nth 1 line))))
+          ((or (equal? op 'inc) (equal? op 'dec))
+           (list (rve-op-id op) (rve-register-id (nth 1 line))))
           ((equal? op 'mov)
            (list "op-mov" (rve-register-id (nth 1 line))
                  (rve-register-id (nth 2 line))))
@@ -453,13 +519,17 @@
                        "addr" "imm"))))
           ((or (equal? op 'sta) (equal? op 'ldm))
            (list (rve-op-id op) (rve-register-id (nth 1 line)) "addr"))
-          ((or (equal? op 'label) (equal? op 'jmp))
-           (list (rve-op-id op) "label"))
+          ((equal? op 'label)
+           (list "op-label" "label"))
+          ((equal? op 'jmp)
+           (list "op-jmp" (rve-label-word-id
+                             (write-to-string (nth 1 line)))))
           ((or (equal? op 'beq) (equal? op 'bne)
                (equal? op 'blt) (equal? op 'bgt)
                (equal? op 'ble) (equal? op 'bge))
            (list (rve-op-id op) (rve-register-id (nth 1 line))
-                 (rve-register-id (nth 2 line)) "label"))
+                 (rve-register-id (nth 2 line))
+                 (rve-label-word-id (write-to-string (nth 3 line)))))
           (else nil)))))
 
 (define (rve-register-id sym)
@@ -485,6 +555,7 @@
     ((equal? sym 'beq) "op-beq") ((equal? sym 'bne) "op-bne")
     ((equal? sym 'blt) "op-blt") ((equal? sym 'bgt) "op-bgt")
     ((equal? sym 'ble) "op-ble") ((equal? sym 'bge) "op-bge")
+    ((equal? sym 'inc) "op-inc") ((equal? sym 'dec) "op-dec")
     (else (error "RVASM editor: bad op symbol"))))
 
 (define (rve-start-edit)
@@ -529,16 +600,9 @@
           (else "")))))
 
 (define (rve-label-text line)
-  (if (not (pair? line)) ""
-      (let ((op (car line)))
-        (cond
-          ((or (equal? op 'label) (equal? op 'jmp))
-           (write-to-string (nth 1 line)))
-          ((or (equal? op 'beq) (equal? op 'bne)
-               (equal? op 'blt) (equal? op 'bgt)
-               (equal? op 'ble) (equal? op 'bge))
-           (write-to-string (nth 3 line)))
-          (else "")))))
+  (if (and (pair? line) (equal? (car line) 'label))
+      (write-to-string (nth 1 line))
+      ""))
 
 (define (rve-choose-option id)
   (let ((sentence (entity-get rve-state "sentence")))
@@ -549,13 +613,13 @@
             nil
             (begin
               (entity-set rve-state "sentence"
-                (ip-back rve-words rve-rules sentence nil))
+                (ip-back (rve-words) (rve-rules) sentence nil))
               (entity-set rve-state "option-selected" 0)
               (rve-refresh-line-cache)
               (rve-status "Removed last choice.")))
         (begin
           (entity-set rve-state "sentence"
-            (ip-select rve-words rve-rules sentence nil id))
+            (ip-select (rve-words) (rve-rules) sentence nil id))
           (entity-set rve-state "option-selected" 0)
           (rve-refresh-line-cache)
           (if (equal? id "imm")
@@ -1016,7 +1080,7 @@
       (begin
         (ui-draw-label 632 138
           (string-append "Sentence: "
-            (ip-sentence-text rve-words (entity-get rve-state "sentence")))
+            (ip-sentence-text (rve-words) (entity-get rve-state "sentence")))
           590 22 "left" 0.85 #f)
         (ui-draw-label 632 158
           (string-append "Preview: " (entity-get rve-state "preview"))
