@@ -74,4 +74,22 @@
                 "Edit mode did not start")
 (rve-clear-editing)
 
+; New-file flow: clear source/path, write a brand-new assembly file with extension.
+(rve-new-file)
+(rve-test-check (= (rve-line-count) 0) "New file did not clear lines")
+(rve-test-check (equal? (edit-text (entity-get rve-state "path-field")) "")
+                "New file did not clear the path field")
+(edit-set-text (entity-get rve-state "path-field") "/tmp/opencode/brand-new-assembly")
+(rve-start-add)
+(rve-choose-option "op-halt")
+(rve-finish-line)
+(rve-save)
+(rve-test-check (file-exists? "/tmp/opencode/brand-new-assembly.real")
+                "New file did not save with .real extension")
+(rve-test-check
+  (equal? (edit-text (entity-get rve-state "path-field"))
+          "/tmp/opencode/brand-new-assembly.real")
+  "Saved path was not normalized in the path field")
+(file-delete "/tmp/opencode/brand-new-assembly.real")
+
 (define (update) nil)

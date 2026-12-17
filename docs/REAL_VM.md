@@ -65,8 +65,11 @@ loading a memory cell: `(lda r0 (mem 10))`.
 editor**. It edits the active `(asm ...)` `.real` source file (default
 `examples/asm/arithmetic.real`), builds lines through the engine inverse
 parser, validates every line with `rvasm-assemble`, and can assemble/run the
-whole source on the VM. The bidirectional-memory and register preview remain
-future work; the editor currently shows printed VM output and assembler status.
+whole source on the VM. **New file** clears the editor and path field so a new
+`examples/asm/*.real` file can be written; Save/Reload add `.real` when omitted
+and default bare names into `examples/asm/`. The bidirectional-memory and
+register preview remain future work; the editor currently shows printed VM
+output and assembler status.
 
 ## Scope and next steps
 

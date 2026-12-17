@@ -526,28 +526,63 @@
 (define (rve-source-data)
   (cons 'asm (rve-lines)))
 
+(define (rve-has-slash? text offset)
+  (if (>= offset (string-byte-length text))
+      #f
+      (let ((ch (string-byte-take (string-byte-drop text offset) 1)))
+        (if (or (equal? ch "/") (equal? ch "\\"))
+            #t
+            (rve-has-slash? text (+ offset 1))))))
+
+(define (rve-normalize-path path)
+  (let* ((length (string-byte-length path))
+         (with-ext (if (and (>= length 5)
+                            (equal? (string-byte-drop path (- length 5)) ".real"))
+                       path
+                       (string-append path ".real"))))
+    (if (rve-has-slash? with-ext 0)
+        with-ext
+        (string-append "examples/asm/" with-ext))))
+
+(define (rve-new-file)
+  (entity-set rve-state "lines" nil)
+  (entity-set rve-state "selected" 0)
+  (entity-set rve-state "scroll" 0)
+  (entity-set rve-state "dirty" #t)
+  (entity-set rve-state "output" "")
+  (edit-set-text (entity-get rve-state "path-field") "")
+  (rve-clear-editing)
+  (rve-set-focus "path")
+  (rve-status "New file: type a path (e.g. examples/asm/test.real), add lines, then Save."))
+
 (define (rve-save)
-  (let ((path (edit-text (entity-get rve-state "path-field"))))
-    (if (= (string-byte-length path) 0)
+  (let ((raw (edit-text (entity-get rve-state "path-field"))))
+    (if (= (string-byte-length raw) 0)
         (rve-status "Path is empty.")
-        (let ((written (file-write path (string-append (write-data (rve-source-data)) "\n"))))
+        (let* ((path (rve-normalize-path raw))
+               (written (file-write path (string-append (write-data (rve-source-data)) "\n"))))
+          (edit-set-text (entity-get rve-state "path-field") path)
           (if written
               (begin (entity-set rve-state "dirty" #f)
                      (rve-status (string-append "Saved " path)))
               (rve-status (string-append "Could not write " path)))))))
 
 (define (rve-load)
-  (let ((path (edit-text (entity-get rve-state "path-field"))))
-    (let ((result (try-eval (list 'rve-read-lines path))))
-      (if (nth 0 result)
-          (begin
-            (entity-set rve-state "lines" (nth 1 result))
-            (entity-set rve-state "selected" 0)
-            (entity-set rve-state "scroll" 0)
-            (entity-set rve-state "dirty" #f)
-            (rve-clear-editing)
-            (rve-status (string-append "Loaded " path)))
-          (rve-status (rve-error-message result))))))
+  (let ((raw (edit-text (entity-get rve-state "path-field"))))
+    (if (= (string-byte-length raw) 0)
+        (rve-status "Path is empty.")
+        (let ((path (rve-normalize-path raw)))
+          (let ((result (try-eval (list 'rve-read-lines path))))
+            (if (nth 0 result)
+                (begin
+                  (edit-set-text (entity-get rve-state "path-field") path)
+                  (entity-set rve-state "lines" (nth 1 result))
+                  (entity-set rve-state "selected" 0)
+                  (entity-set rve-state "scroll" 0)
+                  (entity-set rve-state "dirty" #f)
+                  (rve-clear-editing)
+                  (rve-status (string-append "Loaded " path)))
+                (rve-status (rve-error-message result))))))))
 
 (define (rve-assemble-and-run)
   (let ((prog-result (try-eval
@@ -663,6 +698,7 @@
 
 (define (rve-action name)
   (cond
+    ((equal? name "new-file") (rve-new-file))
     ((equal? name "new") (rve-start-add))
     ((equal? name "edit") (rve-start-edit))
     ((equal? name "delete") (rve-delete-selected))
@@ -712,6 +748,7 @@
         ((rve-action-hit "load" 530 60 80 32 mx my) nil)
         ((rve-action-hit "save" 620 60 80 32 mx my) nil)
         ((rve-action-hit "run" 710 60 170 32 mx my) nil)
+        ((rve-action-hit "new-file" 890 60 120 32 mx my) nil)
         ((rve-action-hit "new" 32 588 90 32 mx my) nil)
         ((rve-action-hit "edit" 130 588 90 32 mx my) nil)
         ((rve-action-hit "delete" 228 588 90 32 mx my) nil)
@@ -771,6 +808,7 @@
   (rve-draw-button 530 60 80 32 "load" "Load")
   (rve-draw-button 620 60 80 32 "save" "Save")
   (rve-draw-button 710 60 170 32 "run" "Assemble & Run")
+  (rve-draw-button 890 60 120 32 "new-file" "New file")
 
   (renderer-draw-rect 32 110 560 470 26 29 38 255 1)
   (ui-draw-label 40 118 "Assembly lines" 300 24 "left" 0.8 #f)
