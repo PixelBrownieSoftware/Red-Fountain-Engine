@@ -20,6 +20,13 @@ enum {
     RVM_OP_PRINT = 7,
     RVM_OP_STA = 8,
     RVM_OP_LDM = 9,
+    RVM_OP_JMP = 10,
+    RVM_OP_BEQ = 11,
+    RVM_OP_BNE = 12,
+    RVM_OP_BLT = 13,
+    RVM_OP_BGT = 14,
+    RVM_OP_BLE = 15,
+    RVM_OP_BGE = 16,
 };
 
 static lisp_value *vm_field(lisp_value *record, const char *key) {
@@ -100,6 +107,24 @@ static lisp_value *vm_append_output(lisp_value *outputs, lisp_value **tail,
     return outputs;
 }
 
+static bool vm_branch_compare(unsigned op, lisp_value *left, lisp_value *right,
+                               bool *taken, const char **error) {
+    if (!left || left->type != LISP_NUMBER ||
+        !right || right->type != LISP_NUMBER) {
+        *error = "rvm: branch comparison requires numeric registers";
+        return false;
+    }
+    double a = left->data.number;
+    double b = right->data.number;
+    if (op == RVM_OP_BEQ) *taken = a == b;
+    else if (op == RVM_OP_BNE) *taken = a != b;
+    else if (op == RVM_OP_BLT) *taken = a < b;
+    else if (op == RVM_OP_BGT) *taken = a > b;
+    else if (op == RVM_OP_BLE) *taken = a <= b;
+    else *taken = a >= b;
+    return true;
+}
+
 static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
     (void)env;
     if (!args || args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL) {
@@ -145,6 +170,7 @@ static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
     lisp_value *output_tail = NULL;
     size_t ip = 0;
     bool ok = true;
+    bool halted = false;
 
     while (ok && ip < word_count) {
         uint32_t word = words[ip++];
@@ -153,7 +179,36 @@ static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
         unsigned b = (word >> 8) & 0xffu;
         unsigned c = word & 0xffu;
         if (op == RVM_OP_HALT) {
+            halted = true;
             break;
+        } else if (op == RVM_OP_JMP || (op >= RVM_OP_BEQ && op <= RVM_OP_BGE)) {
+            if (ip >= word_count) {
+                lisp_transaction_error("rvm: branch missing target word");
+                ok = false;
+                break;
+            }
+            uint32_t target = words[ip++];
+            if (target >= word_count) {
+                lisp_transaction_error("rvm: branch target out of range");
+                ok = false;
+                break;
+            }
+            bool take = true;
+            if (op != RVM_OP_JMP) {
+                if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+                    lisp_transaction_error("rvm: invalid register");
+                    ok = false;
+                    break;
+                }
+                const char *compare_error = NULL;
+                if (!vm_branch_compare(op, registers[a], registers[b],
+                                       &take, &compare_error)) {
+                    lisp_transaction_error(compare_error);
+                    ok = false;
+                    break;
+                }
+            }
+            if (take) ip = target;
         } else if (op == RVM_OP_LDA) {
             if (a >= RVM_REGISTER_COUNT) {
                 lisp_transaction_error("rvm: invalid destination register");
@@ -247,12 +302,9 @@ static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
             break;
         }
     }
-    if (ok && ip >= word_count && word_count > 0) {
-        unsigned last_op = (words[word_count - 1] >> 24) & 0xffu;
-        if (last_op != RVM_OP_HALT) {
-            lisp_transaction_error("rvm: program ended without HALT");
-            ok = false;
-        }
+    if (ok && !halted) {
+        lisp_transaction_error("rvm: program ended without HALT");
+        ok = false;
     }
     free(words);
     lisp_value *result = ok ? outputs : lisp_nil();

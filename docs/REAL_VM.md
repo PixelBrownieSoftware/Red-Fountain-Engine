@@ -36,9 +36,33 @@ Constants live in the `consts` table. `rvm-run` executes a program, prints
 | 7 | `(print Rs)` | `a=Rs` | print register value |
 | 8 | `(sta Rs addr)` | `a=Rs`, `b=addr` | store register in memory cell 0..255 |
 | 9 | `(ldm Rd addr)` | `a=Rd`, `b=addr` | load memory cell 0..255 into register |
+| 10 | `(jmp label)` | word + target word | unconditional jump |
+| 11 | `(beq Ra Rb label)` | word + target word | branch if Ra == Rb |
+| 12 | `(bne Ra Rb label)` | word + target word | branch if Ra != Rb |
+| 13 | `(blt Ra Rb label)` | word + target word | branch if Ra < Rb |
+| 14 | `(bgt Ra Rb label)` | word + target word | branch if Ra > Rb |
+| 15 | `(ble Ra Rb label)` | word + target word | branch if Ra <= Rb |
+| 16 | `(bge Ra Rb label)` | word + target word | branch if Ra >= Rb |
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
-loading a memory cell: `(lda r0 (mem 10))`.
+loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
+and branches emit a second word containing the absolute target instruction
+index, resolved in an assembler first pass. Label names are symbols; duplicate
+or unknown labels and targets past the end fail assembly.
+
+## Example with labels
+
+```lisp
+(asm
+  (lda r0 0)
+  (lda r1 1)
+  (lda r2 5)
+  (label loop)
+  (add r0 r0 r1)
+  (print r0)
+  (blt r0 r2 loop)
+  (halt))
+```
 
 ## Example
 

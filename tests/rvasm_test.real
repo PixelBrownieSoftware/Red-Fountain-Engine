@@ -17,6 +17,49 @@
           (list 5 10 7 2.5 2.5 2.5))
   "Arithmetic/print/memory program produced wrong output")
 
+; Labels and conditional branches: print 1..5 using a loop.
+(define loop-program
+  (list 'asm
+    (list 'lda 'r0 0)
+    (list 'lda 'r1 1)
+    (list 'lda 'r2 5)
+    (list 'label 'loop)
+    (list 'add 'r0 'r0 'r1)
+    (list 'print 'r0)
+    (list 'blt 'r0 'r2 'loop)
+    (list 'halt)))
+
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble loop-program))
+          (list 1 2 3 4 5))
+  "Labeled branch loop produced wrong output")
+
+; Equality/inequality branches and unconditional jump.
+(define branch-program
+  (list 'asm
+    (list 'lda 'r0 2)
+    (list 'lda 'r1 2)
+    (list 'beq 'r0 'r1 'equal)
+    (list 'lda 'r3 99)
+    (list 'print 'r3)
+    (list 'jmp 'done)
+    (list 'label 'equal)
+    (list 'lda 'r3 7)
+    (list 'print 'r3)
+    (list 'label 'done)
+    (list 'halt)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble branch-program)) (list 7))
+  "Equality branch/jump produced wrong output")
+
+; Unknown labels must fail at assembly time.
+(let ((bad-label
+        (try-eval
+          (list 'rvasm-assemble
+                (list 'quote (list 'asm (list 'jmp 'nowhere)))))))
+  (rvasm-test-check (equal? (nth 0 bad-label) #f)
+                    "Unknown label was accepted"))
+
 ; Invalid assembly must fail cleanly.
 (let ((bad (try-eval
              (list 'rvasm-assemble
