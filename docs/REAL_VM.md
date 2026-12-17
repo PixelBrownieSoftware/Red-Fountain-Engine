@@ -49,6 +49,12 @@ Constants live in the `consts` table. `rvm-run` executes a program, prints
 | 20 | `(pop Rd)` | `a=Rd` | pop top of data stack into register |
 | 21 | `(call label)` | word + target word | call subroutine (pushes return address) |
 | 22 | `(ret)` | — | return from subroutine |
+| 23 | `(enter N)` | `a=N` | create stack frame with N local slots |
+| 24 | `(leave)` | — | drop frame locals and restore previous frame pointer |
+| 25 | `(ldl Rd idx)` | `a=Rd`, `b=idx` | load local slot index into register |
+| 26 | `(stl idx Rs)` | `a=idx`, `b=Rs` | store register into local slot |
+| 27 | `(ldr Rd Ra)` | `a=Rd`, `b=Ra` | load memory cell at address held in Ra |
+| 28 | `(str Rs Ra)` | `a=Rs`, `b=Ra` | store Rs into memory cell at address held in Ra |
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
@@ -100,6 +106,35 @@ whole source on the VM. **New file** clears the editor and path field so a new
 and default bare names into `examples/asm/`. The bidirectional-memory and
 register preview remain future work; the editor currently shows printed VM
 output and assembler status.
+
+## Frames and pointer-style memory
+
+`call`/`ret` manages return addresses on a call stack. `enter N` records the
+previous frame pointer, sets a new frame base and reserves N local slots on the
+data stack. `ldl`/`stl` access locals by index (`0 .. N-1`); `leave` discards
+the current frame locals/temporaries and restores the previous frame pointer.
+Register values are not saved automatically by `call`; callers save what they
+need with `push`/`pop`.
+
+`ldr`/`str` treat a numeric register as a 0..255 memory-cell address, allowing
+pointer arithmetic with ordinary `lda`/`add`/`inc` instructions. Invalid or
+non-numeric addresses fail at runtime.
+
+```lisp
+(asm
+  (lda r0 5)
+  (call add3)
+  (print r0)
+  (halt)
+  (label add3)
+  (enter 1)
+  (stl 0 r0)
+  (lda r2 3)
+  (ldl r0 0)
+  (add r0 r0 r2)
+  (leave)
+  (ret))
+```
 
 ## Minimal REAL expression compiler
 

@@ -203,4 +203,22 @@
   "Saved path was not normalized in the path field")
 (file-delete "/tmp/opencode/brand-new-assembly.real")
 
+; Frame/indirect opcodes through the editor.
+(rve-new-file)
+(rve-start-add)
+(rve-choose-option "op-enter")
+(rve-choose-option "imm")
+(edit-set-text (entity-get rve-state "value-field") "2")
+(rve-finish-line)
+(rve-test-check (equal? (nth 0 (rve-lines)) (list 'enter 2))
+                "enter instruction was not appended")
+(rve-start-add)
+(rve-choose-option "op-stl")
+(rve-choose-option "addr")
+(edit-set-text (entity-get rve-state "address-field") "0")
+(rve-choose-option "r0")
+(rve-finish-line)
+(rve-test-check (equal? (nth 1 (rve-lines)) (list 'stl 0 'r0))
+                "stl instruction was not appended")
+
 (define (update) nil)

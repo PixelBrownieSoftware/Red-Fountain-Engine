@@ -74,6 +74,44 @@
   (equal? (rvm-run (rvasm-assemble stack-call-program)) (list 14 14))
   "Stack/call program produced wrong output")
 
+; Frame/locals convention and indirect memory addressing.
+(define frame-pointer-program
+  (list 'asm
+    (list 'lda 'r0 5)
+    (list 'call 'add3)
+    (list 'print 'r0)
+    (list 'lda 'r3 4)
+    (list 'lda 'r4 99)
+    (list 'str 'r4 'r3)
+    (list 'ldr 'r5 'r3)
+    (list 'print 'r5)
+    (list 'halt)
+    (list 'label 'add3)
+    (list 'enter 1)
+    (list 'stl 0 'r0)
+    (list 'lda 'r2 3)
+    (list 'ldl 'r0 0)
+    (list 'add 'r0 'r0 'r2)
+    (list 'leave)
+    (list 'ret)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble frame-pointer-program)) (list 8 99))
+  "Frame/locals + indirect memory program produced wrong output")
+
+; leaving twice and bad indirect addresses must fail.
+(let ((bad-leave
+        (try-eval
+          (list 'rvm-run (list 'quote (rvasm-assemble (list 'asm (list 'leave))))))))
+  (rvasm-test-check (equal? (nth 0 bad-leave) #f)
+                    "leave without enter was accepted"))
+(let ((bad-ldr
+        (try-eval
+          (list 'rvm-run
+                (list 'quote (rvasm-assemble
+                               (list 'asm (list 'ldr 'r0 'r1) (list 'halt))))))))
+  (rvasm-test-check (equal? (nth 0 bad-ldr) #f)
+                    "Indirect load from nonnumeric pointer was accepted"))
+
 ; Underflow/return errors score as errors.
 (let ((underflow
         (try-eval

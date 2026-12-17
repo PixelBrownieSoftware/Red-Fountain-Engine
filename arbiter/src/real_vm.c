@@ -33,6 +33,12 @@ enum {
     RVM_OP_POP = 20,
     RVM_OP_CALL = 21,
     RVM_OP_RET = 22,
+    RVM_OP_ENTER = 23,
+    RVM_OP_LEAVE = 24,
+    RVM_OP_LDL = 25,
+    RVM_OP_STL = 26,
+    RVM_OP_LDR = 27,
+    RVM_OP_STR = 28,
 };
 
 static lisp_value *vm_field(lisp_value *record, const char *key) {
@@ -143,6 +149,17 @@ typedef struct {
     size_t capacity;
 } VmCallStack;
 
+typedef struct {
+    size_t previous_fp;
+    size_t local_count;
+} VmFrame;
+
+typedef struct {
+    VmFrame *values;
+    size_t count;
+    size_t capacity;
+} VmFrames;
+
 static bool vm_stack_push(VmStack *stack, lisp_value *value) {
     if (stack->count >= stack->capacity) {
         size_t next = stack->capacity ? stack->capacity * 2 : 64;
@@ -152,6 +169,30 @@ static bool vm_stack_push(VmStack *stack, lisp_value *value) {
         stack->capacity = next;
     }
     stack->values[stack->count++] = lisp_retain(value ? value : lisp_nil());
+    return true;
+}
+
+static bool vm_frame_push(VmFrames *frames, size_t previous_fp, size_t local_count) {
+    if (frames->count >= frames->capacity) {
+        size_t next = frames->capacity ? frames->capacity * 2 : 16;
+        VmFrame *grown = realloc(frames->values, next * sizeof(VmFrame));
+        if (!grown) return false;
+        frames->values = grown;
+        frames->capacity = next;
+    }
+    frames->values[frames->count].previous_fp = previous_fp;
+    frames->values[frames->count].local_count = local_count;
+    frames->count++;
+    return true;
+}
+
+static bool vm_address_value(lisp_value *value, unsigned *address) {
+    if (!value || value->type != LISP_NUMBER) return false;
+    double number = value->data.number;
+    if (!isfinite(number) || number < 0.0 || number >= RVM_MEMORY_SIZE ||
+        floor(number) != number)
+        return false;
+    *address = (unsigned)number;
     return true;
 }
 
@@ -212,6 +253,8 @@ static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
     lisp_value *output_tail = NULL;
     VmStack data_stack = {0};
     VmCallStack call_stack = {0};
+    VmFrames frames = {0};
+    size_t fp = 0;
     size_t ip = 0;
     bool ok = true;
     bool halted = false;
@@ -225,6 +268,88 @@ static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
         if (op == RVM_OP_HALT) {
             halted = true;
             break;
+        } else if (op == RVM_OP_ENTER) {
+            if (!vm_frame_push(&frames, fp, a)) {
+                lisp_transaction_error("rvm: out of memory growing frame stack");
+                ok = false;
+                break;
+            }
+            fp = data_stack.count;
+            for (unsigned i = 0; i < a; i++) {
+                if (!vm_stack_push(&data_stack, lisp_nil())) {
+                    lisp_transaction_error("rvm: out of memory allocating locals");
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) break;
+        } else if (op == RVM_OP_LEAVE) {
+            if (frames.count == 0) {
+                lisp_transaction_error("rvm: leave without matching enter");
+                ok = false;
+                break;
+            }
+            VmFrame frame = frames.values[--frames.count];
+            while (data_stack.count > fp) {
+                lisp_value *value = data_stack.values[--data_stack.count];
+                data_stack.values[data_stack.count] = lisp_nil();
+                if (value && value->type != LISP_NIL) lisp_release(&value);
+            }
+            fp = frame.previous_fp;
+        } else if (op == RVM_OP_LDL) {
+            if (frames.count == 0 || a >= RVM_REGISTER_COUNT ||
+                frames.values[frames.count - 1].local_count <= b) {
+                lisp_transaction_error("rvm: invalid local load");
+                ok = false;
+                break;
+            }
+            size_t slot = fp + b;
+            if (slot >= data_stack.count) {
+                lisp_transaction_error("rvm: local slot out of range");
+                ok = false;
+                break;
+            }
+            vm_set_value(&registers[a], data_stack.values[slot]);
+        } else if (op == RVM_OP_STL) {
+            if (frames.count == 0 || b >= RVM_REGISTER_COUNT ||
+                frames.values[frames.count - 1].local_count <= a) {
+                lisp_transaction_error("rvm: invalid local store");
+                ok = false;
+                break;
+            }
+            size_t slot = fp + a;
+            if (slot >= data_stack.count) {
+                lisp_transaction_error("rvm: local slot out of range");
+                ok = false;
+                break;
+            }
+            vm_set_value(&data_stack.values[slot], registers[b]);
+        } else if (op == RVM_OP_LDR) {
+            if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+                lisp_transaction_error("rvm: invalid register");
+                ok = false;
+                break;
+            }
+            unsigned address = 0;
+            if (!vm_address_value(registers[b], &address)) {
+                lisp_transaction_error("rvm: indirect address must be 0..255");
+                ok = false;
+                break;
+            }
+            vm_set_value(&registers[a], memory[address]);
+        } else if (op == RVM_OP_STR) {
+            if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+                lisp_transaction_error("rvm: invalid register");
+                ok = false;
+                break;
+            }
+            unsigned address = 0;
+            if (!vm_address_value(registers[b], &address)) {
+                lisp_transaction_error("rvm: indirect address must be 0..255");
+                ok = false;
+                break;
+            }
+            vm_set_value(&memory[address], registers[a]);
         } else if (op == RVM_OP_CALL) {
             if (ip >= word_count) {
                 lisp_transaction_error("rvm: call missing target word");
@@ -432,6 +557,7 @@ static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
         free(data_stack.values);
     }
     free(call_stack.values);
+    free(frames.values);
     lisp_gc_resume();
     return result;
 }
