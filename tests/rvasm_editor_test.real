@@ -32,6 +32,16 @@
                 "Mouse click did not select the add opcode")
 (rve-clear-editing)
 
+; Incomplete add must not crash the preview with string-append errors.
+(rve-start-add)
+(rve-choose-option "op-add")
+(rve-choose-option "r0")
+(rve-choose-option "r0")
+(rve-test-check
+  (equal? (entity-get rve-state "preview") "incomplete: choose operands")
+  "Incomplete instruction preview was not clean")
+(rve-clear-editing)
+
 (rve-start-add)
 (rve-choose-option "op-lda")
 (rve-choose-option "r0")

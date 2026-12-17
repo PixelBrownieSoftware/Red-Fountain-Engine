@@ -35,7 +35,9 @@
     ((equal? id "r10") 'r10) ((equal? id "r11") 'r11)
     ((equal? id "r12") 'r12) ((equal? id "r13") 'r13)
     ((equal? id "r14") 'r14) ((equal? id "r15") 'r15)
-    (else (error (string-append "RVASM editor: bad register id " id)))))
+    (else (if (string? id)
+              (error (string-append "RVASM editor: bad register id " id))
+              (error "RVASM editor: incomplete register")))))
 
 (define (rve-op-symbol id)
   (cond
@@ -44,7 +46,9 @@
     ((equal? id "op-sub") 'sub) ((equal? id "op-mul") 'mul)
     ((equal? id "op-div") 'div) ((equal? id "op-print") 'print)
     ((equal? id "op-sta") 'sta) ((equal? id "op-ldm") 'ldm)
-    (else (error (string-append "RVASM editor: bad op id " id)))))
+    (else (if (string? id)
+              (error (string-append "RVASM editor: bad op id " id))
+              (error "RVASM editor: incomplete opcode")))))
 
 (define rve-words
   (append
@@ -333,10 +337,12 @@
         (rve-error-message result))))
 
 (define (rve-line-preview)
-  (let ((result (try-eval '(rve-line-from-state))))
-    (if (nth 0 result)
-        (write-data (nth 1 result))
-        (string-append "incomplete: " (rve-error-message result)))))
+  (if (not (rve-sentence-complete?))
+      "incomplete: choose operands"
+      (let ((result (try-eval '(rve-line-from-state))))
+        (if (nth 0 result)
+            (write-data (nth 1 result))
+            (string-append "incomplete: " (rve-error-message result))))))
 
 (define (rve-clear-editing)
   (entity-set rve-state "editing" #f)
@@ -729,12 +735,28 @@
                       0 max-scroll))
           nil))))
 
+(define (rve-field-applies? field)
+  (let ((sentence (entity-get rve-state "sentence")))
+    (if (null? sentence)
+        #f
+        (if (equal? field "value")
+            (equal? (nth (- (length sentence) 1) sentence) "imm")
+            (equal? (nth (- (length sentence) 1) sentence) "addr")))))
+
 (define (on-mouse-button-pressed button mx my)
   (if (= button MOUSE-LEFT)
       (cond
         ((ui-hit? 32 60 480 32 mx my) (rve-set-focus "path"))
-        ((ui-hit? 636 442 200 30 mx my) (rve-set-focus "value"))
-        ((ui-hit? 856 442 200 30 mx my) (rve-set-focus "address"))
+        ((ui-hit? 636 442 200 30 mx my)
+         (rve-set-focus "value")
+         (if (and (entity-get rve-state "editing")
+                  (not (rve-field-applies? "value")))
+             (rve-status "Value is used after lda -> value. For add/sub/mul/div use registers.")))
+        ((ui-hit? 856 442 200 30 mx my)
+         (rve-set-focus "address")
+         (if (and (entity-get rve-state "editing")
+                  (not (rve-field-applies? "address")))
+             (rve-status "Address is used after lda -> address, sta, or ldm.")))
         ((and (>= mx 596) (< mx 616) (>= my 150) (< my (+ 150 (* rve-page-size 28))))
          (rve-line-scrollbar-click my))
         ((rve-line-row-hit mx my)
@@ -842,10 +864,10 @@
           (string-append "Preview: " (entity-get rve-state "preview"))
           590 24 "left" 0.8 #f)
         (rve-draw-options (rve-options) 0 (rve-option-selected))
-        (ui-draw-label 632 418 "Value" 150 18 "left" 0.7 #f)
+        (ui-draw-label 632 418 "Value (lda)" 150 18 "left" 0.7 #f)
         (edit-draw (entity-get rve-state "value-field") 636 442 200 30 0.8
                    (equal? (entity-get rve-state "focus") "value"))
-        (ui-draw-label 852 418 "Address" 150 18 "left" 0.7 #f)
+        (ui-draw-label 852 418 "Address (mem/sta/ldm)" 200 18 "left" 0.6 #f)
         (edit-draw (entity-get rve-state "address-field") 856 442 200 30 0.8
                    (equal? (entity-get rve-state "focus") "address"))
         (rve-draw-button 636 486 130 30 "finish" "Finish line")
