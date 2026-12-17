@@ -136,6 +136,37 @@ non-numeric addresses fail at runtime.
   (ret))
 ```
 
+## Debug snapshots and stepping
+
+The VM exposes debug controls to REAL for the visual editor:
+
+```lisp
+(define snap (rvm-debug-start bytecode)) ; reset to line 0
+(rvm-debug-to-line 2)                    ; state before source line 2
+(rvm-debug-continue)                     ; execute one instruction/line
+(rvm-debug-reset)                        ; reset to start
+(rvm-debug-stop)                         ; release debug session
+```
+
+Each returns an `rvm-snapshot` list:
+
+```text
+(rvm-snapshot started ok halted line last-line steps error
+              registers memory output)
+```
+
+- `registers`: 16 display strings for `r0`..`r15`
+- `memory`: list of `(address "value")` for non-nil cells
+- `output`: printed values so far
+- `line` is the next source line (mapped from a `(lines ...)` table emitted
+  by the assembler); `last-line` is the instruction just executed
+- `rvm-debug-to-line` runs from the start and stops before the requested source
+  line (or before the next instruction after a label line)
+
+The visual editor uses this for its far-right inspector: clicking a line shows
+the state before that line executes, and **Debug / Continue / Reset** provide
+single-step execution with `Continue` advancing one instruction.
+
 ## Minimal REAL expression compiler
 
 `compiler/real_expr_compiler.real` compiles nested arithmetic expressions

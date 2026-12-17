@@ -290,6 +290,7 @@
                (updated (rve-list-insert without target item)))
           (entity-set rve-state "lines" updated)
           (entity-set rve-state "dirty" #t)
+          (rve-debug-invalidate)
           (rve-select-index target)
           (rve-status (string-append "Moved line to position "
                                      (write-to-string (+ target 1)) "."))))))
@@ -369,6 +370,9 @@
     (entity-set rve-state "line-drop-target" nil)
     (entity-set rve-state "line-drag-start" 0)
     (entity-set rve-state "line-dragging" #f)
+    (entity-set rve-state "debug-active" #f)
+    (entity-set rve-state "debug-bytecode" nil)
+    (entity-set rve-state "debug-snapshot" nil)
     (entity-set rve-state "preview" "")
     (entity-set rve-state "status" "Select a line or start a new line.")
     (edit-set-text (entity-get rve-state "value-field") "")
@@ -411,7 +415,7 @@
           (entity-set rve-state "selected" next)
           (rve-keep-visible)))))
 
-(define rve-page-size 15)
+(define rve-page-size 14)
 
 (define (rve-keep-visible)
   (let ((selected (rve-selected)) (scroll (entity-get rve-state "scroll"))
@@ -837,6 +841,7 @@
                             (rve-list-set (rve-lines)
                                           (entity-get rve-state "edit-index") line)))
                       (entity-set rve-state "dirty" #t)
+                      (rve-debug-invalidate)
                       (rve-select-index
                         (if (null? (entity-get rve-state "edit-index"))
                             (- (rve-line-count) 1)
@@ -851,6 +856,7 @@
         (begin
           (entity-set rve-state "lines" (rve-list-remove (rve-lines) index))
           (entity-set rve-state "dirty" #t)
+          (rve-debug-invalidate)
           (rve-select-index (if (>= index (- count 1)) (- count 2) index))
           (rve-status "Line deleted.")))))
 
@@ -901,6 +907,7 @@
   (entity-set rve-state "scroll" 0)
   (entity-set rve-state "dirty" #t)
   (entity-set rve-state "output" "")
+  (rve-debug-invalidate)
   (edit-set-text (entity-get rve-state "path-field") "")
   (rve-clear-editing)
   (rve-set-focus "path")
@@ -931,6 +938,7 @@
                   (entity-set rve-state "selected" 0)
                   (entity-set rve-state "scroll" 0)
                   (entity-set rve-state "dirty" #f)
+                  (rve-debug-invalidate)
                   (rve-clear-editing)
                   (rve-status (string-append "Loaded " path)))
                 (rve-status (rve-error-message result))))))))
@@ -1050,9 +1058,117 @@
        (rve-refresh-preview))
       (else nil))))
 
+(define (rve-debug-message snapshot index)
+  (if snapshot (nth index snapshot) nil))
+
+(define (rve-debug-invalidate)
+  (if (entity-get rve-state "debug-active")
+      (begin (rvm-debug-stop) nil)
+      nil)
+  (entity-set rve-state "debug-active" #f)
+  (entity-set rve-state "debug-bytecode" nil)
+  (entity-set rve-state "debug-snapshot" nil))
+
+(define (rve-debug-start)
+  (let ((prog-result (try-eval (list 'rvasm-assemble (list 'quote (rve-source-data))))))
+    (if (not (nth 0 prog-result))
+        (begin
+          (rve-debug-invalidate)
+          (rve-status (string-append "Assembler error: " (rve-error-message prog-result)))
+          #f)
+        (let ((bytecode (nth 1 prog-result)))
+          (rvm-debug-stop)
+          (let ((start-result (try-eval (list 'rvm-debug-start (list 'quote bytecode)))))
+            (if (nth 0 start-result)
+                (begin
+                  (entity-set rve-state "debug-active" #t)
+                  (entity-set rve-state "debug-bytecode" bytecode)
+                  (entity-set rve-state "debug-snapshot" (nth 1 start-result))
+                  (rve-select-index 0)
+                  (rve-status "Debug ready before line 1. Press Continue to step.")
+                  #t)
+                (begin
+                  (rve-debug-invalidate)
+                  (rve-status (string-append "VM error: " (rve-error-message start-result)))
+                  #f)))))))
+
+(define (rve-debug-update-snapshot snapshot)
+  (entity-set rve-state "debug-snapshot" snapshot)
+  (let ((line (nth 4 snapshot)))
+    (if (and (number? line) (>= line 0) (< line (rve-line-count)))
+        (rve-select-index line)
+        nil))
+  (cond
+    ((not (equal? (nth 2 snapshot) #t))
+     (rve-status (string-append "VM error: " (nth 7 snapshot))))
+    ((equal? (nth 3 snapshot) #t)
+     (rve-status (string-append "Halted at line "
+                                (write-to-string (+ 1 (nth 5 snapshot))) ".")))
+    (else
+     (rve-status (string-append "Stopped before line "
+                                (write-to-string (+ 1 (nth 4 snapshot))) ".")))))
+
+(define (rve-debug-continue)
+  (if (not (entity-get rve-state "debug-active"))
+      (begin
+        (if (rve-debug-start)
+            (rve-debug-continue)
+            nil))
+      (let ((result (try-eval '(rvm-debug-continue))))
+        (if (nth 0 result)
+            (begin (rve-debug-update-snapshot (nth 1 result)) #t)
+            (begin (rve-status (string-append "VM error: " (rve-error-message result))) #f)))))
+
+(define (rve-debug-reset)
+  (if (not (entity-get rve-state "debug-active"))
+      (rve-debug-start)
+      (let ((result (try-eval '(rvm-debug-reset))))
+        (if (nth 0 result)
+            (begin (rve-debug-update-snapshot (nth 1 result)) #t)
+            (begin (rve-status (string-append "VM error: " (rve-error-message result))) #f)))))
+
+(define (rve-inspect-line index)
+  (if (entity-get rve-state "editing")
+      nil
+      (let ((prog-result (try-eval (list 'rvasm-assemble (list 'quote (rve-source-data))))))
+        (if (not (nth 0 prog-result))
+            (begin
+              (rve-debug-invalidate)
+              (rve-status (string-append "Assembler error: " (rve-error-message prog-result)))
+              #f)
+            (let ((bytecode (nth 1 prog-result)))
+              (if (entity-get rve-state "debug-active")
+                  (rvm-debug-stop)
+                  nil)
+              (let ((start-result (try-eval (list 'rvm-debug-start (list 'quote bytecode)))))
+                (if (not (nth 0 start-result))
+                    (begin
+                      (rve-debug-invalidate)
+                      (rve-status (string-append "VM error: " (rve-error-message start-result)))
+                      #f)
+                    (let ((inspect-result (try-eval (list 'rvm-debug-to-line index))))
+                      (if (nth 0 inspect-result)
+                          (let ((snap (nth 1 inspect-result)))
+                            (entity-set rve-state "debug-active" #t)
+                            (entity-set rve-state "debug-bytecode" bytecode)
+                            (entity-set rve-state "debug-snapshot" snap)
+                            (entity-set rve-state "selected" index)
+                            (rve-keep-visible)
+                            (if (not (equal? (nth 2 snap) #t))
+                                (rve-status (string-append "VM error: " (nth 7 snap)))
+                                (if (equal? (nth 3 snap) #t)
+                                    (rve-status "Program halted before reaching that line.")
+                                    (rve-status (string-append "Inspecting before line "
+                                                               (write-to-string (+ index 1))
+                                                               ". Press Continue to step."))))
+                            #t)
+                          (begin
+                            (rve-status (string-append "VM error: " (rve-error-message inspect-result)))
+                            #f))))))))))
+
 (define (rve-line-row-hit mx my)
   (let ((scroll (entity-get rve-state "scroll")))
-    (if (and (>= mx 32) (< mx 592) (>= my 150) (< my (+ 150 (* rve-page-size 28))))
+    (if (and (>= mx 32) (< mx 380) (>= my 150) (< my (+ 150 (* rve-page-size 28))))
         (+ scroll (ui-floor (/ (- my 150) 28)))
         nil)))
 
@@ -1074,11 +1190,14 @@
     ((equal? name "load") (rve-load))
     ((equal? name "save") (rve-save))
     ((equal? name "run") (rve-assemble-and-run))
+    ((equal? name "debug-start") (rve-debug-start))
+    ((equal? name "debug-continue") (rve-debug-continue))
+    ((equal? name "debug-reset") (rve-debug-reset))
     (else nil)))
 
 (define (rve-option-col mx)
-  (if (and (>= mx 636) (< mx 916)) 0
-      (if (and (>= mx 926) (< mx 1206)) 1 nil)))
+  (if (and (>= mx 424) (< mx 595)) 0
+      (if (and (>= mx 605) (< mx 776)) 1 nil)))
 
 (define (rve-option-at mx my)
   (if (and (>= my 184) (< my (+ 184 (* rve-option-page-rows 20)))
@@ -1089,9 +1208,9 @@
         (if (< index (length (rve-options))) index nil))
       nil))
 
-(define (rve-option-scrollbar-x) 1214)
+(define (rve-option-scrollbar-x) 786)
 (define (rve-option-scrollbar-y) 184)
-(define (rve-option-scrollbar-w) 12)
+(define (rve-option-scrollbar-w) 10)
 (define (rve-option-scrollbar-h) (* rve-option-page-rows 20))
 
 (define (rve-option-scrollbar-hit? mx my)
@@ -1132,22 +1251,22 @@
   (if (= button MOUSE-LEFT)
       (cond
         ((ui-hit? 32 60 480 32 mx my) (rve-set-focus "path"))
-        ((ui-hit? 636 442 160 28 mx my)
+        ((ui-hit? 424 424 110 28 mx my)
          (rve-set-focus "value")
          (if (and (entity-get rve-state "editing")
                   (not (rve-field-applies? "value")))
-             (rve-status "Value is used after lda -> value. For add/sub/mul/div use registers.")))
-        ((ui-hit? 806 442 160 28 mx my)
+             (rve-status "Value is used after lda -> value, or enter local count.")))
+        ((ui-hit? 540 424 110 28 mx my)
          (rve-set-focus "address")
          (if (and (entity-get rve-state "editing")
                   (not (rve-field-applies? "address")))
-             (rve-status "Address is used after lda -> address, sta, or ldm.")))
-        ((ui-hit? 976 442 240 28 mx my)
+             (rve-status "Address is used after lda -> address, sta/ldm, or ldl/stl.")))
+        ((ui-hit? 656 424 140 28 mx my)
          (rve-set-focus "label")
          (if (and (entity-get rve-state "editing")
                   (not (rve-field-applies? "label")))
-             (rve-status "Label is used by label, jmp and branch instructions.")))
-        ((and (>= mx 596) (< mx 616) (>= my 150) (< my (+ 150 (* rve-page-size 28))))
+             (rve-status "Label is used by label declarations.")))
+        ((and (>= mx 384) (< mx 396) (>= my 150) (< my (+ 150 (* rve-page-size 28))))
          (rve-line-scrollbar-click my))
         ((rve-line-row-hit mx my)
          (let ((row (rve-line-row-hit mx my)))
@@ -1168,15 +1287,18 @@
          (rve-set-focus "sentence")
          (rve-click-option (rve-option-at mx my))
          #t)
+        ((ui-hit? 822 146 90 28 mx my) (rve-debug-start) #t)
+        ((ui-hit? 918 146 100 28 mx my) (rve-debug-continue) #t)
+        ((ui-hit? 1024 146 80 28 mx my) (rve-debug-reset) #t)
         ((rve-action-hit "load" 530 60 80 32 mx my) nil)
         ((rve-action-hit "save" 620 60 80 32 mx my) nil)
         ((rve-action-hit "run" 710 60 170 32 mx my) nil)
         ((rve-action-hit "new-file" 890 60 120 32 mx my) nil)
-        ((rve-action-hit "new" 32 588 90 32 mx my) nil)
-        ((rve-action-hit "edit" 130 588 90 32 mx my) nil)
-        ((rve-action-hit "delete" 228 588 90 32 mx my) nil)
-        ((rve-action-hit "finish" 636 474 130 30 mx my) nil)
-        ((rve-action-hit "cancel" 776 474 100 30 mx my) nil)
+        ((rve-action-hit "new" 32 548 90 28 mx my) nil)
+        ((rve-action-hit "edit" 130 548 90 28 mx my) nil)
+        ((rve-action-hit "delete" 228 548 90 28 mx my) nil)
+        ((rve-action-hit "finish" 424 462 130 28 mx my) nil)
+        ((rve-action-hit "cancel" 562 462 100 28 mx my) nil)
         (else nil))))
 
 (define (on-mouse-button-released button mx my)
@@ -1191,18 +1313,18 @@
               (if (entity-get rve-state "line-dragging")
                   (rve-move-line-to (entity-get rve-state "line-drag-index")
                                     (entity-get rve-state "line-drop-target"))
-                  nil)
+                  (rve-inspect-line (rve-selected)))
               (rve-clear-line-drag))
             nil))))
 
 (define (on-mouse-wheel dx dy)
   (let ((pos (renderer-mouse-pos)))
-    (if (and (not (= dy 0)) (>= (car pos) 32) (< (car pos) 616))
+    (if (and (not (= dy 0)) (>= (car pos) 32) (< (car pos) 400))
         (let ((max-scroll (ui-max 0 (- (rve-line-count) rve-page-size))))
           (entity-set rve-state "scroll"
             (ui-clamp (+ (entity-get rve-state "scroll") (- dy)) 0 max-scroll)))
         (if (and (not (= dy 0)) (entity-get rve-state "editing")
-                 (>= (car pos) 636) (< (car pos) 1236)
+                 (>= (car pos) 424) (< (car pos) 796)
                  (>= (nth 1 pos) 184) (< (nth 1 pos)
                                         (+ 184 (* rve-option-page-rows 20))))
             (begin
@@ -1243,7 +1365,7 @@
       (let ((target (entity-get rve-state "line-drop-target")))
         (if target
             (let ((y (+ 150 (* (- target (entity-get rve-state "scroll")) 28))))
-              (renderer-draw-rect 32 (- y 1) 566 2 238 196 92 255 1))
+              (renderer-draw-rect 32 (- y 1) 352 2 238 196 92 255 1))
             nil))
       nil))
 
@@ -1255,11 +1377,11 @@
 (define (rve-draw-option-cell options index selected scroll local-row col)
   (let ((item (rve-option-at-index options index)))
     (if (null? item) nil
-        (let ((x (+ 636 (* col 290)))
+        (let ((x (+ 424 (* col 181)))
               (y (+ 184 (* local-row 20))))
           (if (= index selected)
-              (renderer-draw-rect x y 280 19 55 75 110 255 1))
-          (align-left (+ x 8) (+ y 2) (nth 1 item) 0.7)))))
+              (renderer-draw-rect x y 171 19 55 75 110 255 1))
+          (align-left (+ x 6) (+ y 2) (string-take (nth 1 item) 22) 0.66)))))
 
 (define (rve-draw-option-rows options selected scroll local-row)
   (if (>= local-row rve-option-page-rows) nil
@@ -1331,11 +1453,11 @@
         (let* ((max-scroll (ui-max 0 (- count rve-page-size)))
                (adjusted (if (< my 160)
                              (entity-set rve-state "scroll" (ui-clamp (- scroll 1) 0 max-scroll))
-                             (if (> my 552)
+                             (if (> my 540)
                                  (entity-set rve-state "scroll" (ui-clamp (+ scroll 1) 0 max-scroll))
                                  nil)))
                (scroll-now (entity-get rve-state "scroll"))
-               (row (+ scroll-now (ui-floor (/ (- (ui-clamp my 150 570) 150) 28)))))
+               (row (+ scroll-now (ui-floor (/ (- (ui-clamp my 150 541) 150) 28)))))
           (ui-clamp row 0 (- count 1))))))
 
 (define (on-mouse-move mx my)
@@ -1359,6 +1481,108 @@
            nil)))
     (else nil)))
 
+(define (rve-snap-value snapshot index)
+  (if snapshot (nth index snapshot) nil))
+
+(define (rve-join-output strings separator)
+  (if (null? strings) ""
+      (if (null? (cdr strings)) (car strings)
+          (string-append (car strings) separator
+                         (rve-join-output (cdr strings) separator)))))
+
+(define (rve-draw-registers snapshot)
+  (let ((regs (rve-snap-value snapshot 8)))
+    (if (null? regs)
+        (align-left 822 276 "(no debug state)" 0.7)
+        (let ((r0 (nth 0 regs)) (r1 (nth 1 regs)) (r2 (nth 2 regs)) (r3 (nth 3 regs))
+              (r4 (nth 4 regs)) (r5 (nth 5 regs)) (r6 (nth 6 regs)) (r7 (nth 7 regs))
+              (r8 (nth 8 regs)) (r9 (nth 9 regs)) (r10 (nth 10 regs)) (r11 (nth 11 regs))
+              (r12 (nth 12 regs)) (r13 (nth 13 regs)) (r14 (nth 14 regs)) (r15 (nth 15 regs)))
+          (rve-draw-reg-cell "r0" r0 822 268)
+          (rve-draw-reg-cell "r1" r1 822 286)
+          (rve-draw-reg-cell "r2" r2 822 304)
+          (rve-draw-reg-cell "r3" r3 822 322)
+          (rve-draw-reg-cell "r4" r4 822 340)
+          (rve-draw-reg-cell "r5" r5 822 358)
+          (rve-draw-reg-cell "r6" r6 822 376)
+          (rve-draw-reg-cell "r7" r7 822 394)
+          (rve-draw-reg-cell "r8" r8 1022 268)
+          (rve-draw-reg-cell "r9" r9 1022 286)
+          (rve-draw-reg-cell "r10" r10 1022 304)
+          (rve-draw-reg-cell "r11" r11 1022 322)
+          (rve-draw-reg-cell "r12" r12 1022 340)
+          (rve-draw-reg-cell "r13" r13 1022 358)
+          (rve-draw-reg-cell "r14" r14 1022 376)
+          (rve-draw-reg-cell "r15" r15 1022 394)))))
+
+(define (rve-draw-reg-cell name value x y)
+  (if (equal? value "nil")
+      (renderer-draw-text (string-append name " = nil") x y 105 114 130 255 0.68)
+      (renderer-draw-text (string-append name " = " (string-take value 16))
+                          x y 232 238 250 255 0.68)))
+
+(define (rve-draw-memory-row pairs x y)
+  (if (null? pairs) nil
+      (let ((addr (nth 0 (car pairs))) (value (nth 1 (car pairs))))
+        (renderer-draw-text
+          (string-append (write-to-string addr) " = " (string-take value 22))
+          x y 220 230 246 255 0.66)
+        (rve-draw-memory-row (cdr pairs) x (+ y 18)))))
+
+(define (rve-memory-take pairs count)
+  (if (or (<= count 0) (null? pairs)) nil
+      (cons (car pairs) (rve-memory-take (cdr pairs) (- count 1)))))
+
+(define (rve-memory-drop pairs count)
+  (if (or (<= count 0) (null? pairs)) pairs
+      (rve-memory-drop (cdr pairs) (- count 1))))
+
+(define (rve-draw-debug-snapshot)
+  (let ((snap (entity-get rve-state "debug-snapshot")))
+    (if (null? snap)
+        (draw-text-box "Click a line to inspect state, or press Debug."
+                       822 184 400 56 "left" 0.72)
+        (let ((ok (nth 2 snap)) (halted (nth 3 snap)) (line (nth 4 snap))
+              (last-line (nth 5 snap)) (steps (nth 6 snap)) (error (nth 7 snap))
+              (regs (nth 8 snap)) (memory (nth 9 snap)) (output (nth 10 snap)))
+          (let ((summary
+                  (if (not (equal? ok #t))
+                      (string-append "Error: " error)
+                      (if (equal? halted #t)
+                          (string-append "Halted after line "
+                                         (write-to-string (+ last-line 1))
+                                         " · steps " (write-to-string steps))
+                          (string-append "Before line "
+                                         (write-to-string (+ line 1))
+                                         " · steps " (write-to-string steps))))))
+            (draw-text-box summary 822 184 400 36 "left" 0.72)
+            (if (and (number? line) (>= line 0) (< line (rve-line-count)))
+                (draw-text-box
+                  (string-append "Next: " (write-data (nth line (rve-lines))))
+                  822 214 400 28 "left" 0.7)
+                (draw-text-box "No next instruction (halted)."
+                               822 214 400 24 "left" 0.7))
+            (align-left 822 246 "Registers" 0.8)
+            (rve-draw-registers snap)
+            (align-left 822 422 "Memory (set cells)" 0.8)
+            (let ((shown (rve-memory-take memory 10))
+                  (left (rve-memory-take memory 5))
+                  (right (rve-memory-drop memory 5)))
+              (if (null? memory)
+                  (renderer-draw-text "(none)" 822 448 105 114 130 255 0.68)
+                  (begin
+                    (rve-draw-memory-row left 822 448)
+                    (rve-draw-memory-row right 1022 448)
+                    (if (> (length memory) 10)
+                        (renderer-draw-text
+                          (string-append "+" (write-to-string (- (length memory) 10)) " more")
+                          822 568 180 190 205 255 0.65)
+                        nil))))
+            (align-left 822 590 "Output" 0.8)
+            (draw-text-box
+              (if (null? output) "(none)" (string-take (rve-join-output output " ") 90))
+              822 612 400 34 "left" 0.7))))))
+
 (define (render)
   (renderer-clear 16 18 24 255)
   (ui-draw-label 32 20 "REAL assembler — visual editor" 700 30 "left" 1 #f)
@@ -1369,59 +1593,66 @@
   (rve-draw-button 710 60 170 32 "run" "Assemble & Run")
   (rve-draw-button 890 60 120 32 "new-file" "New file")
 
-  (renderer-draw-rect 32 110 566 470 27 29 35 255 1)
-  (renderer-draw-rect 32 110 566 32 35 38 46 255 1)
-  (renderer-draw-rect 32 142 46 438 22 24 29 255 1)
-  (renderer-draw-rect 78 142 1 438 55 58 68 255 1)
-  (ui-draw-label 40 114 "Assembly lines" 220 24 "left" 0.8 #f)
-  (ui-draw-label 300 114 "drag rows to reorder" 280 24 "right" 0.68 #f)
+  ; Left: code-editor styling
+  (renderer-draw-rect 32 110 368 470 27 29 35 255 1)
+  (renderer-draw-rect 32 110 368 32 35 38 46 255 1)
+  (renderer-draw-rect 32 142 42 400 22 24 29 255 1)
+  (renderer-draw-rect 74 142 1 400 55 58 68 255 1)
+  (ui-draw-label 40 114 "Assembly lines" 170 24 "left" 0.78 #f)
+  (ui-draw-label 220 114 "drag rows" 165 24 "right" 0.62 #f)
   (rve-draw-lines (entity-get rve-state "scroll")
                   (ui-min (rve-line-count) (+ (entity-get rve-state "scroll") rve-page-size))
                   (entity-get rve-state "scroll"))
   (rve-draw-line-drag-ghost)
   (let ((max-scroll (ui-max 0 (- (rve-line-count) rve-page-size))))
     (if (> max-scroll 0)
-        (begin
-          (ui-draw-scrollbar 596 150 16 (* rve-page-size 28)
-                             (entity-get rve-state "scroll") max-scroll
-                             rve-page-size (rve-line-count))
-          (ui-draw-label 596 554 "▲▼"
-                         20 20 "left" 0.6 #f))
+        (ui-draw-scrollbar 384 150 12 (* rve-page-size 28)
+                           (entity-get rve-state "scroll") max-scroll
+                           rve-page-size (rve-line-count))
         nil))
-  (rve-draw-button 32 588 90 32 "new" "New line")
-  (rve-draw-button 130 588 90 32 "edit" "Edit")
-  (rve-draw-button 228 588 90 32 "delete" "Delete")
+  (rve-draw-button 32 548 90 28 "new" "New line")
+  (rve-draw-button 130 548 90 28 "edit" "Edit")
+  (rve-draw-button 228 548 90 28 "delete" "Delete")
 
-  (renderer-draw-rect 620 110 620 430 26 29 38 255 1)
-  (ui-draw-label 632 118 "Inverse-parser line builder" 400 24 "left" 0.85 #f)
+  ; Middle: inverse-parser line builder
+  (renderer-draw-rect 412 110 386 470 26 29 38 255 1)
+  (ui-draw-label 420 116 "Inverse-parser line builder" 360 24 "left" 0.78 #f)
   (if (entity-get rve-state "editing")
       (begin
-        (ui-draw-label 632 138
+        (ui-draw-label 424 138
           (string-append "Sentence: "
             (ip-sentence-text (rve-words) (entity-get rve-state "sentence")))
-          590 22 "left" 0.85 #f)
-        (ui-draw-label 632 158
+          366 20 "left" 0.72 #f)
+        (ui-draw-label 424 157
           (string-append "Preview: " (entity-get rve-state "preview"))
-          590 22 "left" 0.8 #f)
+          366 20 "left" 0.7 #f)
         (rve-draw-options (rve-options) 0 (rve-option-selected))
-        (draw-text-box (rve-help-text) 636 350 590 54 "left" 0.72)
-        (ui-draw-label 632 416 "Value (lda/enter)" 170 16 "left" 0.6 #f)
-        (edit-draw (entity-get rve-state "value-field") 636 438 160 28 0.8
+        (draw-text-box (rve-help-text) 424 350 366 52 "left" 0.66)
+        (ui-draw-label 424 406 "Value (lda/enter)" 110 15 "left" 0.5 #f)
+        (edit-draw (entity-get rve-state "value-field") 424 424 110 28 0.72
                    (equal? (entity-get rve-state "focus") "value"))
-        (ui-draw-label 806 416 "Address / local" 170 16 "left" 0.6 #f)
-        (edit-draw (entity-get rve-state "address-field") 806 438 160 28 0.8
+        (ui-draw-label 540 406 "Address / local" 110 15 "left" 0.5 #f)
+        (edit-draw (entity-get rve-state "address-field") 540 424 110 28 0.72
                    (equal? (entity-get rve-state "focus") "address"))
-        (ui-draw-label 976 416 "Label (label/branch)" 240 16 "left" 0.65 #f)
-        (edit-draw (entity-get rve-state "label-field") 976 438 240 28 0.8
+        (ui-draw-label 656 406 "Label" 140 15 "left" 0.5 #f)
+        (edit-draw (entity-get rve-state "label-field") 656 424 140 28 0.72
                    (equal? (entity-get rve-state "focus") "label"))
-        (rve-draw-button 636 474 130 30 "finish" "Finish line")
-        (rve-draw-button 776 474 100 30 "cancel" "Cancel"))
-      (draw-text-box (rve-docs-text rvasm-docs) 636 146 590 390 "left" 0.7))
+        (rve-draw-button 424 462 130 28 "finish" "Finish line")
+        (rve-draw-button 562 462 100 28 "cancel" "Cancel"))
+      (draw-text-box (rve-docs-text rvasm-docs) 424 146 366 405 "left" 0.62))
 
-  (renderer-draw-rect 620 555 620 130 22 25 33 255 1)
-  (ui-draw-label 632 563 "Status" 80 22 "left" 0.75 #f)
-  (draw-text-box (entity-get rve-state "status") 632 585 590 42 "left" 0.8)
-  (draw-text-box (entity-get rve-state "output") 632 630 590 46 "left" 0.8))
+  ; Bottom left status
+  (renderer-draw-rect 32 590 766 110 22 25 33 255 1)
+  (ui-draw-label 44 596 "Status" 80 22 "left" 0.75 #f)
+  (draw-text-box (entity-get rve-state "status") 44 616 738 70 "left" 0.75)
+
+  ; Far right: debug inspector
+  (renderer-draw-rect 810 110 430 580 22 25 32 255 1)
+  (ui-draw-label 822 116 "Registers & memory" 300 24 "left" 0.85 #f)
+  (rve-draw-button 822 146 90 28 "debug-start" "Debug")
+  (rve-draw-button 918 146 100 28 "debug-continue" "Continue")
+  (rve-draw-button 1024 146 80 28 "debug-reset" "Reset")
+  (rve-draw-debug-snapshot))
 
 (define (ui-min a b) (if (<= a b) a b))
 

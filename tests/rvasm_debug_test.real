@@ -1,0 +1,62 @@
+; Headless checks for VM debug snapshots and single-step execution.
+(load-file "compiler/rvasm.real")
+
+(define (dbg-check condition message)
+  (if condition #t (error message)))
+
+(define (dbg-line snapshot) (nth 4 snapshot))
+(define (dbg-last-line snapshot) (nth 5 snapshot))
+(define (dbg-steps snapshot) (nth 6 snapshot))
+(define (dbg-error snapshot) (nth 7 snapshot))
+(define (dbg-regs snapshot) (nth 8 snapshot))
+(define (dbg-memory snapshot) (nth 9 snapshot))
+(define (dbg-output snapshot) (nth 10 snapshot))
+(define (dbg-reg snapshot index) (nth index (nth 8 snapshot)))
+
+(define debug-program
+  (rvasm-assemble (read-data-file "examples/asm/arithmetic.real")))
+
+(define snap0 (rvm-debug-start debug-program))
+(dbg-check (equal? (dbg-line snap0) 0) "Initial debug line was not 0")
+(dbg-check (= (dbg-steps snap0) 0) "Initial step count was not 0")
+(dbg-check (equal? (dbg-reg snap0 0) "nil") "Initial r0 was not nil")
+
+(define snap2 (rvm-debug-to-line 2))
+(dbg-check (equal? (dbg-line snap2) 2) "to-line did not stop before line 2")
+(dbg-check (= (dbg-steps snap2) 2) "to-line step count mismatch")
+(dbg-check (equal? (dbg-reg snap2 0) "2") "r0 not set before line 2")
+(dbg-check (equal? (dbg-reg snap2 1) "3") "r1 not set before line 2")
+(dbg-check (equal? (dbg-reg snap2 2) "nil") "r2 should be unset before line 2")
+
+(define snap3 (rvm-debug-continue))
+(dbg-check (equal? (dbg-line snap3) 3) "continue did not advance to line 3")
+(dbg-check (equal? (dbg-last-line snap3) 2) "last-line after continue was wrong")
+(dbg-check (equal? (dbg-reg snap3 2) "5") "r2 was not 5 after add")
+
+(define snap-mem (rvm-debug-to-line 7))
+(dbg-check (equal? (dbg-line snap-mem) 7) "to-line did not stop before ldm")
+(dbg-check (equal? (dbg-memory snap-mem) (list (list 10 "2.5")))
+           "Memory inspection before line 7 was wrong")
+(dbg-check (equal? (dbg-reg snap-mem 5) "2.5")
+           "r5 was not 2.5 before ldm")
+
+(define snap-print (rvm-debug-to-line 11))
+(dbg-check (equal? (dbg-output snap-print) (list "5"))
+           "Debug output after print line was wrong")
+
+(define zero-program
+  (rvasm-assemble
+    (list 'asm
+      (list 'lda 'r0 4)
+      (list 'lda 'r1 0)
+      (list 'div 'r2 'r0 'r1)
+      (list 'halt))))
+(define snap-zero (rvm-debug-start zero-program))
+(define snap-zero-step (rvm-debug-to-line 3))
+(dbg-check (equal? (nth 2 snap-zero-step) #f)
+           "Debug snapshot did not report interpreter error")
+(dbg-check (not (equal? (dbg-error snap-zero-step) ""))
+           "Division-by-zero debug error message was empty")
+(rvm-debug-stop)
+
+(define (update) nil)

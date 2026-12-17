@@ -41,6 +41,58 @@ enum {
     RVM_OP_STR = 28,
 };
 
+typedef struct {
+    lisp_value **values;
+    size_t count;
+    size_t capacity;
+} VmStack;
+
+typedef struct {
+    uint32_t *values;
+    size_t count;
+    size_t capacity;
+} VmCallStack;
+
+typedef struct {
+    size_t previous_fp;
+    size_t local_count;
+} VmFrame;
+
+typedef struct {
+    VmFrame *values;
+    size_t count;
+    size_t capacity;
+} VmFrames;
+
+typedef struct {
+    lisp_value *program;
+    uint32_t *words;
+    size_t word_count;
+    lisp_value *consts;
+    size_t const_count;
+    int32_t *line_map;
+    size_t line_count;
+    lisp_value *registers[RVM_REGISTER_COUNT];
+    lisp_value *memory[RVM_MEMORY_SIZE];
+    VmStack data_stack;
+    VmCallStack call_stack;
+    VmFrames frames;
+    size_t fp;
+    lisp_value **output_values;
+    size_t output_count;
+    size_t output_capacity;
+    size_t ip;
+    size_t steps;
+    int32_t last_line;
+    bool halted;
+    bool error;
+    bool print_stdout;
+    char error_message[256];
+} VmMachine;
+
+static VmMachine debug_machine;
+static bool debug_active = false;
+
 static lisp_value *vm_field(lisp_value *record, const char *key) {
     if (!record || record->type != LISP_CONS) return NULL;
     for (lisp_value *cur = record->data.cons.cdr; cur && cur->type == LISP_CONS;
@@ -94,6 +146,36 @@ static bool vm_extract_words(lisp_value *values, uint32_t **out, size_t *count) 
     return true;
 }
 
+static bool vm_extract_lines(lisp_value *values, int32_t **out, size_t *count) {
+    if (!values || values->type == LISP_NIL) {
+        *out = NULL;
+        *count = 0;
+        return true;
+    }
+    if (values->type != LISP_CONS) return false;
+    size_t length = 0;
+    for (lisp_value *cur = values; cur && cur->type == LISP_CONS;
+         cur = cur->data.cons.cdr)
+        length++;
+    int32_t *lines = malloc(length * sizeof(int32_t));
+    if (!lines) return false;
+    size_t index = 0;
+    for (lisp_value *cur = values; cur && cur->type == LISP_CONS;
+         cur = cur->data.cons.cdr) {
+        lisp_value *item = cur->data.cons.car;
+        if (!item || item->type != LISP_NUMBER || !isfinite(item->data.number) ||
+            item->data.number < 0 || item->data.number > 1000000 ||
+            floor(item->data.number) != item->data.number) {
+            free(lines);
+            return false;
+        }
+        lines[index++] = (int32_t)item->data.number;
+    }
+    *out = lines;
+    *count = length;
+    return true;
+}
+
 static void vm_set_value(lisp_value **slot, lisp_value *value) {
     if (!value) value = lisp_nil();
     lisp_value *old = *slot;
@@ -107,16 +189,6 @@ static void vm_release_values(lisp_value **values, size_t count) {
             lisp_release(&values[i]);
         values[i] = lisp_nil();
     }
-}
-
-static lisp_value *vm_append_output(lisp_value *outputs, lisp_value **tail,
-                                    lisp_value *value) {
-    lisp_value *cell = lisp_cons(value, lisp_nil());
-    if (!cell) return outputs;
-    if (*tail) (*tail)->data.cons.cdr = cell;
-    else outputs = cell;
-    *tail = cell;
-    return outputs;
 }
 
 static bool vm_branch_compare(unsigned op, lisp_value *left, lisp_value *right,
@@ -136,29 +208,6 @@ static bool vm_branch_compare(unsigned op, lisp_value *left, lisp_value *right,
     else *taken = a >= b;
     return true;
 }
-
-typedef struct {
-    lisp_value **values;
-    size_t count;
-    size_t capacity;
-} VmStack;
-
-typedef struct {
-    uint32_t *values;
-    size_t count;
-    size_t capacity;
-} VmCallStack;
-
-typedef struct {
-    size_t previous_fp;
-    size_t local_count;
-} VmFrame;
-
-typedef struct {
-    VmFrame *values;
-    size_t count;
-    size_t capacity;
-} VmFrames;
 
 static bool vm_stack_push(VmStack *stack, lisp_value *value) {
     if (stack->count >= stack->capacity) {
@@ -208,362 +257,487 @@ static bool vm_call_push(VmCallStack *stack, uint32_t return_ip) {
     return true;
 }
 
-static lisp_value *vm_execute(lisp_env *env, lisp_value *args) {
-    (void)env;
-    if (!args || args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL) {
-        lisp_transaction_error("rvm-run expects one bytecode value");
-        return lisp_nil();
+static void vm_set_error(VmMachine *m, const char *message) {
+    m->error = true;
+    snprintf(m->error_message, sizeof(m->error_message), "%s", message);
+}
+
+static bool vm_output_push(VmMachine *m, lisp_value *value) {
+    if (m->output_count >= m->output_capacity) {
+        size_t next = m->output_capacity ? m->output_capacity * 2 : 16;
+        lisp_value **grown = realloc(m->output_values, next * sizeof(lisp_value *));
+        if (!grown) return false;
+        m->output_values = grown;
+        m->output_capacity = next;
     }
-    lisp_value *program = args->data.cons.car;
+    m->output_values[m->output_count++] = lisp_retain(value ? value : lisp_nil());
+    if (m->print_stdout) {
+        char *text = lisp_write(value);
+        if (lisp_error_occurred()) return false;
+        printf("%s\n", text);
+    }
+    return true;
+}
+
+static void vm_machine_release_state(VmMachine *m) {
+    vm_release_values(m->registers, RVM_REGISTER_COUNT);
+    vm_release_values(m->memory, RVM_MEMORY_SIZE);
+    if (m->data_stack.values) {
+        vm_release_values(m->data_stack.values, m->data_stack.count);
+        free(m->data_stack.values);
+    }
+    free(m->call_stack.values);
+    free(m->frames.values);
+    for (size_t i = 0; i < m->output_count; i++) {
+        if (m->output_values[i] && m->output_values[i]->type != LISP_NIL)
+            lisp_release(&m->output_values[i]);
+    }
+    free(m->output_values);
+    m->data_stack = (VmStack){0};
+    m->call_stack = (VmCallStack){0};
+    m->frames = (VmFrames){0};
+    m->output_values = NULL;
+    m->output_count = 0;
+    m->output_capacity = 0;
+    m->fp = 0;
+    m->ip = 0;
+    m->steps = 0;
+    m->last_line = -1;
+    m->halted = false;
+    m->error = false;
+    m->error_message[0] = '\0';
+    m->print_stdout = false;
+    for (size_t i = 0; i < RVM_REGISTER_COUNT; i++) m->registers[i] = lisp_nil();
+    for (size_t i = 0; i < RVM_MEMORY_SIZE; i++) m->memory[i] = lisp_nil();
+}
+
+static void vm_machine_reset_state(VmMachine *m) {
+    vm_machine_release_state(m);
+}
+
+static void vm_machine_destroy(VmMachine *m) {
+    vm_machine_release_state(m);
+    free(m->words);
+    m->words = NULL;
+    m->word_count = 0;
+    free(m->line_map);
+    m->line_map = NULL;
+    m->line_count = 0;
+    if (m->program && m->program->type != LISP_NIL)
+        lisp_release(&m->program);
+    m->program = NULL;
+    m->consts = NULL;
+    m->const_count = 0;
+}
+
+static bool vm_machine_load(VmMachine *m, lisp_value *program, const char **error) {
+    memset(m, 0, sizeof(*m));
+    for (size_t i = 0; i < RVM_REGISTER_COUNT; i++) m->registers[i] = lisp_nil();
+    for (size_t i = 0; i < RVM_MEMORY_SIZE; i++) m->memory[i] = lisp_nil();
+    m->last_line = -1;
     if (!program || program->type != LISP_CONS ||
         program->data.cons.car->type != LISP_SYMBOL ||
         strcmp(program->data.cons.car->data.symbol, "rvm-code") != 0) {
-        lisp_transaction_error("rvm-run expects (rvm-code ...) bytecode");
-        return lisp_nil();
+        *error = "rvm: expected (rvm-code ...) bytecode";
+        return false;
     }
-    lisp_value *version_field = vm_field(program, "version");
-    lisp_value *words_field = vm_field(program, "words");
-    lisp_value *consts_field = vm_field(program, "consts");
-    lisp_value *version_values = vm_field_values(version_field);
+    lisp_value *version_values = vm_field_values(vm_field(program, "version"));
     if (!version_values || version_values->type != LISP_NUMBER ||
         version_values->data.number != RVM_VERSION) {
-        lisp_transaction_error("rvm-run: unsupported bytecode version");
-        return lisp_nil();
+        *error = "rvm: unsupported bytecode version";
+        return false;
     }
-    uint32_t *words = NULL;
-    size_t word_count = 0;
-    lisp_value *words_values = vm_field_values(words_field);
-    if (!vm_extract_words(words_values, &words, &word_count) || word_count == 0) {
-        free(words);
-        lisp_transaction_error("rvm-run: invalid bytecode words");
-        return lisp_nil();
+    if (!vm_extract_words(vm_field_values(vm_field(program, "words")),
+                          &m->words, &m->word_count) || m->word_count == 0) {
+        *error = "rvm: invalid bytecode words";
+        return false;
     }
-    lisp_value *consts = vm_field_values(consts_field);
-    size_t const_count = 0;
-    for (lisp_value *cur = consts; cur && cur->type == LISP_CONS;
+    m->consts = vm_field_values(vm_field(program, "consts"));
+    m->const_count = 0;
+    for (lisp_value *cur = m->consts; cur && cur->type == LISP_CONS;
          cur = cur->data.cons.cdr)
-        const_count++;
+        m->const_count++;
+    int32_t *lines = NULL;
+    size_t line_count = 0;
+    if (vm_extract_lines(vm_field_values(vm_field(program, "lines")),
+                         &lines, &line_count) && line_count == m->word_count) {
+        m->line_map = lines;
+        m->line_count = line_count;
+    } else {
+        free(lines);
+        m->line_map = NULL;
+        m->line_count = 0;
+    }
+    m->program = lisp_retain(program);
+    return true;
+}
 
-    lisp_gc_pause();
-    lisp_value *registers[RVM_REGISTER_COUNT];
-    lisp_value *memory[RVM_MEMORY_SIZE];
-    for (size_t i = 0; i < RVM_REGISTER_COUNT; i++) registers[i] = lisp_nil();
-    for (size_t i = 0; i < RVM_MEMORY_SIZE; i++) memory[i] = lisp_nil();
-    lisp_value *outputs = lisp_nil();
-    lisp_value *output_tail = NULL;
-    VmStack data_stack = {0};
-    VmCallStack call_stack = {0};
-    VmFrames frames = {0};
-    size_t fp = 0;
-    size_t ip = 0;
+static int32_t vm_current_line(const VmMachine *m) {
+    if (m->line_map && m->ip < m->word_count)
+        return m->line_map[m->ip];
+    return m->last_line;
+}
+
+static bool vm_step(VmMachine *m) {
+    if (!m || m->halted || m->error) return false;
+    if (m->ip >= m->word_count) {
+        vm_set_error(m, "rvm: program ended without HALT");
+        return false;
+    }
+    int32_t source_line = (m->line_map && m->ip < m->line_count)
+                              ? m->line_map[m->ip] : -1;
+    m->last_line = source_line;
+    uint32_t word = m->words[m->ip++];
+    unsigned op = (word >> 24) & 0xffu;
+    unsigned a = (word >> 16) & 0xffu;
+    unsigned b = (word >> 8) & 0xffu;
+    unsigned c = word & 0xffu;
     bool ok = true;
-    bool halted = false;
 
-    while (ok && ip < word_count) {
-        uint32_t word = words[ip++];
-        unsigned op = (word >> 24) & 0xffu;
-        unsigned a = (word >> 16) & 0xffu;
-        unsigned b = (word >> 8) & 0xffu;
-        unsigned c = word & 0xffu;
-        if (op == RVM_OP_HALT) {
-            halted = true;
-            break;
-        } else if (op == RVM_OP_ENTER) {
-            if (!vm_frame_push(&frames, fp, a)) {
-                lisp_transaction_error("rvm: out of memory growing frame stack");
-                ok = false;
-                break;
+    if (op == RVM_OP_HALT) {
+        m->halted = true;
+    } else if (op == RVM_OP_ENTER) {
+        if (!vm_frame_push(&m->frames, m->fp, a)) {
+            vm_set_error(m, "rvm: out of memory growing frame stack");
+            return false;
+        }
+        m->fp = m->data_stack.count;
+        for (unsigned i = 0; i < a; i++) {
+            if (!vm_stack_push(&m->data_stack, lisp_nil())) {
+                vm_set_error(m, "rvm: out of memory allocating locals");
+                return false;
             }
-            fp = data_stack.count;
-            for (unsigned i = 0; i < a; i++) {
-                if (!vm_stack_push(&data_stack, lisp_nil())) {
-                    lisp_transaction_error("rvm: out of memory allocating locals");
-                    ok = false;
-                    break;
-                }
-            }
-            if (!ok) break;
-        } else if (op == RVM_OP_LEAVE) {
-            if (frames.count == 0) {
-                lisp_transaction_error("rvm: leave without matching enter");
-                ok = false;
-                break;
-            }
-            VmFrame frame = frames.values[--frames.count];
-            while (data_stack.count > fp) {
-                lisp_value *value = data_stack.values[--data_stack.count];
-                data_stack.values[data_stack.count] = lisp_nil();
+        }
+    } else if (op == RVM_OP_LEAVE) {
+        if (m->frames.count == 0) {
+            vm_set_error(m, "rvm: leave without matching enter");
+            ok = false;
+        } else {
+            VmFrame frame = m->frames.values[--m->frames.count];
+            while (m->data_stack.count > m->fp) {
+                lisp_value *value = m->data_stack.values[--m->data_stack.count];
+                m->data_stack.values[m->data_stack.count] = lisp_nil();
                 if (value && value->type != LISP_NIL) lisp_release(&value);
             }
-            fp = frame.previous_fp;
-        } else if (op == RVM_OP_LDL) {
-            if (frames.count == 0 || a >= RVM_REGISTER_COUNT ||
-                frames.values[frames.count - 1].local_count <= b) {
-                lisp_transaction_error("rvm: invalid local load");
-                ok = false;
-                break;
-            }
-            size_t slot = fp + b;
-            if (slot >= data_stack.count) {
-                lisp_transaction_error("rvm: local slot out of range");
-                ok = false;
-                break;
-            }
-            vm_set_value(&registers[a], data_stack.values[slot]);
-        } else if (op == RVM_OP_STL) {
-            if (frames.count == 0 || b >= RVM_REGISTER_COUNT ||
-                frames.values[frames.count - 1].local_count <= a) {
-                lisp_transaction_error("rvm: invalid local store");
-                ok = false;
-                break;
-            }
-            size_t slot = fp + a;
-            if (slot >= data_stack.count) {
-                lisp_transaction_error("rvm: local slot out of range");
-                ok = false;
-                break;
-            }
-            vm_set_value(&data_stack.values[slot], registers[b]);
-        } else if (op == RVM_OP_LDR) {
-            if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid register");
-                ok = false;
-                break;
-            }
+            m->fp = frame.previous_fp;
+        }
+    } else if (op == RVM_OP_LDL) {
+        if (m->frames.count == 0 || a >= RVM_REGISTER_COUNT ||
+            m->frames.values[m->frames.count - 1].local_count <= b ||
+            m->fp + b >= m->data_stack.count) {
+            vm_set_error(m, "rvm: invalid local load");
+            ok = false;
+        } else {
+            vm_set_value(&m->registers[a], m->data_stack.values[m->fp + b]);
+        }
+    } else if (op == RVM_OP_STL) {
+        if (m->frames.count == 0 || b >= RVM_REGISTER_COUNT ||
+            m->frames.values[m->frames.count - 1].local_count <= a ||
+            m->fp + a >= m->data_stack.count) {
+            vm_set_error(m, "rvm: invalid local store");
+            ok = false;
+        } else {
+            vm_set_value(&m->data_stack.values[m->fp + a], m->registers[b]);
+        }
+    } else if (op == RVM_OP_LDR) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
             unsigned address = 0;
-            if (!vm_address_value(registers[b], &address)) {
-                lisp_transaction_error("rvm: indirect address must be 0..255");
+            if (!vm_address_value(m->registers[b], &address)) {
+                vm_set_error(m, "rvm: indirect address must be 0..255");
                 ok = false;
-                break;
+            } else {
+                vm_set_value(&m->registers[a], m->memory[address]);
             }
-            vm_set_value(&registers[a], memory[address]);
-        } else if (op == RVM_OP_STR) {
-            if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid register");
-                ok = false;
-                break;
-            }
+        }
+    } else if (op == RVM_OP_STR) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
             unsigned address = 0;
-            if (!vm_address_value(registers[b], &address)) {
-                lisp_transaction_error("rvm: indirect address must be 0..255");
+            if (!vm_address_value(m->registers[b], &address)) {
+                vm_set_error(m, "rvm: indirect address must be 0..255");
                 ok = false;
-                break;
+            } else {
+                vm_set_value(&m->memory[address], m->registers[a]);
             }
-            vm_set_value(&memory[address], registers[a]);
-        } else if (op == RVM_OP_CALL) {
-            if (ip >= word_count) {
-                lisp_transaction_error("rvm: call missing target word");
+        }
+    } else if (op == RVM_OP_CALL) {
+        if (m->ip >= m->word_count) {
+            vm_set_error(m, "rvm: call missing target word");
+            ok = false;
+        } else {
+            uint32_t target = m->words[m->ip++];
+            if (target >= m->word_count) {
+                vm_set_error(m, "rvm: call target out of range");
                 ok = false;
-                break;
-            }
-            uint32_t target = words[ip++];
-            if (target >= word_count) {
-                lisp_transaction_error("rvm: call target out of range");
+            } else if (!vm_call_push(&m->call_stack, (uint32_t)m->ip)) {
+                vm_set_error(m, "rvm: out of memory growing call stack");
                 ok = false;
-                break;
+            } else {
+                m->ip = target;
             }
-            if (!vm_call_push(&call_stack, (uint32_t)ip)) {
-                lisp_transaction_error("rvm: out of memory growing call stack");
+        }
+    } else if (op == RVM_OP_RET) {
+        if (m->call_stack.count == 0) {
+            vm_set_error(m, "rvm: ret with empty call stack");
+            ok = false;
+        } else {
+            m->ip = m->call_stack.values[--m->call_stack.count];
+            if (m->ip > m->word_count) {
+                vm_set_error(m, "rvm: invalid return address");
                 ok = false;
-                break;
             }
-            ip = target;
-        } else if (op == RVM_OP_RET) {
-            if (call_stack.count == 0) {
-                lisp_transaction_error("rvm: ret with empty call stack");
-                ok = false;
-                break;
-            }
-            ip = call_stack.values[--call_stack.count];
-            if (ip > word_count) {
-                lisp_transaction_error("rvm: invalid return address");
-                ok = false;
-                break;
-            }
-        } else if (op == RVM_OP_PUSH) {
-            if (a >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid register");
-                ok = false;
-                break;
-            }
-            if (!vm_stack_push(&data_stack, registers[a])) {
-                lisp_transaction_error("rvm: out of memory growing stack");
-                ok = false;
-                break;
-            }
-        } else if (op == RVM_OP_POP) {
-            if (a >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid register");
-                ok = false;
-                break;
-            }
-            if (data_stack.count == 0) {
-                lisp_transaction_error("rvm: stack underflow");
-                ok = false;
-                break;
-            }
-            lisp_value *value = data_stack.values[--data_stack.count];
-            data_stack.values[data_stack.count] = lisp_nil();
-            vm_set_value(&registers[a], value);
+        }
+    } else if (op == RVM_OP_PUSH) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!vm_stack_push(&m->data_stack, m->registers[a])) {
+            vm_set_error(m, "rvm: out of memory growing stack");
+            ok = false;
+        }
+    } else if (op == RVM_OP_POP) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (m->data_stack.count == 0) {
+            vm_set_error(m, "rvm: stack underflow");
+            ok = false;
+        } else {
+            lisp_value *value = m->data_stack.values[--m->data_stack.count];
+            m->data_stack.values[m->data_stack.count] = lisp_nil();
+            vm_set_value(&m->registers[a], value);
             lisp_release(&value);
-        } else if (op == RVM_OP_JMP || (op >= RVM_OP_BEQ && op <= RVM_OP_BGE)) {
-            if (ip >= word_count) {
-                lisp_transaction_error("rvm: branch missing target word");
+        }
+    } else if (op == RVM_OP_JMP || (op >= RVM_OP_BEQ && op <= RVM_OP_BGE)) {
+        if (m->ip >= m->word_count) {
+            vm_set_error(m, "rvm: branch missing target word");
+            ok = false;
+        } else {
+            uint32_t target = m->words[m->ip++];
+            if (target >= m->word_count) {
+                vm_set_error(m, "rvm: branch target out of range");
                 ok = false;
-                break;
-            }
-            uint32_t target = words[ip++];
-            if (target >= word_count) {
-                lisp_transaction_error("rvm: branch target out of range");
-                ok = false;
-                break;
-            }
-            bool take = true;
-            if (op != RVM_OP_JMP) {
-                if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
-                    lisp_transaction_error("rvm: invalid register");
-                    ok = false;
-                    break;
+            } else {
+                bool take = true;
+                if (op != RVM_OP_JMP) {
+                    if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+                        vm_set_error(m, "rvm: invalid register");
+                        ok = false;
+                    } else {
+                        const char *compare_error = NULL;
+                        if (!vm_branch_compare(op, m->registers[a], m->registers[b],
+                                               &take, &compare_error)) {
+                            vm_set_error(m, compare_error);
+                            ok = false;
+                        }
+                    }
                 }
-                const char *compare_error = NULL;
-                if (!vm_branch_compare(op, registers[a], registers[b],
-                                       &take, &compare_error)) {
-                    lisp_transaction_error(compare_error);
-                    ok = false;
-                    break;
-                }
+                if (ok && take) m->ip = target;
             }
-            if (take) ip = target;
-        } else if (op == RVM_OP_INC || op == RVM_OP_DEC) {
-            if (a >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid register");
-                ok = false;
-                break;
-            }
-            if (!registers[a] || registers[a]->type != LISP_NUMBER) {
-                lisp_transaction_error("rvm: inc/dec requires a numeric register");
-                ok = false;
-                break;
-            }
-            double result = registers[a]->data.number +
+        }
+    } else if (op == RVM_OP_INC || op == RVM_OP_DEC) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[a] || m->registers[a]->type != LISP_NUMBER) {
+            vm_set_error(m, "rvm: inc/dec requires a numeric register");
+            ok = false;
+        } else {
+            double result = m->registers[a]->data.number +
                             (op == RVM_OP_INC ? 1.0 : -1.0);
             lisp_value *created = lisp_number(result);
-            vm_set_value(&registers[a], created);
+            vm_set_value(&m->registers[a], created);
             lisp_release(&created);
-        } else if (op == RVM_OP_LDA) {
-            if (a >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid destination register");
-                ok = false;
-                break;
-            }
+        }
+    } else if (op == RVM_OP_LDA) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid destination register");
+            ok = false;
+        } else {
             unsigned index = (b << 8) | c;
-            if (index >= const_count) {
-                lisp_transaction_error("rvm: constant index out of range");
+            lisp_value *value = m->consts;
+            if (index >= m->const_count) {
+                vm_set_error(m, "rvm: constant index out of range");
                 ok = false;
-                break;
+            } else {
+                for (unsigned i = 0; i < index && value && value->type == LISP_CONS; i++)
+                    value = value->data.cons.cdr;
+                if (!value || value->type != LISP_CONS) {
+                    vm_set_error(m, "rvm: invalid constant table");
+                    ok = false;
+                } else {
+                    vm_set_value(&m->registers[a], value->data.cons.car);
+                }
             }
-            lisp_value *value = consts;
-            for (unsigned i = 0; i < index && value && value->type == LISP_CONS; i++)
-                value = value->data.cons.cdr;
-            if (!value || value->type != LISP_CONS) {
-                lisp_transaction_error("rvm: invalid constant table");
-                ok = false;
-                break;
-            }
-            vm_set_value(&registers[a], value->data.cons.car);
-        } else if (op == RVM_OP_MOV) {
-            if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid register");
-                ok = false;
-                break;
-            }
-            vm_set_value(&registers[a], registers[b]);
-        } else if (op == RVM_OP_ADD || op == RVM_OP_SUB ||
-                   op == RVM_OP_MUL || op == RVM_OP_DIV) {
-            if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
-                c >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid register");
-                ok = false;
-                break;
-            }
-            lisp_value *left = registers[b];
-            lisp_value *right = registers[c];
-            if (!left || left->type != LISP_NUMBER ||
-                !right || right->type != LISP_NUMBER) {
-                lisp_transaction_error("rvm: arithmetic requires numeric registers");
-                ok = false;
-                break;
-            }
-            double result = left->data.number;
-            double operand = right->data.number;
+        }
+    } else if (op == RVM_OP_MOV) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            vm_set_value(&m->registers[a], m->registers[b]);
+        }
+    } else if (op == RVM_OP_ADD || op == RVM_OP_SUB ||
+               op == RVM_OP_MUL || op == RVM_OP_DIV) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
+            c >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_NUMBER ||
+                   !m->registers[c] || m->registers[c]->type != LISP_NUMBER) {
+            vm_set_error(m, "rvm: arithmetic requires numeric registers");
+            ok = false;
+        } else {
+            double result = m->registers[b]->data.number;
+            double operand = m->registers[c]->data.number;
             if (op == RVM_OP_ADD) result += operand;
             else if (op == RVM_OP_SUB) result -= operand;
             else if (op == RVM_OP_MUL) result *= operand;
-            else {
-                if (operand == 0.0) {
-                    lisp_transaction_error("rvm: division by zero");
-                    ok = false;
-                    break;
-                }
+            else if (operand == 0.0) {
+                vm_set_error(m, "rvm: division by zero");
+                ok = false;
+            } else {
                 result /= operand;
             }
-            lisp_value *created = lisp_number(result);
-            vm_set_value(&registers[a], created);
-            lisp_release(&created);
-        } else if (op == RVM_OP_PRINT) {
-            if (a >= RVM_REGISTER_COUNT) {
-                lisp_transaction_error("rvm: invalid register");
-                ok = false;
-                break;
+            if (ok) {
+                lisp_value *created = lisp_number(result);
+                vm_set_value(&m->registers[a], created);
+                lisp_release(&created);
             }
-            char *text = lisp_write(registers[a]);
-            if (lisp_error_occurred()) {
-                ok = false;
-                break;
-            }
-            printf("%s\n", text);
-            outputs = vm_append_output(outputs, &output_tail, registers[a]);
-        } else if (op == RVM_OP_STA) {
-            if (a >= RVM_REGISTER_COUNT || b >= RVM_MEMORY_SIZE) {
-                lisp_transaction_error("rvm: invalid register or memory address");
-                ok = false;
-                break;
-            }
-            vm_set_value(&memory[b], registers[a]);
-        } else if (op == RVM_OP_LDM) {
-            if (a >= RVM_REGISTER_COUNT || b >= RVM_MEMORY_SIZE) {
-                lisp_transaction_error("rvm: invalid register or memory address");
-                ok = false;
-                break;
-            }
-            vm_set_value(&registers[a], memory[b]);
-        } else {
-            lisp_transaction_error("rvm: unknown opcode");
-            ok = false;
-            break;
         }
-    }
-    if (ok && !halted) {
-        lisp_transaction_error("rvm: program ended without HALT");
+    } else if (op == RVM_OP_PRINT) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!vm_output_push(m, m->registers[a])) {
+            vm_set_error(m, "rvm: print failed");
+            ok = false;
+        }
+    } else if (op == RVM_OP_STA) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_MEMORY_SIZE) {
+            vm_set_error(m, "rvm: invalid register or memory address");
+            ok = false;
+        } else {
+            vm_set_value(&m->memory[b], m->registers[a]);
+        }
+    } else if (op == RVM_OP_LDM) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_MEMORY_SIZE) {
+            vm_set_error(m, "rvm: invalid register or memory address");
+            ok = false;
+        } else {
+            vm_set_value(&m->registers[a], m->memory[b]);
+        }
+    } else {
+        vm_set_error(m, "rvm: unknown opcode");
         ok = false;
     }
-    free(words);
-    lisp_value *result = ok ? outputs : lisp_nil();
-    if (!ok && outputs && outputs->type != LISP_NIL) lisp_release(&outputs);
-    vm_release_values(registers, RVM_REGISTER_COUNT);
-    vm_release_values(memory, RVM_MEMORY_SIZE);
-    if (data_stack.values) {
-        vm_release_values(data_stack.values, data_stack.count);
-        free(data_stack.values);
+    if (ok) {
+        m->steps++;
+        if (!m->halted && m->ip >= m->word_count)
+            vm_set_error(m, "rvm: program ended without HALT");
     }
-    free(call_stack.values);
-    free(frames.values);
+    return ok;
+}
+
+static void vm_list_prepend(lisp_value **list, lisp_value *item) {
+    lisp_value *cell = lisp_cons(item, *list);
+    lisp_release(&item);
+    lisp_release(list);
+    *list = cell;
+}
+
+static lisp_value *vm_machine_snapshot(VmMachine *m) {
+    lisp_gc_pause();
+    lisp_value *output = lisp_nil();
+    for (size_t i = m->output_count; i > 0; i--) {
+        char *text = lisp_write(m->output_values[i - 1]);
+        lisp_value *str = lisp_string(text);
+        vm_list_prepend(&output, str);
+    }
+    lisp_value *memory = lisp_nil();
+    for (int addr = RVM_MEMORY_SIZE - 1; addr >= 0; addr--) {
+        lisp_value *value = m->memory[addr];
+        if (!value || value->type == LISP_NIL) continue;
+        char *text = lisp_write(value);
+        lisp_value *str = lisp_string(text);
+        lisp_value *tail = lisp_cons(str, lisp_nil());
+        lisp_release(&str);
+        lisp_value *number = lisp_number(addr);
+        lisp_value *pair = lisp_cons(number, tail);
+        lisp_release(&number);
+        lisp_release(&tail);
+        vm_list_prepend(&memory, pair);
+    }
+    lisp_value *registers = lisp_nil();
+    for (int i = RVM_REGISTER_COUNT - 1; i >= 0; i--) {
+        char *text = lisp_write(m->registers[i]);
+        lisp_value *str = lisp_string(text);
+        vm_list_prepend(&registers, str);
+    }
+    lisp_value *error = lisp_string(m->error ? m->error_message : "");
+    lisp_value *steps = lisp_number((double)m->steps);
+    lisp_value *last_line = lisp_number((double)m->last_line);
+    int32_t line = vm_current_line(m);
+    lisp_value *line_value = lisp_number((double)line);
+    lisp_value *halted = lisp_bool(m->halted);
+    lisp_value *ok = lisp_bool(!m->error);
+    lisp_value *started = lisp_bool(true);
+
+    lisp_value *result = lisp_nil();
+    vm_list_prepend(&result, output);
+    vm_list_prepend(&result, memory);
+    vm_list_prepend(&result, registers);
+    vm_list_prepend(&result, error);
+    vm_list_prepend(&result, steps);
+    vm_list_prepend(&result, last_line);
+    vm_list_prepend(&result, line_value);
+    vm_list_prepend(&result, halted);
+    vm_list_prepend(&result, ok);
+    vm_list_prepend(&result, started);
+    lisp_value *tag = lisp_symbol("rvm-snapshot");
+    vm_list_prepend(&result, tag);
     lisp_gc_resume();
     return result;
 }
 
 static lisp_value *builtin_rvm_run(lisp_env *env, lisp_value *args) {
-    return vm_execute(env, args);
+    (void)env;
+    if (!args || args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("rvm-run expects one bytecode value");
+        return lisp_nil();
+    }
+    VmMachine m;
+    const char *error = NULL;
+    if (!vm_machine_load(&m, args->data.cons.car, &error)) {
+        vm_machine_destroy(&m);
+        lisp_transaction_error(error);
+        return lisp_nil();
+    }
+    m.print_stdout = true;
+    lisp_gc_pause();
+    while (!m.halted && !m.error) vm_step(&m);
+    lisp_value *result = lisp_nil();
+    if (!m.error) {
+        for (size_t i = m.output_count; i > 0; i--)
+            vm_list_prepend(&result, lisp_retain(m.output_values[i - 1]));
+    }
+    lisp_gc_resume();
+    bool failed = m.error;
+    if (failed) {
+        // Error text must survive vm_machine_destroy clearing state.
+        char message[sizeof(m.error_message)];
+        snprintf(message, sizeof(message), "%s", m.error_message);
+        vm_machine_destroy(&m);
+        lisp_transaction_error(message);
+        return lisp_nil();
+    }
+    vm_machine_destroy(&m);
+    return result;
 }
 
 static lisp_value *builtin_rvm_version(lisp_env *env, lisp_value *args) {
@@ -575,8 +749,125 @@ static lisp_value *builtin_rvm_version(lisp_env *env, lisp_value *args) {
     return lisp_number(RVM_VERSION);
 }
 
+static lisp_value *builtin_rvm_debug_start(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (!args || args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL ||
+        args->data.cons.car->type != LISP_CONS) {
+        lisp_transaction_error("rvm-debug-start expects bytecode");
+        return lisp_nil();
+    }
+    if (debug_active) {
+        vm_machine_destroy(&debug_machine);
+        debug_active = false;
+    }
+    const char *error = NULL;
+    if (!vm_machine_load(&debug_machine, args->data.cons.car, &error)) {
+        vm_machine_destroy(&debug_machine);
+        lisp_transaction_error(error);
+        return lisp_nil();
+    }
+    debug_active = true;
+    return vm_machine_snapshot(&debug_machine);
+}
+
+static lisp_value *builtin_rvm_debug_continue(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_NIL) {
+        lisp_transaction_error("rvm-debug-continue expects no arguments");
+        return lisp_nil();
+    }
+    if (!debug_active) {
+        lisp_transaction_error("rvm-debug-continue: no active debug session");
+        return lisp_nil();
+    }
+    if (!debug_machine.halted && !debug_machine.error) {
+        lisp_gc_pause();
+        vm_step(&debug_machine);
+        lisp_gc_resume();
+    }
+    return vm_machine_snapshot(&debug_machine);
+}
+
+static lisp_value *builtin_rvm_debug_to_line(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_CONS || args->data.cons.car->type != LISP_NUMBER ||
+        args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("rvm-debug-to-line expects one line number");
+        return lisp_nil();
+    }
+    double raw = args->data.cons.car->data.number;
+    if (!isfinite(raw) || raw < 0 || raw > 1000000 || floor(raw) != raw) {
+        lisp_transaction_error("rvm-debug-to-line: invalid line number");
+        return lisp_nil();
+    }
+    if (!debug_active) {
+        lisp_transaction_error("rvm-debug-to-line: no active debug session");
+        return lisp_nil();
+    }
+    int32_t target = (int32_t)raw;
+    bool has_word = false;
+    if (debug_machine.line_map) {
+        for (size_t i = 0; i < debug_machine.line_count; i++)
+            if (debug_machine.line_map[i] == target) {
+                has_word = true;
+                break;
+            }
+    }
+    vm_machine_reset_state(&debug_machine);
+    lisp_gc_pause();
+    size_t limit = 1000000;
+    while (!debug_machine.halted && !debug_machine.error &&
+           debug_machine.steps < limit && debug_machine.ip < debug_machine.word_count) {
+        int32_t current = debug_machine.line_map
+                              ? debug_machine.line_map[debug_machine.ip]
+                              : -1;
+        if (has_word ? current == target : current > target)
+            break;
+        vm_step(&debug_machine);
+    }
+    lisp_gc_resume();
+    return vm_machine_snapshot(&debug_machine);
+}
+
+static lisp_value *builtin_rvm_debug_reset(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_NIL) {
+        lisp_transaction_error("rvm-debug-reset expects no arguments");
+        return lisp_nil();
+    }
+    if (!debug_active) {
+        lisp_transaction_error("rvm-debug-reset: no active debug session");
+        return lisp_nil();
+    }
+    vm_machine_reset_state(&debug_machine);
+    return vm_machine_snapshot(&debug_machine);
+}
+
+static lisp_value *builtin_rvm_debug_stop(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_NIL) {
+        lisp_transaction_error("rvm-debug-stop expects no arguments");
+        return lisp_nil();
+    }
+    if (debug_active) {
+        vm_machine_destroy(&debug_machine);
+        debug_active = false;
+    }
+    return lisp_bool(true);
+}
+
 void real_vm_bindings_register(lisp_env *env) {
     if (!env) return;
     lisp_env_define(env, "rvm-run", lisp_builtin(builtin_rvm_run, "rvm-run"));
     lisp_env_define(env, "rvm-version", lisp_builtin(builtin_rvm_version, "rvm-version"));
+    lisp_env_define(env, "rvm-debug-start",
+                    lisp_builtin(builtin_rvm_debug_start, "rvm-debug-start"));
+    lisp_env_define(env, "rvm-debug-continue",
+                    lisp_builtin(builtin_rvm_debug_continue, "rvm-debug-continue"));
+    lisp_env_define(env, "rvm-debug-to-line",
+                    lisp_builtin(builtin_rvm_debug_to_line, "rvm-debug-to-line"));
+    lisp_env_define(env, "rvm-debug-reset",
+                    lisp_builtin(builtin_rvm_debug_reset, "rvm-debug-reset"));
+    lisp_env_define(env, "rvm-debug-stop",
+                    lisp_builtin(builtin_rvm_debug_stop, "rvm-debug-stop"));
 }
