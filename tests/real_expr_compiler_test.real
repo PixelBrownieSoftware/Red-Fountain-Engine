@@ -130,6 +130,20 @@
 (rxc-check '(write-to-string (list 1 2)))
 (rxc-check '(equal? (gensym "x") (gensym "x")))
 (rxc-check '(symbol? (gensym "x")))
+(rxc-check '(map (lambda (x) (* x x)) (list 1 2 3)))
+(rxc-check '(filter (lambda (x) (> x 2)) (list 1 2 3 4)))
+(rxc-check '(string-utf8-length "aé中"))
+(rxc-check '(string-utf8-take "aé中" 2))
+(rxc-check '(string-utf8-drop "aé中" 1))
+(rxc-check '(list? (list 1 2)))
+(rxc-check '(list? nil))
+(rxc-check '(integer? 5))
+(rxc-check '(floor 5.9))
+(rxc-check '(quasiquote (1 (unquote (+ 1 2)) 4)))
+(rxc-check '(quasiquote (1 (unquote-splicing (list 2 3)) 4)))
+(rxc-check '(let ((x 5)) (quasiquote (a (unquote x) b))))
+(rxc-check '(when #t 10 20))
+(rxc-check '(unless #t 10 20))
 (rxc-check '(equal? (lambda (x) x) (lambda (x) x)))
 (rxc-check '(< 1 2))
 (rxc-check '(< 3 2))
@@ -289,6 +303,36 @@
   (equal? (rvm-run (rvasm-assemble equality-program))
           (list #t #f #t #f #t #f #t #t #f #t 10 30 "same"))
   "Equality/string program produced wrong output")
+
+; Map/filter, quasiquote, boolean? and constant-folding/optimizer checks.
+(define followup-program
+  (rxc-compile-program
+    '((define (inc x) (+ x 1))
+      (print (map inc (list 1 2 3)))
+      (print (filter (lambda (x) (= 0 x)) (list 0 1 0 2)))
+      (print (map (lambda (x) (* x 2)) (list 5 6)))
+      (print (boolean? #t))
+      (print (list? '(1 2)))
+      (print (let ((x 7))
+               `(total ,x ,@(list 1 2))))
+      (print (ceil 5.1))
+      (print (abs -4))
+      (print (sqrt 9)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble followup-program))
+          (list (list 2 3 4) (list 0 0) (list 10 12) #t #t
+                (list 'total 7 1 2) 6 4 3))
+  "Map/filter/quasiquote/boolean program produced wrong output")
+
+(define folded-program (rxc-compile '(+ 2 (* 3 4))))
+(rxc-test-check
+  (null? (filter (lambda (instr)
+                   (and (pair? instr) (equal? (car instr) 'mul)))
+                 (cdr folded-program)))
+  "Nested constant multiplication was not folded")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble folded-program)) (list 14))
+  "Constant-folded program produced wrong output")
 
 ; String/list program, source locations and optimized simple-operand codegen.
 (define string-list-program

@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 6
+#define RVM_VERSION 8
 
 enum {
     RVM_OP_HALT = 0,
@@ -69,6 +69,16 @@ enum {
     RVM_OP_NUMBERP = 56,
     RVM_OP_STRINGP = 57,
     RVM_OP_SYMBOLP = 58,
+    RVM_OP_UTF8LEN = 59,
+    RVM_OP_UTF8TAKE = 60,
+    RVM_OP_UTF8DROP = 61,
+    RVM_OP_LISTP = 62,
+    RVM_OP_BOOLP = 63,
+    RVM_OP_INTP = 64,
+    RVM_OP_FLOOR = 65,
+    RVM_OP_CEIL = 66,
+    RVM_OP_ABS = 67,
+    RVM_OP_SQRT = 68,
 };
 
 typedef struct {
@@ -569,6 +579,46 @@ static lisp_value *vm_slice_string(lisp_value *value, lisp_value *count_value,
     if (!out) return NULL;
     memcpy(out, text, count);
     out[count] = '\0';
+    lisp_value *result = lisp_string(out);
+    free(out);
+    return result;
+}
+
+static size_t vm_utf8_count(const char *text) {
+    size_t count = 0;
+    for (size_t i = 0; text[i]; i++)
+        if (((unsigned char)text[i] & 0xC0) != 0x80) count++;
+    return count;
+}
+
+static size_t vm_utf8_offset(const char *text, size_t target) {
+    size_t count = 0, i = 0;
+    while (text[i] && count < target) {
+        i++;
+        while (text[i] && (((unsigned char)text[i] & 0xC0) == 0x80)) i++;
+        count++;
+    }
+    return i;
+}
+
+static lisp_value *vm_slice_utf8(lisp_value *value, lisp_value *count_value,
+                                 bool take) {
+    if (!value || value->type != LISP_STRING || !count_value ||
+        count_value->type != LISP_NUMBER || !isfinite(count_value->data.number) ||
+        count_value->data.number < 0 ||
+        floor(count_value->data.number) != count_value->data.number)
+        return NULL;
+    const char *text = value->data.string;
+    size_t total = vm_utf8_count(text);
+    size_t count = (size_t)count_value->data.number;
+    if (count > total) count = total;
+    size_t offset = take ? 0 : vm_utf8_offset(text, count);
+    size_t end = take ? vm_utf8_offset(text, count) : strlen(text);
+    size_t length = end - offset;
+    char *out = malloc(length + 1);
+    if (!out) return NULL;
+    memcpy(out, text + offset, length);
+    out[length] = '\0';
     lisp_value *result = lisp_string(out);
     free(out);
     return result;
@@ -1204,6 +1254,69 @@ static bool vm_step(VmMachine *m) {
             bool matched = value && ((op == RVM_OP_NUMBERP && value->type == LISP_NUMBER) ||
                                      (op == RVM_OP_STRINGP && value->type == LISP_STRING) ||
                                      (op == RVM_OP_SYMBOLP && value->type == LISP_SYMBOL));
+            lisp_value *result = lisp_bool(matched);
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_FLOOR || op == RVM_OP_CEIL ||
+               op == RVM_OP_ABS || op == RVM_OP_SQRT) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_NUMBER) {
+            vm_set_error(m, "rvm: numeric math op expects a number");
+            ok = false;
+        } else {
+            double input = m->registers[b]->data.number;
+            double output = input;
+            if (op == RVM_OP_FLOOR) output = floor(input);
+            else if (op == RVM_OP_CEIL) output = ceil(input);
+            else if (op == RVM_OP_ABS) output = fabs(input);
+            else output = sqrt(input);
+            lisp_value *result = lisp_number(output);
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_UTF8LEN) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_STRING) {
+            vm_set_error(m, "rvm: utf8len expects a string");
+            ok = false;
+        } else {
+            lisp_value *result = lisp_number((double)vm_utf8_count(m->registers[b]->data.string));
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_UTF8TAKE || op == RVM_OP_UTF8DROP) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
+            c >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *result = vm_slice_utf8(m->registers[b], m->registers[c],
+                                               op == RVM_OP_UTF8TAKE);
+            if (!result) {
+                vm_set_error(m, "rvm: invalid utf8 string slice arguments");
+                ok = false;
+            } else {
+                vm_set_value(&m->registers[a], result);
+                lisp_release(&result);
+            }
+        }
+    } else if (op == RVM_OP_LISTP || op == RVM_OP_BOOLP || op == RVM_OP_INTP) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *value = m->registers[b];
+            bool matched = false;
+            if (op == RVM_OP_LISTP) matched = vm_proper_list_p(value);
+            else if (op == RVM_OP_BOOLP) matched = value && value->type == LISP_BOOL;
+            else matched = value && value->type == LISP_NUMBER &&
+                           isfinite(value->data.number) &&
+                           floor(value->data.number) == value->data.number;
             lisp_value *result = lisp_bool(matched);
             vm_set_value(&m->registers[a], result);
             lisp_release(&result);

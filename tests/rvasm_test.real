@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 6) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 8) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -325,6 +325,36 @@
                                     (list 'raise 'r0))))))))
   (rvasm-test-check (equal? (nth 0 bad) #f)
                     "raise opcode did not fail"))
+
+; UTF-8 helpers, math unary ops and extra predicates.
+(define helper-program
+  (list 'asm
+    (list 'lda 'r0 "aé中")
+    (list 'utf8len 'r1 'r0)
+    (list 'print 'r1)
+    (list 'lda 'r2 2)
+    (list 'utf8take 'r3 'r0 'r2)
+    (list 'print 'r3)
+    (list 'utf8drop 'r3 'r0 'r2)
+    (list 'print 'r3)
+    (list 'lda 'r4 4)
+    (list 'floor 'r5 'r4)
+    (list 'ceil 'r5 'r4)
+    (list 'abs 'r5 'r4)
+    (list 'sqrt 'r5 'r5)
+    (list 'print 'r5)
+    (list 'listp 'r6 'r4)
+    (list 'print 'r6)
+    (list 'intp 'r6 'r4)
+    (list 'print 'r6)
+    (list 'lda 'r4 #t)
+    (list 'boolp 'r6 'r4)
+    (list 'print 'r6)
+    (list 'halt)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble helper-program))
+          (list 3 "aé" "中" 2 #f #t #t))
+  "UTF8/math/predicate opcodes produced wrong output")
 
 ; Unknown labels must fail at assembly time.
 (let ((bad-label

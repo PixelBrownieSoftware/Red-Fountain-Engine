@@ -637,6 +637,149 @@
                           (rxc-emit-expr (car args) env functions)
                           env functions))))
 
+(define (rxc-map-ast fn xs)
+  (let ((f (gensym "rxc_map_fn_"))
+        (l (gensym "rxc_map_lst_"))
+        (loop (gensym "rxc_map_loop_"))
+        (rest (gensym "rxc_map_rest_")))
+    (list 'let
+      (list (list f fn) (list l xs))
+      (list 'letrec
+        (list (list loop
+          (list 'lambda (list rest)
+            (list 'if (list 'null? rest)
+                  nil
+                  (list 'cons
+                        (list f (list 'car rest))
+                        (list loop (list 'cdr rest)))))))
+        (list loop l)))))
+
+(define (rxc-filter-ast fn xs)
+  (let ((f (gensym "rxc_filter_fn_"))
+        (l (gensym "rxc_filter_lst_"))
+        (loop (gensym "rxc_filter_loop_"))
+        (rest (gensym "rxc_filter_rest_"))
+        (head (gensym "rxc_filter_head_")))
+    (list 'let
+      (list (list f fn) (list l xs))
+      (list 'letrec
+        (list (list loop
+          (list 'lambda (list rest)
+            (list 'if (list 'null? rest)
+                  nil
+                  (list 'let (list (list head (list 'car rest)))
+                    (list 'if (list f head)
+                          (list 'cons head (list loop (list 'cdr rest)))
+                          (list loop (list 'cdr rest))))))))
+        (list loop l)))))
+
+(define (rxc-qq-pair? value tag)
+  (and (pair? value) (equal? (car value) tag)))
+
+(define (rxc-qq-two tag inner depth env functions)
+  (let ((inner-code (rxc-emit-quasiquote inner depth env functions)))
+    (append inner-code
+      (list (list 'lda 'r1 nil)
+            (list 'cons 'r0 'r0 'r1)
+            (list 'lda 'r1 tag)
+            (list 'cons 'r0 'r1 'r0)))))
+
+(define (rxc-emit-qq-list items depth env functions)
+  (cond
+    ((null? items)
+     (list (list 'lda 'r0 nil)))
+    ((and (= depth 1) (rxc-qq-pair? items 'unquote))
+     (if (not (= (length items) 2))
+         (rxc-error "unquote expects one expression")
+         (rxc-emit-expr (nth 1 items) env functions)))
+    ((and (pair? items)
+          (pair? (car items))
+          (equal? (car (car items)) 'unquote-splicing)
+          (= depth 1))
+     (if (not (= (length (car items)) 2))
+         (rxc-error "unquote-splicing expects one expression"))
+     (let ((left (rxc-emit-expr (nth 1 (car items)) env functions))
+           (right (rxc-emit-qq-list (cdr items) depth env functions)))
+       (append left
+         (list (list 'push 'r0))
+         right
+         (list (list 'mov 'r1 'r0)
+               (list 'pop 'r0)
+               (list 'append 'r0 'r0 'r1)))))
+    ((pair? items)
+     (let ((head-code (rxc-emit-quasiquote (car items) depth env functions))
+           (tail-code (rxc-emit-qq-list (cdr items) depth env functions)))
+       (append head-code
+         (list (list 'push 'r0))
+         tail-code
+         (list (list 'mov 'r1 'r0)
+               (list 'pop 'r0)
+               (list 'cons 'r0 'r0 'r1)))))
+    (else
+     (rxc-emit-quasiquote items depth env functions))))
+
+(define (rxc-emit-quasiquote template depth env functions)
+  (cond
+    ((rxc-qq-pair? template 'unquote)
+     (if (not (= (length template) 2))
+         (rxc-error "unquote expects one expression")
+         (if (= depth 1)
+             (rxc-emit-expr (nth 1 template) env functions)
+             (rxc-qq-two 'unquote (nth 1 template) (- depth 1)
+                         env functions))))
+    ((rxc-qq-pair? template 'quasiquote)
+     (if (not (= (length template) 2))
+         (rxc-error "quasiquote expects one template")
+         (rxc-qq-two 'quasiquote (nth 1 template) (+ depth 1)
+                     env functions)))
+    ((rxc-qq-pair? template 'unquote-splicing)
+     (if (not (= (length template) 2))
+         (rxc-error "unquote-splicing expects one expression")
+         (if (= depth 1)
+             (rxc-error "unquote-splicing must be inside a list")
+             (rxc-qq-two 'unquote-splicing (nth 1 template) (- depth 1)
+                         env functions))))
+    ((pair? template)
+     (rxc-emit-qq-list template depth env functions))
+    (else
+     (list (list 'lda 'r0 template)))))
+
+(define (rxc-all-numbers? items)
+  (if (null? items)
+      #t
+      (and (number? (car items)) (rxc-all-numbers? (cdr items)))))
+
+(define (rxc-sum-list items acc)
+  (if (null? items) acc (rxc-sum-list (cdr items) (+ acc (car items)))))
+(define (rxc-prod-list items acc)
+  (if (null? items) acc (rxc-prod-list (cdr items) (* acc (car items)))))
+(define (rxc-diff-list items acc)
+  (if (null? items) acc (rxc-diff-list (cdr items) (- acc (car items)))))
+
+(define (rxc-fold-binary op args)
+  (cond
+    ((equal? op '+) (rxc-sum-list args 0))
+    ((equal? op '*) (rxc-prod-list args 1))
+    ((equal? op '-) (rxc-diff-list (cdr args) (car args)))
+    (else nil)))
+
+(define (rxc-strip-dead-acc code skipping? acc)
+  (if (null? code)
+      (reverse acc)
+      (let ((instr (car code)))
+        (if (and (pair? instr) (equal? (car instr) 'label))
+            (rxc-strip-dead-acc (cdr code) #f (cons instr acc))
+            (if skipping?
+                (rxc-strip-dead-acc (cdr code) #t acc)
+                (if (and (pair? instr)
+                         (or (equal? (car instr) 'jmp)
+                             (equal? (car instr) 'halt)))
+                    (rxc-strip-dead-acc (cdr code) #t (cons instr acc))
+                    (rxc-strip-dead-acc (cdr code) #f (cons instr acc))))))))
+
+(define (rxc-strip-dead code skipping?)
+  (rxc-strip-dead-acc code skipping? nil))
+
 (define (rxc-emit-builtin name args env functions)
   (cond
     ((equal? name 'string-append)
@@ -689,6 +832,34 @@
          (rxc-error "error expects one operand"))
      (append (rxc-emit-expr (car args) env functions)
              (list (list 'raise 'r0))))
+    ((equal? name 'map)
+     (if (not (= (length args) 2))
+         (rxc-error "map expects function and list")
+         (rxc-emit-expr (rxc-map-ast (car args) (nth 1 args)) env functions)))
+    ((equal? name 'filter)
+     (if (not (= (length args) 2))
+         (rxc-error "filter expects function and list")
+         (rxc-emit-expr (rxc-filter-ast (car args) (nth 1 args)) env functions)))
+    ((equal? name 'string-utf8-length)
+     (rxc-emit-unary-builtin 'utf8len args env functions))
+    ((equal? name 'string-utf8-take)
+     (rxc-emit-binary-builtin 'utf8take args env functions))
+    ((equal? name 'string-utf8-drop)
+     (rxc-emit-binary-builtin 'utf8drop args env functions))
+    ((equal? name 'list?)
+     (rxc-emit-unary-builtin 'listp args env functions))
+    ((equal? name 'boolean?)
+     (rxc-emit-unary-builtin 'boolp args env functions))
+    ((equal? name 'integer?)
+     (rxc-emit-unary-builtin 'intp args env functions))
+    ((equal? name 'floor)
+     (rxc-emit-unary-builtin 'floor args env functions))
+    ((equal? name 'ceil)
+     (rxc-emit-unary-builtin 'ceil args env functions))
+    ((equal? name 'abs)
+     (rxc-emit-unary-builtin 'abs args env functions))
+    ((equal? name 'sqrt)
+     (rxc-emit-unary-builtin 'sqrt args env functions))
     (else nil)))
 
 (define (rxc-emit-expr expr env functions)
@@ -729,10 +900,15 @@
                            (list 'pop 'r0)
                            (list 'sub 'r0 'r1 'r0)))))))))
     ((and (pair? expr) (rxc-binary? (car expr)) (>= (length expr) 3))
-     (rxc-emit-chain (rxc-op-mnemonic (car expr))
-                     (cdr (cdr expr))
-                     (rxc-emit-expr (nth 1 expr) env functions)
-                     env functions))
+     (let ((folded (if (rxc-all-numbers? (cdr expr))
+                       (rxc-fold-binary (car expr) (cdr expr))
+                       nil)))
+       (if (number? folded)
+           (list (list 'lda 'r0 folded))
+           (rxc-emit-chain (rxc-op-mnemonic (car expr))
+                           (cdr (cdr expr))
+                           (rxc-emit-expr (nth 1 expr) env functions)
+                           env functions))))
     ((and (pair? expr) (equal? (car expr) 'if))
      (rxc-emit-if expr env functions))
     ((and (pair? expr) (equal? (car expr) 'cond))
@@ -751,6 +927,22 @@
      (if (not (= (length expr) 2))
          (rxc-error "quote expects one value")
          (list (list 'lda 'r0 (nth 1 expr)))))
+    ((and (pair? expr) (equal? (car expr) 'quasiquote))
+     (if (not (= (length expr) 2))
+         (rxc-error "quasiquote expects one template")
+         (rxc-emit-quasiquote (nth 1 expr) 1 env functions)))
+    ((and (pair? expr) (equal? (car expr) 'when))
+     (if (< (length expr) 2)
+         (rxc-error "when expects a test and body")
+         (rxc-emit-if
+           (list 'if (nth 1 expr) (cons 'begin (cdr (cdr expr))) nil)
+           env functions)))
+    ((and (pair? expr) (equal? (car expr) 'unless))
+     (if (< (length expr) 2)
+         (rxc-error "unless expects a test and body")
+         (rxc-emit-if
+           (list 'if (nth 1 expr) nil (cons 'begin (cdr (cdr expr))))
+           env functions)))
     ((and (pair? expr) (equal? (car expr) 'let))
      (rxc-emit-let expr env functions #f))
     ((and (pair? expr) (equal? (car expr) 'let*))
@@ -785,13 +977,15 @@
          (slots rxc-slot-cursor)
          (lambda-code (rxc-append-lambda-code rxc-lambda-code nil)))
     (cons 'asm
-      (append
-        (if (> slots 0) (list (list 'enter slots)) nil)
-        body
-        (if (> slots 0) (list (list 'leave)) nil)
-        (list (list 'print 'r0)
-              (list 'halt))
-        lambda-code))))
+      (rxc-strip-dead
+        (append
+          (if (> slots 0) (list (list 'enter slots)) nil)
+          body
+          (if (> slots 0) (list (list 'leave)) nil)
+          (list (list 'print 'r0)
+                (list 'halt))
+          lambda-code)
+        #f))))
 
 ; ---------------------------------------------------------------- programs
 
@@ -926,13 +1120,15 @@
            (function-code (rxc-compile-functions functions functions nil))
            (lambda-code (rxc-append-lambda-code rxc-lambda-code nil)))
       (cons 'asm
-        (append
-          (if (> main-slots 0) (list (list 'enter main-slots)) nil)
-          main-body
-          (if (> main-slots 0) (list (list 'leave)) nil)
-          (list (list 'halt))
-          function-code
-          lambda-code)))))
+        (rxc-strip-dead
+          (append
+            (if (> main-slots 0) (list (list 'enter main-slots)) nil)
+            main-body
+            (if (> main-slots 0) (list (list 'leave)) nil)
+            (list (list 'halt))
+            function-code
+            lambda-code)
+          #f)))))
 
 (define (rxc-compile-functions functions all-functions code)
   (if (null? functions)

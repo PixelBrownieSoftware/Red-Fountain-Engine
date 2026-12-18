@@ -34,4 +34,21 @@
 (selfhost-check (equal? (rvm-run (rvasm-assemble factorial-assembly)) (list 120))
                 "Stage-1 compiled recursive program produced wrong output")
 
+; Self-hosted assembler: compile rvasm.real with the stage-0 compiler, then
+; run the compiled assembler on a small program.
+(define assembler-forms (read-all (file-read "compiler/rvasm.real")))
+(define assembler-harness
+  '((print (rvasm-assemble '(asm (lda r0 7) (print r0) (halt))))))
+(define assembler-stage1-assembly
+  (rxc-compile-program (append assembler-forms assembler-harness)))
+(define assembler-stage1-bytecode (rvasm-assemble assembler-stage1-assembly))
+(define assembler-results (rvm-run assembler-stage1-bytecode))
+(define assembled-by-stage1 (car assembler-results))
+(define expected-bytecode
+  (rvasm-assemble '(asm (lda r0 7) (print r0) (halt))))
+(selfhost-check (equal? assembled-by-stage1 expected-bytecode)
+                "Self-hosted assembler output differed from host assembler")
+(selfhost-check (equal? (rvm-run assembled-by-stage1) (list 7))
+                "Self-hosted assembler produced invalid bytecode")
+
 (define (update) nil)

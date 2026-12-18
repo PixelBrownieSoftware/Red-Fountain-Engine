@@ -378,7 +378,7 @@
 (on-mouse-button-pressed MOUSE-LEFT 540 630)
 (rve-test-check (not (entity-get rve-state "compiler-open"))
                 "Load into editor did not close the compiler panel")
-(rve-test-check (equal? (nth 0 (rve-lines)) (list 'lda 'r0 20))
+(rve-test-check (equal? (nth 0 (rve-lines)) (list 'lda 'r0 42))
                 "Generated assembly was not loaded into the editor")
 (rve-test-check (rve-assemble-and-run)
                 "Loaded generated assembly failed to run in the editor")
