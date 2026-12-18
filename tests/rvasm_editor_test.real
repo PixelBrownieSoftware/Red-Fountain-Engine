@@ -355,6 +355,13 @@
 (rve-test-check (equal? (entity-get rve-state "compiler-output") "8")
                 "Compiler panel closure program produced wrong output")
 
+(edit-set-text compiler-test-field
+  "(print (letrec ((fact (lambda (n) (if (<= n 1) 1 (* n (fact (- n 1))))))) (fact 5)))")
+(rve-test-check (rve-compiler-compile #t)
+                "Compiler panel failed to compile letrec")
+(rve-test-check (equal? (entity-get rve-state "compiler-output") "120")
+                "Compiler panel letrec produced wrong output")
+
 (edit-set-text compiler-test-field "(print (+ 20 22))")
 (rve-test-check (rve-compiler-compile #t)
                 "Compiler panel failed to compile simple expression")

@@ -199,8 +199,8 @@ are displayed top-first (`#0` is the top of the stack).
 
 - expressions: numbers, `#t`, `#f`, `nil`, variables, unary `-`, variadic
   `+ - * /`, comparisons `= < <= > >=`, `not`, `and`, `or`, `if`, `cond`,
-  `begin`, `let`, `let*`, `set!`, `lambda`, and function calls (including
-  calling closures/higher-order values);
+  `begin`, `let`, `let*`, `letrec`, `set!`, `lambda`, and function calls
+  (including calling closures/higher-order values);
 - program forms: `(define name expr)`, `(define (name args...) body...)`,
   top-level and local function definitions, `(set! name expr)`, `(print expr)`
   and expression statements.
@@ -233,11 +233,13 @@ outer locals and globals.
 `lambda` and local function definitions compile to closures. A closure
 captures the visible local cells by reference, so nested closures and outer
 code share reads/writes (including `set!`). Local `(define (name args...) ...)`
-definitions are recursive closures. Anonymous/higher-order calls evaluate the
-callee, push its closure on the data stack, evaluate arguments, pop arguments
-into `r0`..`rN-1` and execute `callr`; the callee loads captured cells with
-`getcapture`. Top-level functions remain direct `call` targets; wrap one in a
-`lambda` when passing it as a function value.
+definitions are recursive closures. Top-level function names are also
+first-class values: using a top-level function name as an expression creates a
+zero-capture closure while direct calls still use `call`. `letrec` pre-boxes
+all binding cells before evaluating initializers, so mutually recursive local
+lambdas work. Anonymous/higher-order calls evaluate the callee, push its
+closure on the data stack, evaluate arguments, pop arguments into `r0`..`rN-1`
+and execute `callr`; the callee loads captured cells with `getcapture`.
 
 ```lisp
 (rxc-compile-program
@@ -263,7 +265,8 @@ into `r0`..`rN-1` and execute `callr`; the callee loads captured cells with
 Calling convention:
 
 - Direct top-level calls evaluate arguments left to right, push them on the
-  data stack, pop them into `r0`..`rN-1` and execute `(call name)`.
+  data stack, pop them into `r0`..`rN-1` and execute `(call name)`. Using a
+  top-level function name as a value emits `(closure r0 name)` instead.
 - Indirect closure calls evaluate the callee expression, push its closure,
   evaluate arguments, pop arguments into `r0`..`rN-1` and execute `(callr)`
   which pops the closure from the stack.
@@ -273,9 +276,9 @@ Calling convention:
   `(leave)` and `(ret)`.
 - Calls may appear before top-level function definitions; all top-level
   functions and lambda bodies are collected and emitted after the main `halt`.
-- Functions/closures see their parameters, their own local `define`s and `let`
-  bindings, captured outer locals, plus top-level globals. Recursive functions
-  work once they have a terminating conditional branch.
+- Functions/closures see their parameters, their own local `define`s, `let`
+  and `letrec` bindings, captured outer locals, plus top-level globals.
+  Recursive functions work once they have a terminating conditional branch.
 - Compile-time errors cover duplicate/unknown functions, wrong argument
   counts, duplicate parameters/locals/globals, unknown variables, malformed
   lambdas, malformed conditionals/comparisons and bad `let` bindings.
@@ -284,7 +287,8 @@ Calling convention:
 against C-interpreter evaluation and checks programs with variables,
 assignment, printing, globals, `let`/`let*`, locals, nested/forward/zero-argument
 calls, comparisons, booleans, conditionals, recursion, lambdas/closures,
-higher-order calls, captured mutation and recursive local functions.
+higher-order calls, expanded mutation, recursive local functions, first-class
+top-level functions and `letrec`.
 
 ## Scope and next steps
 
@@ -295,9 +299,9 @@ cells, closures/indirect calls, frames/locals and debugger stepping. Values
 are existing REAL values (numbers use double precision; booleans are `#t`/`#f`).
 
 The compiler subset supports lambdas, closures with shared captured cells,
-recursive local functions and higher-order calls. It does not yet implement
-first-class top-level function values without a lambda wrapper, named
-`let`/`letrec`, non-numeric equality/comparisons, strings/lists operations,
-broader heap/GC-backed runtime objects, source-located compiler errors or
-optimized register allocation. Keep opcode numbers and encoding versioned; add
-instructions only when exercised by tests.
+recursive local functions, higher-order calls, first-class top-level function
+values and `letrec` mutual recursion. It does not yet implement non-numeric
+equality/comparisons, strings/lists operations, broader heap/GC-backed runtime
+objects, source-located compiler errors or optimized register allocation. Keep
+opcode numbers and encoding versioned; add instructions only when exercised by
+tests.

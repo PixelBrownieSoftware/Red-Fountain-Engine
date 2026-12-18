@@ -119,6 +119,8 @@
 (rxc-check '((lambda (x) (* x x)) 5))
 (rxc-check '(let ((y 10)) ((lambda (x) (+ x y)) 5)))
 (rxc-check '(let ((f (lambda (x) (+ x 1)))) (f 9)))
+(rxc-check '(letrec ((fact (lambda (n) (if (<= n 1) 1 (* n (fact (- n 1)))))))
+              (fact 5)))
 
 (define conditional-program
   (rxc-compile-program
@@ -202,6 +204,29 @@
   (equal? (rvm-run (rvasm-assemble closure-program)) (list 8 60 24 4))
   "Closure/higher-order program produced wrong output")
 
+; First-class top-level functions and letrec mutual recursion.
+(define higher-order-program
+  (rxc-compile-program
+    '((define (square x) (* x x))
+      (define (apply1 f x) (f x))
+      (define f square)
+      (print (apply1 square 7))
+      (print (f 9))
+      (print (apply1 f 4))
+      (define (test-even n)
+        (letrec ((even? (lambda (n) (if (= n 0) #t (odd? (- n 1)))))
+                 (odd? (lambda (n) (if (= n 0) #f (even? (- n 1))))))
+          (even? n)))
+      (print (test-even 6))
+      (print (test-even 5))
+      (print (letrec ((sum (lambda (n)
+                             (if (<= n 0) 0 (+ n (sum (- n 1)))))))
+               (sum 5))))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble higher-order-program))
+          (list 49 81 16 #t #f 15))
+  "Higher-order/letrec program produced wrong output")
+
 ; Short-circuit and/or skip unevaluated branches; cond bodies can be sequences.
 (define short-circuit-program
   (rxc-compile-program
@@ -225,6 +250,12 @@
 (let ((bad (try-eval '(rxc-compile-program ((not 1 2))))))
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Malformed not was accepted"))
+
+; Malformed letrec bindings must fail at compile time.
+(let ((bad (try-eval '(rxc-compile-program
+                       ((letrec ((x 1) (x 2)) x))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Duplicate letrec binding was accepted"))
 
 ; Malformed lambdas and local functions must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program ((print ((lambda (x x) x) 1)))))))

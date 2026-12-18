@@ -4,13 +4,14 @@
 ;
 ; Expressions: numbers, booleans, nil, variables, unary (- x), variadic
 ;              (+ - * /), comparisons (= < <= > >=), not, and, or, if, cond,
-;              begin, let, let*, set!, lambda, and function calls.
+;              begin, let, let*, letrec, set!, lambda, and function calls.
 ; Programs: (define name expr), (define (name args...) body...), (set! name expr),
 ;           (print expr), and expression statements.
 ; Top-level variables are globals in VM memory cells 0..255 (visible from
 ; functions); parameters, local defines and let/let* bindings use boxed cells
-; in stack frame locals. Lambdas and local function definitions compile to
-; closures capturing the visible local cells by reference. Booleans are real
+; in stack frame locals. Lambdas, top-level function values and local function
+; definitions compile to closures capturing the visible local cells by
+; reference. Booleans are real
 ; #t/#f values; if/cond/and/or/not use VM truthiness (only nil and #f are
 ; false). Comparisons require numeric operands.
 
@@ -337,6 +338,62 @@
             (list (list 'box 'r1 'r0)
                   (list 'stl slot 'r1)))))))
 
+(define (rxc-duplicate-binding? name bindings)
+  (if (null? bindings)
+      #f
+      (or (equal? name (car (car bindings)))
+          (rxc-duplicate-binding? name (cdr bindings)))))
+
+(define (rxc-check-unique-bindings bindings kind)
+  (if (null? bindings)
+      #t
+      (begin
+        (if (rxc-duplicate-binding? (car (car bindings)) (cdr bindings))
+            (rxc-error (string-append kind " has a duplicate binding: "
+                                      (write-to-string (car (car bindings))))))
+        (rxc-check-unique-bindings (cdr bindings) kind))))
+
+(define (rxc-letrec-allocate bindings code env)
+  (if (null? bindings)
+      (list code env)
+      (let* ((binding (car bindings))
+             (name (car binding))
+             (slot (rxc-alloc-slot))
+             (box-code (list (list 'lda 'r1 nil)
+                             (list 'box 'r1 'r1)
+                             (list 'stl slot 'r1))))
+        (rxc-letrec-allocate (cdr bindings)
+          (append code box-code)
+          (cons (list name slot) env)))))
+
+(define (rxc-letrec-initialize bindings env functions code)
+  (if (null? bindings)
+      code
+      (let* ((binding (car bindings))
+             (name (car binding))
+             (slot (rxc-env-find name env))
+             (init-code (rxc-emit-expr (nth 1 binding) env functions)))
+        (rxc-letrec-initialize (cdr bindings) env functions
+          (append code init-code
+            (list (list 'ldl 'r1 slot)
+                  (list 'cellset 'r1 'r0)))))))
+
+(define (rxc-emit-letrec expr env functions)
+  (if (< (length expr) 3)
+      (rxc-error "letrec expects bindings and body"))
+  (let ((bindings (nth 1 expr))
+        (body (cdr (cdr expr))))
+    (if (not (or (null? bindings) (pair? bindings)))
+        (rxc-error "letrec bindings must be a list"))
+    (rxc-check-bindings bindings "letrec")
+    (rxc-check-unique-bindings bindings "letrec")
+    (let* ((allocated (rxc-letrec-allocate bindings nil env))
+           (env2 (nth 1 allocated))
+           (init-code (rxc-letrec-initialize bindings env2 functions
+                                             (nth 0 allocated))))
+      (append init-code
+              (rxc-emit-sequence body env2 functions)))))
+
 (define (rxc-emit-let expr env functions sequential?)
   (if (< (length expr) 3)
       (rxc-error (if sequential?
@@ -445,13 +502,15 @@
      (list (list 'lda 'r0 nil)))
     ((symbol? expr)
      (let ((binding (rxc-lookup expr env)))
-       (if (null? binding)
-           (rxc-error (string-append "unknown variable: "
-                                     (write-to-string expr)))
+       (if (not (null? binding))
            (if (equal? (car binding) 'local)
                (list (list 'ldl 'r0 (nth 1 binding))
                      (list 'unbox 'r0 'r0))
-               (list (list 'ldm 'r0 (nth 1 binding)))))))
+               (list (list 'ldm 'r0 (nth 1 binding))))
+           (if (not (null? (rxc-fn-find expr functions)))
+               (list (list 'closure 'r0 expr))
+               (rxc-error (string-append "unknown variable: "
+                                         (write-to-string expr)))))))
     ((and (pair? expr) (equal? (car expr) '-) (= (length expr) 2))
      (let ((operand (rxc-emit-expr (nth 1 expr) env functions)))
        (append operand
@@ -482,6 +541,8 @@
      (rxc-emit-let expr env functions #f))
     ((and (pair? expr) (equal? (car expr) 'let*))
      (rxc-emit-let expr env functions #t))
+    ((and (pair? expr) (equal? (car expr) 'letrec))
+     (rxc-emit-letrec expr env functions))
     ((and (pair? expr) (equal? (car expr) 'lambda))
      (rxc-emit-lambda expr env functions))
     ((and (pair? expr) (equal? (car expr) 'set!))
