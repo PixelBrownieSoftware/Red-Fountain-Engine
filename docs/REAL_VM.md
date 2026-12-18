@@ -310,8 +310,13 @@ definitions and expanded before compilation. Macro parameters support
 `&rest`; macro bodies are evaluated by a compile-time evaluator supporting
 quote/quasiquote, list/string/math/predicate operations, `if`/`cond`/`let`/
 `let*`/`lambda`, `map`/`filter`, `gensym` and `error`. This is non-hygienic:
-use `gensym` in macro bodies for fresh names. `define-syntax`/`syntax-rules`
-pattern macros are not yet implemented in the compiled subset.
+use `gensym` in macro bodies for fresh names.
+
+`define-syntax` with `syntax-rules` is also supported for top-level pattern
+macros: literal lists, `_` wildcards, ellipsis (`...`) in patterns/templates,
+rule ordering and binder renaming for introduced `let`/`let*`/`letrec`/`lambda`
+binders (simple binder hygiene). Full definition-site free-identifier hygiene is
+not yet implemented.
 
 `lambda` and local function definitions compile to closures. A closure
 captures the visible local cells by reference, so nested closures and outer
@@ -394,6 +399,6 @@ self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Remaining
-larger work is `define-syntax`/`syntax-rules` pattern macros in the compiled
-subset and a more advanced global register allocator. Keep opcode numbers and
-encoding versioned; add instructions only when exercised by tests.
+larger work is full free-identifier hygiene for syntax-rules and a more advanced
+global register allocator. Keep opcode numbers and encoding versioned; add
+instructions only when exercised by tests.

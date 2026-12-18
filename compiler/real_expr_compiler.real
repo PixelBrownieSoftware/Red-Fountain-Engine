@@ -65,6 +65,11 @@
        (or (equal? (car form) 'define-macro)
            (equal? (car form) 'defmacro))))
 
+(define (rxc-syntax-definition? form)
+  (and (pair? form) (equal? (car form) 'define-syntax)
+       (= (length form) 3) (symbol? (nth 1 form))
+       (pair? (nth 2 form)) (equal? (car (nth 2 form)) 'syntax-rules)))
+
 (define (rxc-macro-params-ok? params)
   (if (null? params)
       #t
@@ -83,34 +88,75 @@
         (list (car second) (cdr second) (cdr (cdr form)))
         (list second (nth 2 form) (cdr (cdr (cdr form)))))))
 
+(define (rxc-syntax-literal-list? literals)
+  (if (null? literals)
+      #t
+      (and (symbol? (car literals)) (rxc-syntax-literal-list? (cdr literals)))))
+
+(define (rxc-syntax-rules-ok? rules)
+  (if (null? rules)
+      #f
+      (and (pair? (car rules))
+           (= (length (car rules)) 2)
+           (rxc-syntax-rules-ok? (cdr rules)))))
+
+(define (rxc-complete-syntax-rules? rules)
+  (if (null? rules)
+      #t
+      (if (not (and (pair? (car rules)) (= (length (car rules)) 2)))
+          #f
+          (rxc-complete-syntax-rules? (cdr rules)))))
+
+(define (rxc-add-macro-entry name entry macros)
+  (if (not (null? (rxc-macro-find name macros)))
+      (rxc-error (string-append "duplicate macro: " (write-to-string name))))
+  (append macros (list entry)))
+
 (define (rxc-collect-macros forms macros)
   (if (null? forms)
       macros
       (let ((form (car forms)))
-        (if (rxc-macro-definition? form)
-            (let* ((parts (rxc-macro-parts form))
-                   (name (car parts))
-                   (params (nth 1 parts))
-                   (body (nth 2 parts)))
-              (if (not (symbol? name))
-                  (rxc-error "macro name must be a symbol"))
-              (if (not (or (null? params) (pair? params)))
-                  (rxc-error "macro parameters must be a list"))
-              (if (not (rxc-macro-params-ok? params))
-                  (rxc-error "invalid macro parameters"))
-              (if (null? body)
-                  (rxc-error "macro has no body"))
-              (if (not (null? (rxc-macro-find name macros)))
-                  (rxc-error (string-append "duplicate macro: "
-                                            (write-to-string name))))
-              (rxc-collect-macros (cdr forms)
-                (append macros (list (list name params body)))))
-            (rxc-collect-macros (cdr forms) macros)))))
+        (cond
+          ((rxc-macro-definition? form)
+           (let* ((parts (rxc-macro-parts form))
+                  (name (car parts))
+                  (params (nth 1 parts))
+                  (body (nth 2 parts)))
+             (if (not (symbol? name))
+                 (rxc-error "macro name must be a symbol"))
+             (if (not (or (null? params) (pair? params)))
+                 (rxc-error "macro parameters must be a list"))
+             (if (not (rxc-macro-params-ok? params))
+                 (rxc-error "invalid macro parameters"))
+             (if (null? body)
+                 (rxc-error "macro has no body"))
+             (rxc-collect-macros (cdr forms)
+               (rxc-add-macro-entry name (list 'macro 'proc name params body)
+                                    macros))))
+          ((rxc-syntax-definition? form)
+           (let* ((name (nth 1 form))
+                  (syntax-form (nth 2 form))
+                  (literals (nth 1 syntax-form))
+                  (rules (cdr (cdr syntax-form))))
+             (if (not (or (null? literals) (pair? literals)))
+                 (rxc-error "syntax-rules literals must be a list"))
+             (if (not (rxc-syntax-literal-list? literals))
+                 (rxc-error "syntax-rules literals must be symbols"))
+             (if (not (or (null? rules) (pair? rules)))
+                 (rxc-error "syntax-rules needs at least one rule"))
+             (if (null? rules)
+                 (rxc-error "syntax-rules needs at least one rule"))
+             (if (not (rxc-complete-syntax-rules? rules))
+                 (rxc-error "syntax-rules rule must be (pattern template)"))
+             (rxc-collect-macros (cdr forms)
+               (rxc-add-macro-entry name
+                 (list 'macro 'syntax name literals rules) macros))))
+          (else (rxc-collect-macros (cdr forms) macros))))))
 
 (define (rxc-macro-find name macros)
   (if (null? macros)
       nil
-      (if (equal? name (car (car macros)))
+      (if (equal? name (nth 2 (car macros)))
           (car macros)
           (rxc-macro-find name (cdr macros)))))
 
@@ -525,17 +571,333 @@
                (rxc-expand-list (cdr form) macros depth)))
         (else form))))
 
+(define (rxc-syntax-var-member? name names)
+  (if (null? names)
+      #f
+      (if (equal? name (car names))
+          #t
+          (rxc-syntax-var-member? name (cdr names)))))
+
+(define (rxc-syntax-pattern-vars pattern literals)
+  (cond
+    ((symbol? pattern)
+     (if (or (equal? pattern '_) (equal? pattern '...)
+             (rxc-syntax-var-member? pattern literals))
+         nil
+         (list pattern)))
+    ((pair? pattern)
+     (append (rxc-syntax-pattern-vars (car pattern) literals)
+             (rxc-syntax-pattern-vars (cdr pattern) literals)))
+    (else nil)))
+
+(define (rxc-binding-find name bindings)
+  (if (null? bindings)
+      nil
+      (if (equal? name (car (car bindings)))
+          (car bindings)
+          (rxc-binding-find name (cdr bindings)))))
+
+(define (rxc-syntax-merge-bindings left right)
+  (if (null? left)
+      right
+      (let* ((binding (car left))
+             (existing (rxc-binding-find (car binding) right)))
+        (if (not (null? existing))
+            (if (equal? (nth 1 existing) (nth 1 binding))
+                (rxc-syntax-merge-bindings (cdr left) right)
+                #f)
+            (rxc-syntax-merge-bindings (cdr left)
+              (append right (list binding)))))))
+
+(define (rxc-syntax-add-binding binding bindings)
+  (let ((existing (rxc-binding-find (car binding) bindings)))
+    (if (null? existing)
+        (append bindings (list binding))
+        (if (equal? (nth 1 existing) (nth 1 binding))
+            bindings
+            #f))))
+
+(define (rxc-syntax-match pattern input literals)
+  (cond
+    ((symbol? pattern)
+     (cond
+       ((equal? pattern '_) (list nil))
+       ((rxc-syntax-var-member? pattern literals)
+        (if (equal? pattern input) (list nil) #f))
+       (else (list (list (list pattern input))))))
+    ((pair? pattern)
+     (rxc-syntax-match-list pattern input literals))
+    (else
+     (if (equal? pattern input) (list nil) #f))))
+
+(define (rxc-syntax-ellipsis-tail? pattern)
+  (and (pair? pattern) (pair? (cdr pattern))
+       (equal? (nth 1 pattern) '...)))
+
+(define (rxc-syntax-list->items items)
+  (if (null? items) nil
+      (cons (car items) (rxc-syntax-list->items (cdr items)))))
+
+(define (rxc-syntax-take items count)
+  (if (or (= count 0) (null? items)) nil
+      (cons (car items) (rxc-syntax-take (cdr items) (- count 1)))))
+
+(define (rxc-syntax-drop items count)
+  (if (or (= count 0) (null? items)) items
+      (rxc-syntax-drop (cdr items) (- count 1))))
+
+(define (rxc-syntax-match-repeated pattern items literals vars acc-bindings)
+  (if (null? items)
+      (list (rxc-syntax-ensure-repeated vars acc-bindings))
+      (let ((matched (rxc-syntax-match pattern (car items) literals)))
+        (if (not matched)
+            #f
+            (let ((bindings (nth 0 matched)))
+              (let ((merged (rxc-syntax-collect-repeated bindings vars acc-bindings)))
+                (if (equal? merged #f)
+                    #f
+                    (rxc-syntax-match-repeated pattern (cdr items) literals
+                                               vars merged))))))))
+
+(define (rxc-syntax-collect-repeated iteration-bindings vars acc)
+  (if (null? vars)
+      acc
+      (let* ((name (car vars))
+             (found (rxc-binding-find name iteration-bindings))
+             (value (if (null? found) nil (nth 1 found)))
+             (existing (rxc-binding-find name acc)))
+        (if (null? existing)
+            (rxc-syntax-collect-repeated iteration-bindings (cdr vars)
+              (append acc (list (list name (list value)))))
+            (let ((updated (list name (append (nth 1 existing) (list value)))))
+              (rxc-syntax-collect-repeated iteration-bindings (cdr vars)
+                (append (rxc-syntax-remove-binding acc name) (list updated))))))))
+
+(define (rxc-syntax-remove-binding bindings name)
+  (if (null? bindings)
+      nil
+      (if (equal? (car (car bindings)) name)
+          (rxc-syntax-remove-binding (cdr bindings) name)
+          (cons (car bindings)
+                (rxc-syntax-remove-binding (cdr bindings) name)))))
+
+(define (rxc-syntax-ensure-repeated vars bindings)
+  (if (null? vars)
+      bindings
+      (let ((found (rxc-binding-find (car vars) bindings)))
+        (if (null? found)
+            (rxc-syntax-ensure-repeated (cdr vars)
+              (append bindings (list (list (car vars) nil))))
+            (rxc-syntax-ensure-repeated (cdr vars) bindings)))))
+
+(define (rxc-syntax-match-list pattern input literals)
+  (cond
+    ((null? pattern)
+     (if (null? input) (list nil) #f))
+    ((not (pair? pattern))
+     (rxc-syntax-match pattern input literals))
+    ((rxc-syntax-ellipsis-tail? pattern)
+     (let* ((repeated-pattern (car pattern))
+            (rest-pattern (cdr (cdr pattern)))
+            (vars (rxc-syntax-pattern-vars repeated-pattern literals))
+            (items (rxc-syntax-list->items input))
+            (total (length items)))
+       (let ((try (rxc-syntax-try-repeat repeated-pattern rest-pattern items
+                                         0 total literals vars)))
+         try)))
+    (else
+     (if (not (pair? input))
+         #f
+         (let ((first (rxc-syntax-match (car pattern) (car input) literals)))
+           (if (not first)
+               #f
+               (let ((rest (rxc-syntax-match-list (cdr pattern) (cdr input) literals)))
+                 (if (not rest)
+                     #f
+                     (let ((merged (rxc-syntax-merge-bindings (nth 0 first) (nth 0 rest))))
+                       (if (equal? merged #f) #f (list merged)))))))))))
+
+(define (rxc-syntax-try-repeat repeated-pattern rest-pattern items k total literals vars)
+  (if (> k total)
+      #f
+      (let* ((taken (rxc-syntax-take items k))
+             (remainder (rxc-syntax-drop items k))
+             (matched-rep (rxc-syntax-match-repeated repeated-pattern taken literals vars nil))
+             (matched-rest (if matched-rep
+                               (rxc-syntax-match-list rest-pattern remainder literals)
+                               #f)))
+        (if (and matched-rep matched-rest)
+            (let ((merged (rxc-syntax-merge-bindings (nth 0 matched-rep)
+                                                     (nth 0 matched-rest))))
+              (if (equal? merged #f)
+                  (rxc-syntax-try-repeat repeated-pattern rest-pattern items
+                                         (+ k 1) total literals vars)
+                  (list merged)))
+            (rxc-syntax-try-repeat repeated-pattern rest-pattern items
+                                   (+ k 1) total literals vars)))))
+
+(define (rxc-syntax-template-vars template bindings)
+  (cond
+    ((symbol? template)
+     (let ((binding (rxc-binding-find template bindings)))
+       (if (and binding (pair? (nth 1 binding)) (list? (nth 1 binding)))
+           (list template)
+           nil)))
+    ((pair? template)
+     (append (rxc-syntax-template-vars (car template) bindings)
+             (rxc-syntax-template-vars (cdr template) bindings)))
+    (else nil)))
+
+(define (rxc-syntax-renames-add name renames)
+  (if (rxc-syntax-var-member? name renames)
+      renames
+      (append renames (list (list name (gensym "rxc_syn_"))))))
+
+(define (rxc-syntax-binder-names form literals pattern-vars renames)
+  (cond
+    ((not (pair? form)) renames)
+    ((equal? (car form) 'quote) renames)
+    ((and (or (equal? (car form) 'let) (equal? (car form) 'let*)
+              (equal? (car form) 'letrec))
+          (pair? (cdr form)) (pair? (nth 1 form)))
+     (let ((with-binders
+             (rxc-syntax-collect-binders (nth 1 form) literals pattern-vars renames)))
+       (rxc-syntax-binder-names (cdr (cdr form)) literals pattern-vars with-binders)))
+    ((equal? (car form) 'lambda)
+     (let ((with-binders
+             (if (pair? (nth 1 form))
+                 (rxc-syntax-collect-param-list (nth 1 form) literals pattern-vars renames)
+                 renames)))
+       (rxc-syntax-binder-names (cdr (cdr form)) literals pattern-vars with-binders)))
+    (else
+     (rxc-syntax-binder-names-list form literals pattern-vars renames))))
+
+(define (rxc-syntax-binder-names-list items literals pattern-vars renames)
+  (if (null? items)
+      renames
+      (rxc-syntax-binder-names-list (cdr items) literals pattern-vars
+        (rxc-syntax-binder-names (car items) literals pattern-vars renames))))
+
+(define (rxc-syntax-collect-param-list params literals pattern-vars renames)
+  (if (null? params)
+      renames
+      (rxc-syntax-collect-param-list (cdr params) literals pattern-vars
+        (if (and (symbol? (car params))
+                 (not (rxc-syntax-var-member? (car params) pattern-vars))
+                 (not (rxc-syntax-var-member? (car params) literals)))
+            (rxc-syntax-renames-add (car params) renames)
+            renames))))
+
+(define (rxc-syntax-collect-binders bindings literals pattern-vars renames)
+  (if (null? bindings)
+      renames
+      (let ((binding (car bindings)))
+        (let ((name (if (pair? binding) (car binding) nil)))
+          (rxc-syntax-collect-binders (cdr bindings) literals pattern-vars
+            (if (and (symbol? name)
+                     (not (rxc-syntax-var-member? name pattern-vars))
+                     (not (rxc-syntax-var-member? name literals)))
+                (rxc-syntax-renames-add name renames)
+                renames))))))
+
+(define (rxc-syntax-rename-for name renames)
+  (let ((found (rxc-binding-find name renames)))
+    (if (null? found) name (nth 1 found))))
+
+(define (rxc-syntax-extract-index binding index)
+  (let ((value (nth 1 binding)))
+    (if (or (pair? value) (list? value))
+        (if (and (>= index 0) (< index (length value)))
+            (nth index value)
+            nil)
+        value)))
+
+(define (rxc-syntax-substitute template bindings literals renames index)
+  (cond
+    ((symbol? template)
+     (let ((binding (rxc-binding-find template bindings)))
+       (if (not (null? binding))
+           (if (pair? (nth 1 binding))
+               (if (list? (nth 1 binding))
+                   (rxc-syntax-extract-index binding index)
+                   (nth 1 binding))
+               (nth 1 binding))
+           (rxc-syntax-rename-for template renames))))
+    ((not (pair? template)) template)
+    ((rxc-syntax-ellipsis-tail? template)
+     (let* ((element (car template))
+            (rest (cdr (cdr template)))
+            (vars (rxc-syntax-template-vars element bindings))
+            (count (if (null? vars) 0 (length (nth 1 (rxc-binding-find (car vars) bindings)))))
+            (repeated (rxc-syntax-repeat-template element bindings literals renames
+                                                   count 0 nil)))
+       (append repeated
+               (rxc-syntax-substitute-list rest bindings literals renames index))))
+    (else
+     (cons (rxc-syntax-substitute (car template) bindings literals renames index)
+           (rxc-syntax-substitute-list (cdr template) bindings literals renames index)))))
+
+(define (rxc-syntax-substitute-list template bindings literals renames index)
+  (if (null? template)
+      nil
+      (if (and (pair? template)
+               (rxc-syntax-ellipsis-tail? template))
+          (let* ((element (car template))
+                 (rest (cdr (cdr template)))
+                 (vars (rxc-syntax-template-vars element bindings))
+                 (count (if (null? vars) 0
+                            (length (nth 1 (rxc-binding-find (car vars) bindings)))))
+                 (repeated (rxc-syntax-repeat-template element bindings literals
+                                                       renames count 0 nil)))
+            (append repeated
+                    (rxc-syntax-substitute-list rest bindings literals renames index)))
+          (cons (rxc-syntax-substitute (car template) bindings literals renames index)
+                (rxc-syntax-substitute-list (cdr template) bindings literals renames index)))))
+
+(define (rxc-syntax-repeat-template element bindings literals renames count i acc)
+  (if (>= i count)
+      acc
+      (rxc-syntax-repeat-template element bindings literals renames count (+ i 1)
+        (append acc
+          (list (rxc-syntax-substitute element bindings literals renames i))))))
+
+(define (rxc-syntax-apply rule literals args)
+  (let* ((pattern (car rule))
+         (template (nth 1 rule))
+         (matched (rxc-syntax-match pattern args literals)))
+    (if (not matched)
+        #f
+        (let* ((bindings (nth 0 matched))
+               (pattern-vars (rxc-syntax-pattern-vars pattern literals))
+               (renames (rxc-syntax-binder-names template literals pattern-vars nil)))
+          (rxc-syntax-substitute template bindings literals renames -1)))))
+
+(define (rxc-syntax-rules-apply rules literals args)
+  (if (null? rules)
+      #f
+      (let ((result (rxc-syntax-apply (car rules) literals args)))
+        (if result
+            result
+            (rxc-syntax-rules-apply (cdr rules) literals args)))))
+
 (define (rxc-apply-macro macro args macros depth)
-  (let* ((params (nth 1 macro))
-         (body (nth 2 macro))
-         (env (rxc-macro-bind-params params args)))
-    (rxc-macro-eval-seq body env macros (+ depth 1))))
+  (if (equal? (nth 1 macro) 'syntax)
+      (let ((result (rxc-syntax-rules-apply (nth 4 macro) (nth 3 macro)
+                                            (cons (nth 2 macro) args))))
+        (if (not result)
+            (rxc-error (string-append "no syntax-rules pattern matched "
+                                      (write-to-string (nth 2 macro))))
+            result))
+      (let* ((params (nth 3 macro))
+             (body (nth 4 macro))
+             (env (rxc-macro-bind-params params args)))
+        (rxc-macro-eval-seq body env macros (+ depth 1)))))
 
 (define (rxc-expand-program-forms forms macros)
   (if (null? forms)
       nil
       (let ((form (car forms)))
-        (if (rxc-macro-definition? form)
+        (if (or (rxc-macro-definition? form) (rxc-syntax-definition? form))
             (rxc-expand-program-forms (cdr forms) macros)
             (cons (rxc-expand-form form macros 0)
                   (rxc-expand-program-forms (cdr forms) macros))))))

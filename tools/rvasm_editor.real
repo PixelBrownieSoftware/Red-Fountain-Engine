@@ -398,7 +398,9 @@
     (list "Map, filter and quasiquote"
           "(define xs (list 1 2 3 4))\n(print (map (lambda (x) (* x x)) xs))\n(print (filter (lambda (x) (> x 2)) xs))\n(define label \"items\")\n(print `(,label ,@(reverse xs)))")
     (list "Procedural macros"
-          "(define-macro (double x) `(+ ,x ,x))\n(define-macro (when* test &rest body)\n  `(if ,test (begin ,@body) nil))\n(print (double 21))\n(print (when* #t 1 2 3))")))
+          "(define-macro (double x) `(+ ,x ,x))\n(define-macro (when* test &rest body)\n  `(if ,test (begin ,@body) nil))\n(print (double 21))\n(print (when* #t 1 2 3))")
+    (list "syntax-rules macros"
+          "(define-syntax when2\n  (syntax-rules ()\n    ((_ test body ...) (if test (begin body ...) nil))))\n(define-syntax swap!\n  (syntax-rules ()\n    ((_ a b) (let ((tmp a)) (set! a b) (set! b tmp)))))\n(print (when2 #t 1 2 3))\n(let ((x 1) (y 2)) (swap! x y) (print (list x y)))")))
 
 (define rve-compiler-default-sample 2)
 (define rve-compiler-rows 18)

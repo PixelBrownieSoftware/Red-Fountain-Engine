@@ -434,6 +434,39 @@
   (equal? (rvm-run (rvasm-assemble macro-program)) (list 3 5 30 (list 7 8)))
   "Procedural macro program produced wrong output")
 
+; syntax-rules macros: ellipsis, literals, multiple rules and binder hygiene.
+(define syntax-rules-program
+  (rxc-compile-program
+    '((define-syntax when-s
+        (syntax-rules ()
+          ((_ test body ...) (if test (begin body ...) nil))))
+      (define-syntax unless-s
+        (syntax-rules ()
+          ((_ test body ...) (if test nil (begin body ...)))))
+      (define-syntax swap-s
+        (syntax-rules ()
+          ((_ a b)
+           (let ((tmp a))
+             (set! a b)
+             (set! b tmp)))))
+      (define-syntax pick
+        (syntax-rules (else)
+          ((_ else x) x)
+          ((_ a b) (+ a b))))
+      (define (swap-test tmp)
+        (let ((y 9))
+          (swap-s tmp y)
+          (list tmp y)))
+      (print (when-s #t 1 2 3))
+      (print (unless-s #f 4 5))
+      (print (swap-test 7))
+      (print (pick else 42))
+      (print (pick 2 3)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble syntax-rules-program))
+          (list 3 5 (list 9 7) 42 5))
+  "syntax-rules program produced wrong output")
+
 ; Short-circuit and/or skip unevaluated branches; cond bodies can be sequences.
 (define short-circuit-program
   (rxc-compile-program
@@ -472,6 +505,12 @@
 (let ((bad (try-eval '(rxc-compile-program ((not 1 2))))))
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Malformed not was accepted"))
+
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define-syntax m (syntax-rules () ((_ x) x)))
+                        (m 1 2))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Unmatched syntax-rules invocation was accepted"))
 
 ; Malformed macros must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program
