@@ -1,0 +1,45 @@
+; Headless checks for the F1 View REAL files source viewer.
+(define (viewer-test-check condition message)
+  (if condition #t (error message)))
+
+(define (renderer-size) (list 1280 720))
+(define (renderer-mouse-pos) (list 0 0))
+
+(define (viewer-test-index-of path files index)
+  (if (null? files)
+      nil
+      (if (equal? path (car files))
+          index
+          (viewer-test-index-of path (cdr files) (+ index 1)))))
+
+(define viewer-files (engine-source-files))
+(viewer-test-check
+  (not (null? (viewer-test-index-of "compiler/real_expr_compiler.real"
+                                    viewer-files 0)))
+  "compiler/real_expr_compiler.real was missing from engine-source-files")
+(viewer-test-check
+  (not (null? (viewer-test-index-of "compiler/rvasm.real" viewer-files 0)))
+  "compiler/rvasm.real was missing from engine-source-files")
+(viewer-test-check
+  (not (null? (viewer-test-index-of "tools/rvasm_editor.real" viewer-files 0)))
+  "tools/rvasm_editor.real was missing from engine-source-files")
+(viewer-test-check
+  (not (null? (viewer-test-index-of "character-editor/main.real" viewer-files 0)))
+  "character-editor/main.real was missing from engine-source-files")
+
+(engine-source-viewer-open)
+(define viewer-open-files (entity-get engine-command-state "source-files"))
+(define viewer-compiler-index
+  (viewer-test-index-of "compiler/real_expr_compiler.real" viewer-open-files 0))
+(viewer-test-check (number? viewer-compiler-index)
+                  "compiler/real_expr_compiler.real was not listed in the viewer")
+(engine-source-viewer-select-file viewer-compiler-index)
+(viewer-test-check
+  (equal? (entity-get engine-command-state "source-path")
+          "compiler/real_expr_compiler.real")
+  "Viewer did not select compiler/real_expr_compiler.real")
+(viewer-test-check
+  (> (length (entity-get engine-command-state "source-lines")) 0)
+  "Viewer did not load compiler/real_expr_compiler.real contents")
+
+(define (update) nil)

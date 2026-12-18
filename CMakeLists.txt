@@ -161,6 +161,7 @@ reden_add_real_test(RvasmArithmeticTest tests/rvasm_test.real)
 reden_add_real_test(RvasmDebugTest tests/rvasm_debug_test.real)
 reden_add_real_test(RvasmEditorTest tests/rvasm_editor_test.real)
 reden_add_real_test(RealExpressionCompilerTest tests/real_expr_compiler_test.real)
+reden_add_real_test(EngineSourceViewerTest tests/engine_source_viewer_test.real)
 add_test(NAME VesselTest COMMAND game --headless --ticks 1 --project tests/fixtures/vessel-world tests/vessel_test.real)
 set_tests_properties(VesselTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30

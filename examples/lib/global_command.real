@@ -42,7 +42,8 @@
     (entity-set engine-command-state "display-status" "Enter integer dimensions, then Apply")))
 
 (define engine-source-directories
-  (list "arbiter" "examples" "interactive-fiction" "tests"))
+  (list "arbiter" "character-editor" "compiler" "examples"
+        "interactive-fiction" "tests" "tools" "wasm"))
 
 (define (engine-source-path directory name)
   (if (equal? directory ".")
