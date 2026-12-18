@@ -268,6 +268,22 @@
 (rve-test-check (and (entity-get rve-state "debug-active")
                      (equal? (nth 4 dbg-test-snap3) 0))
                 "Debug button did not reset to line 0")
+
+; Inspector stack panel shows the data stack top-first.
+(file-write "/tmp/opencode/rvasm-editor-stack-test.real"
+  "(asm (lda r0 7) (push r0) (lda r1 9) (push r1) (halt))\n")
+(edit-set-text (entity-get rve-state "path-field")
+               "/tmp/opencode/rvasm-editor-stack-test.real")
+(rve-load)
+(rve-select-index 4)
+(rve-inspect-line 4)
+(define dbg-stack-snap (entity-get rve-state "debug-snapshot"))
+(rve-test-check (equal? (nth 4 dbg-stack-snap) 4)
+                "Inspector did not stop before stack test halt")
+(rve-test-check (equal? (nth 11 dbg-stack-snap) (list "9" "7"))
+                "Inspector stack snapshot was not top-first")
+(render)
+(file-delete "/tmp/opencode/rvasm-editor-stack-test.real")
 (rvm-debug-stop)
 
 (define (update) nil)

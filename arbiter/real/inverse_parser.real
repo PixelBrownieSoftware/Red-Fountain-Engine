@@ -91,11 +91,33 @@
       (ip-options-refreshed words rules sentence context)
       (error "Inverse parser: sentence is invalid or stale")))
 
+(define (ip-id-member? id ids)
+  (if (null? ids)
+      #f
+      (if (equal? id (car ids))
+          #t
+          (ip-id-member? id (cdr ids)))))
+
+(define (ip-matching-ids rules sentence ids)
+  (if (null? rules)
+      ids
+      (let ((rule (car rules)))
+        (if (and (= (car rule) (length sentence))
+                 (ip-anchors-match? (nth 2 rule) sentence)
+                 (not (ip-id-member? (nth 1 rule) ids)))
+            (ip-matching-ids (cdr rules) sentence
+                             (cons (nth 1 rule) ids))
+            (ip-matching-ids (cdr rules) sentence ids)))))
+
 (define (ip-options-refreshed words rules sentence context)
-  (filter (lambda (word)
-            (and (not (equal? (car word) "@end"))
-                 (ip-allowed? rules sentence context word)))
-          words))
+  (let ((allowed-ids (ip-matching-ids rules sentence nil)))
+    (filter (lambda (word)
+              (and (not (equal? (car word) "@end"))
+                   (ip-id-member? (car word) allowed-ids)
+                   (if (null? (nth 2 word))
+                       #t
+                       ((nth 2 word) sentence context))))
+            words)))
 
 (define (ip-complete? words rules sentence context)
   (if (equal? sentence (ip-refresh words rules sentence context))

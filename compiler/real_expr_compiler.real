@@ -1,10 +1,11 @@
-; Minimal REAL arithmetic-expression compiler.
-; Compiles passive arithmetic expressions and small programs into REAL
-; assembly understood by compiler/rvasm.real.
+; Minimal REAL arithmetic/expression/function compiler.
+; Compiles passive expressions and small programs into REAL assembly understood
+; by compiler/rvasm.real.
 ;
-; Expressions: numbers, variables, unary (- x), variadic (+ - * /).
-; Programs: (define name expr), (set! name expr), (print expr), expressions.
-; Top-level defines become frame locals (enter/stl/ldl/leave).
+; Expressions: numbers, variables, unary (- x), variadic (+ - * /), calls.
+; Programs: (define name expr), (define (name args...) body...), (set! name expr),
+;           (print expr), and expression statements.
+; Top-level variables and function locals use stack frame locals.
 
 (define (rxc-error message)
   (error (string-append "RXC: " message)))
@@ -20,6 +21,16 @@
     ((equal? op '/) 'div)
     (else (rxc-error (string-append "unknown operator: " (write-to-string op))))))
 
+(define (rxc-register-symbol index)
+  (cond
+    ((= index 0) 'r0) ((= index 1) 'r1) ((= index 2) 'r2)
+    ((= index 3) 'r3) ((= index 4) 'r4) ((= index 5) 'r5)
+    ((= index 6) 'r6) ((= index 7) 'r7) ((= index 8) 'r8)
+    ((= index 9) 'r9) ((= index 10) 'r10) ((= index 11) 'r11)
+    ((= index 12) 'r12) ((= index 13) 'r13) ((= index 14) 'r14)
+    ((= index 15) 'r15)
+    (else (rxc-error "too many function arguments (max 16)"))))
+
 (define (rxc-env-find name env)
   (if (null? env)
       nil
@@ -27,10 +38,57 @@
           (nth 1 (car env))
           (rxc-env-find name (cdr env)))))
 
-(define (rxc-emit-chain mnemonic rest code env)
+(define (rxc-function-definition? form)
+  (and (pair? form) (equal? (car form) 'define)
+       (pair? (cdr form)) (pair? (nth 1 form))))
+
+(define (rxc-valid-params? params)
+  (if (null? params) #t
+      (and (symbol? (car params))
+           (not (rxc-param-duplicate? (car params) (cdr params)))
+           (rxc-valid-params? (cdr params)))))
+
+(define (rxc-param-duplicate? name params)
+  (if (null? params) #f
+      (or (equal? name (car params))
+          (rxc-param-duplicate? name (cdr params)))))
+
+(define (rxc-collect-functions forms functions)
+  (if (null? forms)
+      functions
+      (let ((form (car forms)))
+        (if (rxc-function-definition? form)
+            (let* ((signature (nth 1 form))
+                   (name (car signature))
+                   (params (cdr signature))
+                   (body (cdr (cdr form))))
+              (if (not (symbol? name)) (rxc-error "function name must be a symbol"))
+              (if (not (rxc-valid-params? params))
+                  (rxc-error (string-append "invalid parameters for "
+                                            (write-to-string name))))
+              (if (> (length params) 16)
+                  (rxc-error "too many function parameters"))
+              (if (null? body)
+                  (rxc-error (string-append "function has no body: "
+                                            (write-to-string name))))
+              (if (not (null? (rxc-fn-find name functions)))
+                  (rxc-error (string-append "duplicate function: "
+                                            (write-to-string name))))
+              (rxc-collect-functions (cdr forms)
+                (append functions (list (list name params body)))))
+            (rxc-collect-functions (cdr forms) functions)))))
+
+(define (rxc-fn-find name functions)
+  (if (null? functions)
+      nil
+      (if (equal? name (car (car functions)))
+          (car functions)
+          (rxc-fn-find name (cdr functions)))))
+
+(define (rxc-emit-chain mnemonic rest code env functions)
   (if (null? rest)
       code
-      (let ((right (rxc-emit-expr (car rest) env)))
+      (let ((right (rxc-emit-expr (car rest) env functions)))
         (rxc-emit-chain mnemonic (cdr rest)
           (append code
             (list (list 'push 'r0))
@@ -38,9 +96,34 @@
             (list (list 'mov 'r1 'r0)
                   (list 'pop 'r0)
                   (list mnemonic 'r0 'r0 'r1)))
-          env))))
+          env functions))))
 
-(define (rxc-emit-expr expr env)
+(define (rxc-emit-args args env functions code)
+  (if (null? args)
+      code
+      (let ((arg-code (rxc-emit-expr (car args) env functions)))
+        (rxc-emit-args (cdr args) env functions
+          (append code arg-code (list (list 'push 'r0)))))))
+
+(define (rxc-pop-args index code)
+  (if (< index 0)
+      code
+      (rxc-pop-args (- index 1)
+        (append code (list (list 'pop (rxc-register-symbol index)))))))
+
+(define (rxc-emit-call name args env functions)
+  (let ((entry (rxc-fn-find name functions)))
+    (if (null? entry)
+        (rxc-error (string-append "unknown function: " (write-to-string name)))
+        (let ((params (nth 1 entry)))
+          (if (not (= (length params) (length args)))
+              (rxc-error (string-append "wrong argument count for "
+                                        (write-to-string name))))
+          (let* ((args-code (rxc-emit-args args env functions nil))
+                 (pops (rxc-pop-args (- (length args) 1) nil)))
+            (append args-code pops (list (list 'call name))))))))
+
+(define (rxc-emit-expr expr env functions)
   (cond
     ((number? expr)
      (list (list 'lda 'r0 expr)))
@@ -51,7 +134,7 @@
                                      (write-to-string expr)))
            (list (list 'ldl 'r0 slot)))))
     ((and (pair? expr) (equal? (car expr) '-) (= (length expr) 2))
-     (let ((operand (rxc-emit-expr (nth 1 expr) env)))
+     (let ((operand (rxc-emit-expr (nth 1 expr) env functions)))
        (append operand
          (list (list 'push 'r0)
                (list 'lda 'r1 0)
@@ -60,14 +143,16 @@
     ((and (pair? expr) (rxc-binary? (car expr)) (>= (length expr) 3))
      (rxc-emit-chain (rxc-op-mnemonic (car expr))
                      (cdr (cdr expr))
-                     (rxc-emit-expr (nth 1 expr) env)
-                     env))
+                     (rxc-emit-expr (nth 1 expr) env functions)
+                     env functions))
+    ((and (pair? expr) (symbol? (car expr)))
+     (rxc-emit-call (car expr) (cdr expr) env functions))
     (else
      (rxc-error (string-append "unsupported expression: "
                                (write-to-string expr))))))
 
 (define (rxc-emit-into expr)
-  (rxc-emit-expr expr nil))
+  (rxc-emit-expr expr nil nil))
 
 (define (rxc-compile expr)
   (let ((body (rxc-emit-into expr)))
@@ -81,27 +166,37 @@
 (define (rxc-statement? form kind)
   (and (pair? form) (equal? (car form) kind)))
 
+(define (rxc-value-define? form)
+  (and (rxc-statement? form 'define)
+       (pair? (cdr form))
+       (symbol? (nth 1 form))))
+
 (define (rxc-count-defines forms)
   (if (null? forms)
       0
-      (+ (if (rxc-statement? (car forms) 'define) 1 0)
+      (+ (if (rxc-value-define? (car forms)) 1 0)
          (rxc-count-defines (cdr forms)))))
 
-(define (rxc-emit-program forms env next-slot)
+(define (rxc-emit-forms forms env next-slot functions allow-functions)
   (if (null? forms)
       (list nil env next-slot)
       (let ((form (car forms)))
         (cond
-          ((rxc-statement? form 'define)
-           (if (not (and (= (length form) 3) (symbol? (nth 1 form))))
+          ((rxc-function-definition? form)
+           (if (not allow-functions)
+               (rxc-error "nested function definitions are not supported yet"))
+           (rxc-emit-forms (cdr forms) env next-slot functions allow-functions))
+          ((rxc-value-define? form)
+           (if (not (= (length form) 3))
                (rxc-error "define expects (define name expression)"))
            (let ((name (nth 1 form)))
              (if (not (null? (rxc-env-find name env)))
                  (rxc-error (string-append "duplicate variable: "
                                            (write-to-string name))))
-             (let ((code (rxc-emit-expr (nth 2 form) env)))
+             (let ((code (rxc-emit-expr (nth 2 form) env functions)))
                (let* ((env2 (append env (list (list name next-slot))))
-                      (rest (rxc-emit-program (cdr forms) env2 (+ next-slot 1))))
+                      (rest (rxc-emit-forms (cdr forms) env2 (+ next-slot 1)
+                                            functions allow-functions)))
                  (list (append code (list (list 'stl next-slot 'r0))
                                (nth 0 rest))
                        (nth 1 rest) (nth 2 rest))))))
@@ -112,32 +207,74 @@
              (if (null? slot)
                  (rxc-error (string-append "unknown variable: "
                                            (write-to-string (nth 1 form)))))
-             (let ((code (rxc-emit-expr (nth 2 form) env)))
-               (let ((rest (rxc-emit-program (cdr forms) env next-slot)))
+             (let ((code (rxc-emit-expr (nth 2 form) env functions)))
+               (let ((rest (rxc-emit-forms (cdr forms) env next-slot
+                                           functions allow-functions)))
                  (list (append code (list (list 'stl slot 'r0)) (nth 0 rest))
                        (nth 1 rest) (nth 2 rest))))))
           ((rxc-statement? form 'print)
            (if (not (= (length form) 2))
                (rxc-error "print expects (print expression)"))
-           (let ((code (rxc-emit-expr (nth 1 form) env)))
-             (let ((rest (rxc-emit-program (cdr forms) env next-slot)))
+           (let ((code (rxc-emit-expr (nth 1 form) env functions)))
+             (let ((rest (rxc-emit-forms (cdr forms) env next-slot
+                                         functions allow-functions)))
                (list (append code (list (list 'print 'r0)) (nth 0 rest))
                      (nth 1 rest) (nth 2 rest)))))
           (else
-           (let ((code (rxc-emit-expr form env)))
-             (let ((rest (rxc-emit-program (cdr forms) env next-slot)))
+           (let ((code (rxc-emit-expr form env functions)))
+             (let ((rest (rxc-emit-forms (cdr forms) env next-slot
+                                         functions allow-functions)))
                (list (append code (nth 0 rest))
                      (nth 1 rest) (nth 2 rest)))))))))
+
+(define (rxc-bind-params params index)
+  (if (null? params) nil
+      (cons (list (car params) index)
+            (rxc-bind-params (cdr params) (+ index 1)))))
+
+(define (rxc-store-params params index code)
+  (if (null? params)
+      code
+      (rxc-store-params (cdr params) (+ index 1)
+        (append code
+          (list (list 'stl index (rxc-register-symbol index)))))))
+
+(define (rxc-emit-function entry functions)
+  (let* ((name (car entry))
+         (params (nth 1 entry))
+         (body (nth 2 entry))
+         (arity (length params))
+         (slots (+ arity (rxc-count-defines body)))
+         (env (rxc-bind-params params 0))
+         (compiled (rxc-emit-forms body env arity functions #f))
+         (body-code (nth 0 compiled)))
+    (append
+      (list (list 'label name)
+            (list 'enter slots))
+      (rxc-store-params params 0 nil)
+      body-code
+      (list (list 'leave)
+            (list 'ret)))))
 
 (define (rxc-compile-program forms)
   (if (not (or (null? forms) (pair? forms)))
       (rxc-error "program must be a list of forms"))
-  (let* ((slots (rxc-count-defines forms))
-         (compiled (rxc-emit-program forms nil 0))
-         (body (nth 0 compiled)))
+  (let* ((functions (rxc-collect-functions forms nil))
+         (slots (rxc-count-defines forms))
+         (compiled (rxc-emit-forms forms nil 0 functions #t))
+         (main-body (nth 0 compiled))
+         (function-code (rxc-compile-functions functions functions nil)))
     (cons 'asm
       (append
         (if (> slots 0) (list (list 'enter slots)) nil)
-        body
+        main-body
         (if (> slots 0) (list (list 'leave)) nil)
-        (list (list 'halt))))))
+        (list (list 'halt))
+        function-code))))
+
+(define (rxc-compile-functions functions all-functions code)
+  (if (null? functions)
+      code
+      (rxc-compile-functions
+        (cdr functions) all-functions
+        (append code (rxc-emit-function (car functions) all-functions)))))

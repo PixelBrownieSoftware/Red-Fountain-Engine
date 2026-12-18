@@ -58,6 +58,50 @@
   (equal? (rvm-run (rvasm-assemble variable-program2)) (list 10))
   "Second variable program produced wrong output")
 
+; Functions: parameters, locals, nested calls and return values in r0.
+(define function-program
+  (rxc-compile-program
+    '((define (square x) (* x x))
+      (define (sum-squares a b) (+ (square a) (square b)))
+      (define (mix a b)
+        (define t (+ a b))
+        (+ (square t) a))
+      (define (inc-twice x)
+        (set! x (+ x 1))
+        (set! x (+ x 1))
+        x)
+      (print (sum-squares 3 4))
+      (print (mix 2 3))
+      (print (inc-twice 5)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble function-program)) (list 25 27 7))
+  "Function/call program produced wrong output")
+
+; Calls before definitions and zero-argument functions.
+(define function-program2
+  (rxc-compile-program
+    '((print (twice (base)))
+      (define (base) 11)
+      (define (twice x) (+ x x)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble function-program2)) (list 22))
+  "Forward function calls produced wrong output")
+
+; Bad function uses must fail at compile time.
+(let ((bad (try-eval '(rxc-compile-program ((define (f x) x) (f 1 2))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Wrong argument count was accepted"))
+(let ((bad (try-eval '(rxc-compile-program ((print (missing 1)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Unknown function call was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f x) (define (g y) y) x))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Nested function definition was accepted"))
+(let ((bad (try-eval '(rxc-compile-program ((define (f x x) x))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Duplicate function parameter was accepted"))
+
 ; Unknown variables must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program ((print nope))))))
   (rxc-test-check (equal? (nth 0 bad) #f)

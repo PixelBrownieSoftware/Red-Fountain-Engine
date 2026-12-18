@@ -11,6 +11,7 @@
 (define (dbg-regs snapshot) (nth 8 snapshot))
 (define (dbg-memory snapshot) (nth 9 snapshot))
 (define (dbg-output snapshot) (nth 10 snapshot))
+(define (dbg-stack snapshot) (nth 11 snapshot))
 (define (dbg-reg snapshot index) (nth index (nth 8 snapshot)))
 
 (define debug-program
@@ -20,6 +21,7 @@
 (dbg-check (equal? (dbg-line snap0) 0) "Initial debug line was not 0")
 (dbg-check (= (dbg-steps snap0) 0) "Initial step count was not 0")
 (dbg-check (equal? (dbg-reg snap0 0) "nil") "Initial r0 was not nil")
+(dbg-check (equal? (dbg-stack snap0) nil) "Initial data stack was not empty")
 
 (define snap2 (rvm-debug-to-line 2))
 (dbg-check (equal? (dbg-line snap2) 2) "to-line did not stop before line 2")
@@ -43,6 +45,44 @@
 (define snap-print (rvm-debug-to-line 11))
 (dbg-check (equal? (dbg-output snap-print) (list "5"))
            "Debug output after print line was wrong")
+
+; Data stack snapshots are top-first and include frame locals.
+(define stack-debug-program
+  (rvasm-assemble
+    (list 'asm
+      (list 'lda 'r0 7)
+      (list 'push 'r0)
+      (list 'lda 'r1 9)
+      (list 'push 'r1)
+      (list 'pop 'r2)
+      (list 'pop 'r3)
+      (list 'halt))))
+(rvm-debug-start stack-debug-program)
+(define snap-stack (rvm-debug-to-line 4))
+(dbg-check (equal? (dbg-stack snap-stack) (list "9" "7"))
+           "Data stack snapshot was not top-first")
+(define snap-popped (rvm-debug-to-line 5))
+(dbg-check (equal? (dbg-reg snap-popped 2) "9")
+           "Stack pop did not restore r2")
+(dbg-check (equal? (dbg-stack snap-popped) (list "7"))
+           "Data stack snapshot after first pop was wrong")
+
+(define frame-debug-program
+  (rvasm-assemble
+    (list 'asm
+      (list 'lda 'r0 5)
+      (list 'enter 2)
+      (list 'stl 0 'r0)
+      (list 'push 'r0)
+      (list 'leave)
+      (list 'halt))))
+(rvm-debug-start frame-debug-program)
+(define snap-frame (rvm-debug-to-line 4))
+(dbg-check (equal? (dbg-stack snap-frame) (list "5" "nil" "5"))
+           "Frame locals were not included in the data stack snapshot")
+(define snap-left (rvm-debug-to-line 5))
+(dbg-check (equal? (dbg-stack snap-left) nil)
+           "leave did not clear the frame locals from the snapshot")
 
 (define zero-program
   (rvasm-assemble

@@ -679,6 +679,13 @@ static lisp_value *vm_machine_snapshot(VmMachine *m) {
         lisp_value *str = lisp_string(text);
         vm_list_prepend(&registers, str);
     }
+    lisp_value *stack = lisp_nil();
+    for (size_t i = 0; i < m->data_stack.count; i++) {
+        lisp_value *value = m->data_stack.values[i];
+        char *text = lisp_write(value ? value : lisp_nil());
+        lisp_value *str = lisp_string(text);
+        vm_list_prepend(&stack, str);
+    }
     lisp_value *error = lisp_string(m->error ? m->error_message : "");
     lisp_value *steps = lisp_number((double)m->steps);
     lisp_value *last_line = lisp_number((double)m->last_line);
@@ -689,6 +696,7 @@ static lisp_value *vm_machine_snapshot(VmMachine *m) {
     lisp_value *started = lisp_bool(true);
 
     lisp_value *result = lisp_nil();
+    vm_list_prepend(&result, stack);
     vm_list_prepend(&result, output);
     vm_list_prepend(&result, memory);
     vm_list_prepend(&result, registers);

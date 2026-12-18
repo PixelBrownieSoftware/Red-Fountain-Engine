@@ -1670,6 +1670,14 @@
   (if (or (<= count 0) (null? pairs)) pairs
       (rve-memory-drop (cdr pairs) (- count 1))))
 
+(define (rve-draw-stack-row items x y index)
+  (if (null? items) nil
+      (let ((value (car items)))
+        (renderer-draw-text
+          (string-append "#" (write-to-string index) " = " (string-take value 19))
+          x y 220 230 246 255 0.66)
+        (rve-draw-stack-row (cdr items) x (+ y 17) (+ index 1)))))
+
 (define (rve-draw-debug-snapshot)
   (let ((snap (entity-get rve-state "debug-snapshot")))
     (if (null? snap)
@@ -1677,7 +1685,8 @@
                        822 184 400 56 "left" 0.72)
         (let ((ok (nth 2 snap)) (halted (nth 3 snap)) (line (nth 4 snap))
               (last-line (nth 5 snap)) (steps (nth 6 snap)) (error (nth 7 snap))
-              (regs (nth 8 snap)) (memory (nth 9 snap)) (output (nth 10 snap)))
+              (regs (nth 8 snap)) (memory (nth 9 snap)) (output (nth 10 snap))
+              (stack (nth 11 snap)))
           (let ((summary
                   (if (not (equal? ok #t))
                       (string-append "Error: " error)
@@ -1697,24 +1706,36 @@
                                822 214 400 24 "left" 0.7))
             (align-left 822 246 "Registers" 0.8)
             (rve-draw-registers snap)
-            (align-left 822 422 "Memory (set cells)" 0.8)
-            (let ((shown (rve-memory-take memory 10))
-                  (left (rve-memory-take memory 5))
-                  (right (rve-memory-drop memory 5)))
+            (align-left 822 416 "Memory (set cells)" 0.8)
+            (let ((left (rve-memory-take memory 4))
+                  (right (rve-memory-take (rve-memory-drop memory 4) 4)))
               (if (null? memory)
-                  (renderer-draw-text "(none)" 822 448 105 114 130 255 0.68)
+                  (renderer-draw-text "(none)" 822 436 105 114 130 255 0.68)
                   (begin
-                    (rve-draw-memory-row left 822 448)
-                    (rve-draw-memory-row right 1022 448)
-                    (if (> (length memory) 10)
+                    (rve-draw-memory-row left 822 436)
+                    (rve-draw-memory-row right 1022 436)
+                    (if (> (length memory) 8)
                         (renderer-draw-text
-                          (string-append "+" (write-to-string (- (length memory) 10)) " more")
-                          822 568 180 190 205 255 0.65)
+                          (string-append "+" (write-to-string (- (length memory) 8)) " more")
+                          822 500 180 190 205 255 0.65)
                         nil))))
-            (align-left 822 590 "Output" 0.8)
+            (align-left 822 516 "Stack (top = #0)" 0.8)
+            (let ((stack-left (rve-memory-take stack 4))
+                  (stack-right (rve-memory-take (rve-memory-drop stack 4) 4)))
+              (if (null? stack)
+                  (renderer-draw-text "(empty)" 822 536 105 114 130 255 0.68)
+                  (begin
+                    (rve-draw-stack-row stack-left 822 536 0)
+                    (rve-draw-stack-row stack-right 1022 536 4)
+                    (if (> (length stack) 8)
+                        (renderer-draw-text
+                          (string-append "+" (write-to-string (- (length stack) 8)) " more")
+                          822 600 180 190 205 255 0.65)
+                        nil))))
+            (align-left 822 614 "Output" 0.8)
             (draw-text-box
               (if (null? output) "(none)" (string-take (rve-join-output output " ") 90))
-              822 612 400 34 "left" 0.7))))))
+              822 634 400 44 "left" 0.7))))))
 
 (define (render)
   (renderer-clear 16 18 24 255)

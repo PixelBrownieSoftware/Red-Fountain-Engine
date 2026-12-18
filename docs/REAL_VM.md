@@ -19,7 +19,8 @@ Each instruction word is a 32-bit unsigned integer:
 [31:24] opcode   [23:16] a   [15:8] b   [7:0] c
 ```
 
-Constants live in the `consts` table. `rvm-run` executes a program, prints
+Constants live in the `consts` table. The assembler also emits a `(lines (...))`
+word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 `print` output, and returns a list of the printed values (useful for tests).
 
 ## Instructions
@@ -103,9 +104,12 @@ editor**. It edits the active `(asm ...)` `.real` source file (default
 parser, validates every line with `rvasm-assemble`, and can assemble/run the
 whole source on the VM. **New file** clears the editor and path field so a new
 `examples/asm/*.real` file can be written; Save/Reload add `.real` when omitted
-and default bare names into `examples/asm/`. The bidirectional-memory and
-register preview remain future work; the editor currently shows printed VM
-output and assembler status.
+and default bare names into `examples/asm/`. **Load** opens a picker of
+`examples/asm/*.real` files while the path field still accepts typed paths.
+The far-right **Registers & memory** inspector shows register values, set
+memory cells, the data stack (top first, including frame locals) and printed
+output. Clicking a line positions the VM before that line; **Debug**,
+**Continue** and **Reset** single-step execution.
 
 ## Frames and pointer-style memory
 
@@ -152,12 +156,14 @@ Each returns an `rvm-snapshot` list:
 
 ```text
 (rvm-snapshot started ok halted line last-line steps error
-              registers memory output)
+              registers memory output stack)
 ```
 
 - `registers`: 16 display strings for `r0`..`r15`
 - `memory`: list of `(address "value")` for non-nil cells
 - `output`: printed values so far
+- `stack`: display strings for the data stack, top first. Current frame locals
+  allocated by `enter` are included in stack order; an empty stack is `nil`.
 - `line` is the next source line (mapped from a `(lines ...)` table emitted
   by the assembler); `last-line` is the instruction just executed
 - `rvm-debug-to-line` runs from the start and stops before the requested source
@@ -165,12 +171,18 @@ Each returns an `rvm-snapshot` list:
 
 The visual editor uses this for its far-right inspector: clicking a line shows
 the state before that line executes, and **Debug / Continue / Reset** provide
-single-step execution with `Continue` advancing one instruction.
+single-step execution with `Continue` advancing one instruction. Stack entries
+are displayed top-first (`#0` is the top of the stack).
 
 ## Minimal REAL expression compiler
 
-`compiler/real_expr_compiler.real` compiles nested arithmetic expressions
-(numbers, unary `-`, variadic `+ - * /`) into this assembly. It uses `r0`/`r1`
+`compiler/real_expr_compiler.real` compiles a growing subset of REAL:
+
+- expressions: numbers, variables, unary `-`, variadic `+ - * /`, and calls;
+- program forms: `(define name expr)`, `(define (name args...) body...)`,
+  `(set! name expr)`, `(print expr)` and expression statements.
+
+`rxc-compile` handles a single expression into this assembly, uses `r0`/`r1`
 for expression values and the hybrid data stack for temporaries, leaves the
 result in `r0`, prints it and halts:
 
@@ -180,25 +192,50 @@ result in `r0`, prints it and halts:
 (rvm-run (rvasm-assemble (rxc-compile '(+ 2 (* 3 4)))))
 ```
 
-`tests/real_expr_compiler_test.real` differential-tests compiled output against
-C-interpreter evaluation. `rxc-compile-program` also supports sequential
-program forms `(define name expr)`, `(set! name expr)` and `(print expr)`; top-level
-variables live in frame local slots allocated with `enter`/`stl`/`ldl`/`leave`.
-Example:
+`rxc-compile-program` supports sequential top-level variables, assignments and
+top-level functions. Top-level and function-local `define` variables live in
+frame local slots allocated with `enter`/`stl`/`ldl`/`leave`.
 
 ```lisp
 (rxc-compile-program
-  '((define x 10)
-    (define y 32)
-    (set! x (+ x y))
-    (print x)))
+  '((define (square x) (* x x))
+    (define (sum-squares a b) (+ (square a) (square b)))
+    (define (mix a b)
+      (define t (+ a b))
+      (+ (square t) a))
+    (print (sum-squares 3 4))
+    (print (mix 2 3))))
 ```
+
+Calling convention:
+
+- Arguments are evaluated left to right and pushed on the data stack.
+- The caller pops them into `r0`..`rN-1` and executes `(call name)`.
+- The callee starts with `(enter slots)` and stores its parameters into local
+  slots with `stl`; its body leaves the return value in `r0`, then executes
+  `(leave)` and `(ret)`.
+- Calls may appear before the function definition; all top-level functions are
+  collected before code generation and emitted after the main `halt`.
+- Functions see their parameters and their own local `define`s. Top-level
+  variables are main-frame locals and are not visible inside functions unless
+  passed as arguments.
+- Compile-time errors cover duplicate/unknown functions, wrong argument
+  counts, duplicate parameters/locals, unknown variables and nested function
+  definitions.
+
+`tests/real_expr_compiler_test.real` differential-tests compiled arithmetic
+expressions against C-interpreter evaluation and checks programs with
+variables, assignment, printing, locals and nested/forward/zero-argument calls.
 
 ## Scope and next steps
 
-Current v0 supports registers, arithmetic, print, halt and a tiny 256-cell
-memory. Values are existing REAL values (numbers use double precision).
-Not yet implemented: labels/branches, calls/returns, closures, strings/lists
-operations, heap objects, source locations and optimized register allocation.
-Keep opcode numbers and encoding versioned; add instructions only when
-exercised by tests.
+The VM currently supports registers, arithmetic, print, halt, labels and
+branches, conditional branches, direct memory cells, indirect `ldr`/`str`
+addressing, `push`/`pop`, `call`/`ret`, frames/locals and debugger stepping.
+Values are existing REAL values (numbers use double precision).
+
+The compiler subset does not yet implement conditionals/comparisons/booleans,
+top-level/global access inside functions, nested functions/lambdas/closures,
+strings/lists, heap objects/GC integration, source-located compiler errors or
+optimized register allocation. Keep opcode numbers and encoding versioned; add
+instructions only when exercised by tests.
