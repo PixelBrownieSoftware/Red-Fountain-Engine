@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 5)
+  (version 6)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -79,12 +79,20 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 49 | `(append Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | concatenate proper lists Ra and Rb |
 | 50 | `(reverse Rd Ra)` | `a=Rd`, `b=Ra` | reverse proper list Ra |
 | 51 | `(splitlines Rd Rs)` | `a=Rd`, `b=Rs` | split string Rs on newlines into a list |
+| 52 | `(tostring Rd Ra)` | `a=Rd`, `b=Ra` | convert value Ra to its display string |
+| 53 | `(gensym Rd Rs)` | `a=Rd`, `b=Rs` | fresh symbol with string prefix Rs |
+| 54 | `(raise Rs)` | `a=Rs` | raise a VM error with message/value Rs |
+| 55 | `(location Rd Ra)` | `a=Rd`, `b=Ra` | `(line column)` of Ra, or nil |
+| 56 | `(numberp Rd Ra)` | `a=Rd`, `b=Ra` | Rd = #t when Ra is a number |
+| 57 | `(stringp Rd Ra)` | `a=Rd`, `b=Ra` | Rd = #t when Ra is a string |
+| 58 | `(symbolp Rd Ra)` | `a=Rd`, `b=Ra` | Rd = #t when Ra is a symbol |
 
 Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
 closure calls; version 4 added `eq`/`equal`; version 5 added strings/lists
-operations. Older binaries reject new bytecode cleanly as an unsupported
-version. After rebuilding the C VM, close and relaunch any running
-launcher/game process — hot reload replaces REAL files, not the running C VM.
+operations; version 6 added runtime meta operations for compiled compilers.
+Older binaries reject new bytecode cleanly as an unsupported version. After
+rebuilding the C VM, close and relaunch any running launcher/game process —
+hot reload replaces REAL files, not the running C VM.
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
@@ -237,7 +245,10 @@ Core heap/GC-backed string and list operations are compiled directly to VM
 opcodes: `string-append`, `string-byte-length`, `string-byte-take`,
 `string-byte-drop`, `string-split-lines`, `list`, `cons`, `car`, `cdr`,
 `null?`, `pair?`, `length`, `nth`, `append` and `reverse`. Values are existing
-REAL GC-managed values (strings, cons lists, cells and closures).
+REAL GC-managed values (strings, cons lists, cells and closures). Quoted data
+(`quote`) compiles to a constant load, and runtime meta operations used by the
+compiler itself are available: `write-to-string`, `gensym`, `error`,
+`value-location`, `number?`, `string?` and `symbol?`.
 
 Compile errors raised while compiling forms parsed by `read-all` include source
 line and column information (`... at line N, column M`). Code generation also
@@ -333,13 +344,14 @@ cells, indirect `ldr`/`str` addressing, `push`/`pop`, `call`/`ret`, mutable
 cells, closures/indirect calls, frames/locals and debugger stepping. Values
 are existing REAL values (numbers use double precision; booleans are `#t`/`#f`).
 
-The shortlist compiler items are now implemented: lambdas/closures with shared
-captured cells, recursive local functions, higher-order calls, first-class
-top-level function values, `letrec` mutual recursion, strings, scalar and
-structural equality, core string/list operations on GC-managed values,
-source-located compiler errors and simple-operand codegen fast paths. Larger
-remaining work is the self-hosting phase (compiling the compiler itself and
-checking a fixed point against the C interpreter), a richer standard library
-(`map`/`filter` and more string/list helpers), macro support in the compiler
-subset and a more ambitious register allocator/optimizer. Keep opcode numbers
-and encoding versioned; add instructions only when exercised by tests.
+The shortlist compiler items are implemented and the self-hosting language
+subset now includes `quote`, runtime meta operations (`write-to-string`,
+`gensym`, `error`, `value-location`, type predicates) and a writer-independent
+compiler core (`map` removed from the compiler source in favor of a recursive
+helper). `tests/real_selfhost_test.real` compiles the compiler with itself
+(stage-1 bytecode), compares stage-1 output to stage-0 output, and executes
+stage-1-compiled simple and recursive programs. Remaining larger work is the
+full stage2 fixed point/self-hosted assembler, the optional richer library
+(`map`/`filter` and more helpers), macros/quasiquote in the compiler subset and
+a more ambitious register allocator/optimizer. Keep opcode numbers and encoding
+versioned; add instructions only when exercised by tests.

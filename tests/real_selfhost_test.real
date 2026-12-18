@@ -1,0 +1,37 @@
+; Stage-1 self-hosting check: compile the compiler with itself and run it.
+(load-file "compiler/rvasm.real")
+(load-file "compiler/real_expr_compiler.real")
+
+(define (selfhost-check condition message)
+  (if condition #t (error message)))
+
+(define compiler-source-forms
+  (read-all (file-read "compiler/real_expr_compiler.real")))
+
+(define selfhost-harness
+  '((print (rxc-compile-program '((print (+ 2 3)))))
+    (print (rxc-compile-program
+             '((define (fact n)
+                 (if (<= n 1) 1 (* n (fact (- n 1)))))
+               (print (fact 5)))))))
+
+(define stage1-assembly
+  (rxc-compile-program (append compiler-source-forms selfhost-harness)))
+(define stage1-bytecode (rvasm-assemble stage1-assembly))
+(define stage1-results (rvm-run stage1-bytecode))
+
+(selfhost-check (equal? (length stage1-results) 2)
+                "Stage-1 compiler did not return both compiled programs")
+(define simple-assembly (nth 0 stage1-results))
+(define factorial-assembly (nth 1 stage1-results))
+(define stage0-simple-assembly
+  (rxc-compile-program '((print (+ 2 3)))))
+
+(selfhost-check (equal? simple-assembly stage0-simple-assembly)
+                "Stage-1 and stage-0 output differed for simple program")
+(selfhost-check (equal? (rvm-run (rvasm-assemble simple-assembly)) (list 5))
+                "Stage-1 compiled simple program produced wrong output")
+(selfhost-check (equal? (rvm-run (rvasm-assemble factorial-assembly)) (list 120))
+                "Stage-1 compiled recursive program produced wrong output")
+
+(define (update) nil)

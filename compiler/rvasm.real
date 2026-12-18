@@ -10,7 +10,7 @@
 ;     (print r0)
 ;     (blt r0 r5 loop)  ; branch if r0 < r5
 ;     (halt))
-; Bytecode shape: (rvm-code (version 5) (words (...)) (consts (...)))
+; Bytecode shape: (rvm-code (version 6) (words (...)) (consts (...)))
 ; Instruction word: (opcode << 24) | (a << 16) | (b << 8) | c.
 ; Jumps and branches emit a second word containing the absolute target index.
 
@@ -71,7 +71,14 @@
     (list 'nth "(nth Rd Ri Rl)" "Load index Ri from list Rl into Rd (nil if out of range).")
     (list 'append "(append Rd Ra Rb)" "Concatenate proper lists Ra and Rb into Rd.")
     (list 'reverse "(reverse Rd Ra)" "Reverse proper list Ra into Rd.")
-    (list 'splitlines "(splitlines Rd Rs)" "Split string Rs on newlines into a list in Rd.")))
+    (list 'splitlines "(splitlines Rd Rs)" "Split string Rs on newlines into a list in Rd.")
+    (list 'tostring "(tostring Rd Ra)" "Convert value Ra to its display string in Rd.")
+    (list 'gensym "(gensym Rd Rs)" "Create a fresh symbol using string prefix Rs in Rd.")
+    (list 'raise "(raise Rs)" "Raise a VM error with value/message Rs.")
+    (list 'location "(location Rd Ra)" "Store source location (line column) of Ra in Rd, or nil.")
+    (list 'numberp "(numberp Rd Ra)" "Rd = #t when Ra is a number.")
+    (list 'stringp "(stringp Rd Ra)" "Rd = #t when Ra is a string.")
+    (list 'symbolp "(symbolp Rd Ra)" "Rd = #t when Ra is a symbol.")))
 
 (define (rvasm-doc-find docs mnemonic)
   (if (null? docs)
@@ -175,6 +182,13 @@
     ((equal? op 'append) 49)
     ((equal? op 'reverse) 50)
     ((equal? op 'splitlines) 51)
+    ((equal? op 'tostring) 52)
+    ((equal? op 'gensym) 53)
+    ((equal? op 'raise) 54)
+    ((equal? op 'location) 55)
+    ((equal? op 'numberp) 56)
+    ((equal? op 'stringp) 57)
+    ((equal? op 'symbolp) 58)
     (else (rvasm-error (string-append "unknown instruction: "
                                       (write-to-string op))))))
 
@@ -231,8 +245,13 @@
        1)
       ((or (equal? op 'strlen) (equal? op 'car) (equal? op 'cdr)
            (equal? op 'nullp) (equal? op 'pairp) (equal? op 'length)
-           (equal? op 'reverse) (equal? op 'splitlines))
+           (equal? op 'reverse) (equal? op 'splitlines)
+           (equal? op 'tostring) (equal? op 'gensym) (equal? op 'location)
+           (equal? op 'numberp) (equal? op 'stringp) (equal? op 'symbolp))
        (rvasm-check-length instr 3)
+       1)
+      ((equal? op 'raise)
+       (rvasm-check-length instr 2)
        1)
       ((or (equal? op 'beq) (equal? op 'bne) (equal? op 'blt)
            (equal? op 'bgt) (equal? op 'ble) (equal? op 'bge))
@@ -460,11 +479,18 @@
              consts))
       ((or (equal? op 'strlen) (equal? op 'car) (equal? op 'cdr)
            (equal? op 'nullp) (equal? op 'pairp) (equal? op 'length)
-           (equal? op 'reverse) (equal? op 'splitlines))
+           (equal? op 'reverse) (equal? op 'splitlines)
+           (equal? op 'tostring) (equal? op 'gensym) (equal? op 'location)
+           (equal? op 'numberp) (equal? op 'stringp) (equal? op 'symbolp))
        (rvasm-check-length instr 3)
        (list (list (rvasm-word (rvasm-opcode op)
                                (rvasm-register (nth 1 instr))
                                (rvasm-register (nth 2 instr)) 0))
+             consts))
+      ((equal? op 'raise)
+       (rvasm-check-length instr 2)
+       (list (list (rvasm-word (rvasm-opcode 'raise)
+                               (rvasm-register (nth 1 instr)) 0 0))
              consts))
       ((equal? op 'closure)
        (if (< (length instr) 3)
@@ -505,30 +531,36 @@
              consts))
       (else (rvasm-opcode op)))))
 
-(define (rvasm-encode-all instructions labels consts total-words)
+(define (rvasm-encode-all instructions labels consts total-words reversed-words)
   (if (null? instructions)
-      (list nil consts)
+      (list (reverse reversed-words) consts)
       (let ((instr (car instructions)))
         (if (rvasm-label-form? instr)
-            (rvasm-encode-all (cdr instructions) labels consts total-words)
-            (let* ((encoded (rvasm-encode-instruction instr labels consts total-words))
-                   (rest (rvasm-encode-all (cdr instructions) labels
-                                           (nth 1 encoded) total-words)))
-              (list (append (nth 0 encoded) (nth 0 rest))
-                    (nth 1 rest)))))))
+            (rvasm-encode-all (cdr instructions) labels consts total-words
+                              reversed-words)
+            (let ((encoded (rvasm-encode-instruction instr labels consts total-words)))
+              (rvasm-encode-all (cdr instructions) labels
+                                (nth 1 encoded) total-words
+                                (append (reverse (nth 0 encoded))
+                                        reversed-words)))))))
 
 (define (rvasm-repeat value count)
   (if (<= count 0) nil
       (cons value (rvasm-repeat value (- count 1)))))
 
-(define (rvasm-build-line-map instructions line-number)
+(define (rvasm-build-line-map-acc instructions line-number acc)
   (if (null? instructions)
-      nil
+      (reverse acc)
       (let ((instr (car instructions)))
         (if (rvasm-label-form? instr)
-            (rvasm-build-line-map (cdr instructions) (+ line-number 1))
-            (append (rvasm-repeat line-number (rvasm-instruction-size instr))
-                    (rvasm-build-line-map (cdr instructions) (+ line-number 1)))))))
+            (rvasm-build-line-map-acc (cdr instructions) (+ line-number 1) acc)
+            (rvasm-build-line-map-acc (cdr instructions) (+ line-number 1)
+              (append (reverse
+                        (rvasm-repeat line-number (rvasm-instruction-size instr)))
+                      acc))))))
+
+(define (rvasm-build-line-map instructions line-number)
+  (rvasm-build-line-map-acc instructions line-number nil))
 
 (define (rvasm-assemble program)
   (if (not (and (pair? program) (equal? (car program) 'asm)))
@@ -536,9 +568,9 @@
   (let* ((first (rvasm-first-pass (cdr program) 0 nil))
          (labels (nth 0 first))
          (total-words (nth 1 first))
-         (encoded (rvasm-encode-all (cdr program) labels nil total-words)))
+         (encoded (rvasm-encode-all (cdr program) labels nil total-words nil)))
     (list 'rvm-code
-          (list 'version 5)
+          (list 'version 6)
           (list 'words (nth 0 encoded))
           (list 'consts (nth 1 encoded))
           (list 'lines (rvasm-build-line-map (cdr program) 0)))))

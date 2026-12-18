@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 5) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 6) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -296,6 +296,35 @@
   "String/list opcodes produced wrong output")
 (rvasm-test-check (not (null? (rvasm-doc 'strcat))) "strcat opcode docs missing")
 (rvasm-test-check (not (null? (rvasm-doc 'cons))) "cons opcode docs missing")
+
+; Runtime meta opcodes for compiled compilers: tostring, gensym, predicates, raise.
+(define meta-program
+  (list 'asm
+    (list 'lda 'r0 'abc)
+    (list 'tostring 'r1 'r0)
+    (list 'print 'r1)
+    (list 'lda 'r0 "pre")
+    (list 'gensym 'r2 'r0)
+    (list 'symbolp 'r3 'r2)
+    (list 'print 'r3)
+    (list 'lda 'r0 5)
+    (list 'numberp 'r3 'r0)
+    (list 'print 'r3)
+    (list 'stringp 'r3 'r1)
+    (list 'print 'r3)
+    (list 'halt)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble meta-program))
+          (list "abc" #t #t #t))
+  "Meta runtime opcodes produced wrong output")
+(let ((bad (try-eval
+             (list 'rvm-run
+                   (list 'quote
+                     (rvasm-assemble
+                       (list 'asm (list 'lda 'r0 "boom")
+                                    (list 'raise 'r0))))))))
+  (rvasm-test-check (equal? (nth 0 bad) #f)
+                    "raise opcode did not fail"))
 
 ; Unknown labels must fail at assembly time.
 (let ((bad-label

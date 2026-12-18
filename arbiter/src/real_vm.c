@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 5
+#define RVM_VERSION 6
 
 enum {
     RVM_OP_HALT = 0,
@@ -62,6 +62,13 @@ enum {
     RVM_OP_APPEND = 49,
     RVM_OP_REVERSE = 50,
     RVM_OP_SPLITLINES = 51,
+    RVM_OP_TOSTRING = 52,
+    RVM_OP_GENSYM = 53,
+    RVM_OP_RAISE = 54,
+    RVM_OP_LOCATION = 55,
+    RVM_OP_NUMBERP = 56,
+    RVM_OP_STRINGP = 57,
+    RVM_OP_SYMBOLP = 58,
 };
 
 typedef struct {
@@ -108,6 +115,7 @@ typedef struct {
     size_t ip;
     size_t steps;
     int32_t last_line;
+    unsigned long gensym_counter;
     bool halted;
     bool error;
     bool print_stdout;
@@ -423,6 +431,7 @@ static void vm_machine_release_state(VmMachine *m) {
     m->ip = 0;
     m->steps = 0;
     m->last_line = -1;
+    m->gensym_counter = 0;
     m->halted = false;
     m->error = false;
     m->error_message[0] = '\0';
@@ -1115,6 +1124,89 @@ static bool vm_step(VmMachine *m) {
                 vm_set_value(&m->registers[a], result);
                 lisp_release(&result);
             }
+        }
+    } else if (op == RVM_OP_TOSTRING) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            char *text = lisp_write(m->registers[b]);
+            lisp_value *result = lisp_string(text ? text : "nil");
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_GENSYM) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (m->registers[b] && m->registers[b]->type != LISP_STRING &&
+                   m->registers[b]->type != LISP_NIL) {
+            vm_set_error(m, "rvm: gensym prefix must be a string");
+            ok = false;
+        } else {
+            const char *prefix = (m->registers[b] && m->registers[b]->type == LISP_STRING)
+                                     ? m->registers[b]->data.string : "g";
+            size_t prefix_len = strlen(prefix);
+            char *name = malloc(prefix_len + 32);
+            if (!name) {
+                vm_set_error(m, "rvm: out of memory creating gensym");
+                ok = false;
+            } else {
+                snprintf(name, prefix_len + 32, "%s%lu", prefix, ++m->gensym_counter);
+                lisp_value *result = lisp_symbol(name);
+                free(name);
+                vm_set_value(&m->registers[a], result);
+                lisp_release(&result);
+            }
+        }
+    } else if (op == RVM_OP_RAISE) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            char message[256];
+            lisp_value *value = m->registers[a];
+            if (value && value->type == LISP_STRING) {
+                snprintf(message, sizeof(message), "%s", value->data.string);
+            } else {
+                char *text = lisp_write(value ? value : lisp_nil());
+                snprintf(message, sizeof(message), "%s", text ? text : "error");
+            }
+            vm_set_error(m, message);
+            ok = false;
+        }
+    } else if (op == RVM_OP_LOCATION) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *value = m->registers[b];
+            lisp_value *result = lisp_nil();
+            if (value && value->line > 0) {
+                lisp_value *column = lisp_number((double)value->column);
+                lisp_value *column_tail = lisp_cons(column, lisp_nil());
+                lisp_release(&column);
+                lisp_value *line = lisp_number((double)value->line);
+                result = lisp_cons(line, column_tail);
+                lisp_release(&line);
+                lisp_release(&column_tail);
+            }
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_NUMBERP || op == RVM_OP_STRINGP ||
+               op == RVM_OP_SYMBOLP) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *value = m->registers[b];
+            bool matched = value && ((op == RVM_OP_NUMBERP && value->type == LISP_NUMBER) ||
+                                     (op == RVM_OP_STRINGP && value->type == LISP_STRING) ||
+                                     (op == RVM_OP_SYMBOLP && value->type == LISP_SYMBOL));
+            lisp_value *result = lisp_bool(matched);
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
         }
     } else if (op == RVM_OP_INC || op == RVM_OP_DEC) {
         if (a >= RVM_REGISTER_COUNT) {
