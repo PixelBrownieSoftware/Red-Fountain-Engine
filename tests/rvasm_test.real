@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 3) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 4) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -222,6 +222,36 @@
   (equal? (rvm-run (rvasm-assemble closure-program)) (list 15 17))
   "Closure/callr/getcapture program produced wrong output")
 (rvasm-test-check (not (null? (rvasm-doc 'closure))) "closure opcode docs missing")
+
+; Scalar = and structural equal? opcodes.
+(define equality-program
+  (list 'asm
+    (list 'lda 'r0 "a")
+    (list 'lda 'r1 "a")
+    (list 'eq 'r2 'r0 'r1)
+    (list 'print 'r2)
+    (list 'lda 'r0 #t)
+    (list 'lda 'r1 #f)
+    (list 'eq 'r2 'r0 'r1)
+    (list 'print 'r2)
+    (list 'lda 'r0 nil)
+    (list 'lda 'r1 nil)
+    (list 'eq 'r2 'r0 'r1)
+    (list 'print 'r2)
+    (list 'equal 'r2 'r0 'r1)
+    (list 'print 'r2)
+    (list 'lda 'r0 (list 1 2))
+    (list 'lda 'r1 (list 1 2))
+    (list 'equal 'r2 'r0 'r1)
+    (list 'print 'r2)
+    (list 'eq 'r2 'r0 'r1)
+    (list 'print 'r2)
+    (list 'halt)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble equality-program))
+          (list #t #f #f #t #t #f))
+  "eq/equal opcodes produced wrong output")
+(rvasm-test-check (not (null? (rvasm-doc 'equal))) "equal opcode docs missing")
 
 ; Unknown labels must fail at assembly time.
 (let ((bad-label

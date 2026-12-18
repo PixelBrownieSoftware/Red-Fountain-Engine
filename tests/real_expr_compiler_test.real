@@ -90,6 +90,19 @@
 ; Comparisons, booleans, conditionals and short-circuit logic.
 (rxc-check '(= 2 2))
 (rxc-check '(= 2 3))
+(rxc-check '(= 1 1 1))
+(rxc-check '(= 1 1 2))
+(rxc-check '(= #t #t))
+(rxc-check '(= #t #f))
+(rxc-check '(= nil nil))
+(rxc-check '(= "same" "same"))
+(rxc-check '(= "a" "b"))
+(rxc-check '(equal? nil nil))
+(rxc-check '(equal? #t #t))
+(rxc-check '(equal? #t #f))
+(rxc-check '(equal? "same" "same"))
+(rxc-check '(equal? "a" "b"))
+(rxc-check '(equal? (lambda (x) x) (lambda (x) x)))
 (rxc-check '(< 1 2))
 (rxc-check '(< 3 2))
 (rxc-check '(<= 2 2))
@@ -227,6 +240,28 @@
           (list 49 81 16 #t #f 15))
   "Higher-order/letrec program produced wrong output")
 
+; Non-numeric scalar equality, structural equal? and string values.
+(define equality-program
+  (rxc-compile-program
+    '((define label "same")
+      (print (= 1 1 1))
+      (print (= 1 2))
+      (print (= #t #t))
+      (print (= #t #f))
+      (print (= "same" "same"))
+      (print (= "a" "b"))
+      (print (= label "same"))
+      (print (equal? "same" "same"))
+      (print (equal? #t #f))
+      (print (equal? nil nil))
+      (print (if (= label "same") 10 20))
+      (print (if (equal? nil nil) 30 40))
+      (print label))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble equality-program))
+          (list #t #f #t #f #t #f #t #t #f #t 10 30 "same"))
+  "Equality/string program produced wrong output")
+
 ; Short-circuit and/or skip unevaluated branches; cond bodies can be sequences.
 (define short-circuit-program
   (rxc-compile-program
@@ -238,6 +273,12 @@
   "Short-circuit or cond sequence produced wrong output")
 
 ; Bad conditionals/comparisons must fail at compile time.
+(let ((bad (try-eval '(rxc-compile-program ((print (= 1)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "= with one operand was accepted"))
+(let ((bad (try-eval '(rxc-compile-program ((print (equal? 1)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "equal? with one operand was accepted"))
 (let ((bad (try-eval '(rxc-compile-program ((print (< 1)))))))
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Comparison with wrong arity was accepted"))

@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 3)
+  (version 4)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -63,11 +63,14 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 33 | `(closure Rd label slots...)` | word + target word + slot bytes | create a closure targeting label, capturing frame local cell slots |
 | 34 | `(callr)` | — | pop a closure from the data stack and call it |
 | 35 | `(getcapture Rd index)` | `a=Rd`, `b=index` | load captured cell index from the current closure call into Rd |
+| 36 | `(eq Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | scalar equality (number/bool/string/symbol; nil is false) |
+| 37 | `(equal Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | structural data equality (nil/bool/number/string/symbol/cons) |
 
 Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
-closure calls. Older binaries reject new bytecode cleanly as an unsupported
-version. After rebuilding the C VM, close and relaunch any running
-launcher/game process — hot reload replaces REAL files, not the running C VM.
+closure calls; version 4 added `eq`/`equal`. Older binaries reject new bytecode
+cleanly as an unsupported version. After rebuilding the C VM, close and relaunch
+any running launcher/game process — hot reload replaces REAL files, not the
+running C VM.
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
@@ -197,19 +200,24 @@ are displayed top-first (`#0` is the top of the stack).
 
 `compiler/real_expr_compiler.real` compiles a growing subset of REAL:
 
-- expressions: numbers, `#t`, `#f`, `nil`, variables, unary `-`, variadic
-  `+ - * /`, comparisons `= < <= > >=`, `not`, `and`, `or`, `if`, `cond`,
-  `begin`, `let`, `let*`, `letrec`, `set!`, `lambda`, and function calls
-  (including calling closures/higher-order values);
+- expressions: numbers, strings, `#t`, `#f`, `nil`, variables, unary `-`,
+  variadic `+ - * /`, scalar `=`, structural `equal?`, numeric order
+  comparisons `< <= > >=`, `not`, `and`, `or`, `if`, `cond`, `begin`, `let`,
+  `let*`, `letrec`, `set!`, `lambda`, and function calls (including calling
+  closures/higher-order values);
 - program forms: `(define name expr)`, `(define (name args...) body...)`,
   top-level and local function definitions, `(set! name expr)`, `(print expr)`
   and expression statements.
 
 Booleans are real `#t`/`#f` values. Conditions follow REAL truthiness: only
-`#f` and `nil` are false; numbers including `0` are truthy. Comparisons compile
-to the VM's conditional branches and currently require numeric operands.
-`and`/`or` short-circuit and return the last evaluated value. `if` and `cond`
-compile to generated labels with the VM's `bt` truthiness branch.
+`#f` and `nil` are false; numbers including `0` are truthy. String literals
+compile to constants. `=` is variadic scalar equality (numbers, booleans,
+strings, symbols; matching REAL, `nil` is not scalar-equal to itself);
+`equal?` recursively compares data values including lists. Numeric order
+comparisons `< <= > >=` compile to the VM's conditional branches and require
+numeric operands. `and`/`or` short-circuit and return the last evaluated
+value. `if` and `cond` compile to generated labels with the VM's `bt`
+truthiness branch.
 
 `rxc-compile` handles a single expression into this assembly, uses `r0`/`r1`
 for expression values and the hybrid data stack for temporaries, leaves the
@@ -287,8 +295,8 @@ Calling convention:
 against C-interpreter evaluation and checks programs with variables,
 assignment, printing, globals, `let`/`let*`, locals, nested/forward/zero-argument
 calls, comparisons, booleans, conditionals, recursion, lambdas/closures,
-higher-order calls, expanded mutation, recursive local functions, first-class
-top-level functions and `letrec`.
+higher-order calls, captured mutation, recursive local functions, first-class
+top-level functions, `letrec`, strings and scalar/structural equality.
 
 ## Scope and next steps
 
@@ -300,8 +308,8 @@ are existing REAL values (numbers use double precision; booleans are `#t`/`#f`).
 
 The compiler subset supports lambdas, closures with shared captured cells,
 recursive local functions, higher-order calls, first-class top-level function
-values and `letrec` mutual recursion. It does not yet implement non-numeric
-equality/comparisons, strings/lists operations, broader heap/GC-backed runtime
-objects, source-located compiler errors or optimized register allocation. Keep
-opcode numbers and encoding versioned; add instructions only when exercised by
-tests.
+values, `letrec` mutual recursion, strings and scalar/structural equality. It
+does not yet implement string/list operations beyond literals/equality,
+broader heap/GC-backed runtime objects, source-located compiler errors or
+optimized register allocation. Keep opcode numbers and encoding versioned; add
+instructions only when exercised by tests.

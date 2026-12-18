@@ -10,7 +10,7 @@
 ;     (print r0)
 ;     (blt r0 r5 loop)  ; branch if r0 < r5
 ;     (halt))
-; Bytecode shape: (rvm-code (version 3) (words (...)) (consts (...)))
+; Bytecode shape: (rvm-code (version 4) (words (...)) (consts (...)))
 ; Instruction word: (opcode << 24) | (a << 16) | (b << 8) | c.
 ; Jumps and branches emit a second word containing the absolute target index.
 
@@ -55,7 +55,9 @@
     (list 'cellset "(cellset Rc Rs)" "Store Rs into mutable cell Rc.")
     (list 'closure "(closure Rd label slots...)" "Create a closure targeting label capturing frame local slot cells.")
     (list 'callr "(callr)" "Pop a closure from the data stack and call it.")
-    (list 'getcapture "(getcapture Rd index)" "Load captured cell index from the current closure call into Rd.")))
+    (list 'getcapture "(getcapture Rd index)" "Load captured cell index from the current closure call into Rd.")
+    (list 'eq "(eq Rd Ra Rb)" "Rd = #t when Ra and Rb are equal scalar values (number/bool/string/symbol).")
+    (list 'equal "(equal Rd Ra Rb)" "Rd = #t when Ra and Rb are structurally equal data values.")))
 
 (define (rvasm-doc-find docs mnemonic)
   (if (null? docs)
@@ -143,6 +145,8 @@
     ((equal? op 'closure) 33)
     ((equal? op 'callr) 34)
     ((equal? op 'getcapture) 35)
+    ((equal? op 'eq) 36)
+    ((equal? op 'equal) 37)
     (else (rvasm-error (string-append "unknown instruction: "
                                       (write-to-string op))))))
 
@@ -191,6 +195,9 @@
        1)
       ((equal? op 'callr)
        (rvasm-check-length instr 1)
+       1)
+      ((or (equal? op 'eq) (equal? op 'equal))
+       (rvasm-check-length instr 4)
        1)
       ((or (equal? op 'beq) (equal? op 'bne) (equal? op 'blt)
            (equal? op 'bgt) (equal? op 'ble) (equal? op 'bge))
@@ -407,6 +414,13 @@
       ((equal? op 'callr)
        (rvasm-check-length instr 1)
        (list (list (rvasm-word (rvasm-opcode 'callr) 0 0 0)) consts))
+      ((or (equal? op 'eq) (equal? op 'equal))
+       (rvasm-check-length instr 4)
+       (list (list (rvasm-word (rvasm-opcode op)
+                               (rvasm-register (nth 1 instr))
+                               (rvasm-register (nth 2 instr))
+                               (rvasm-register (nth 3 instr))))
+             consts))
       ((equal? op 'closure)
        (if (< (length instr) 3)
            (rvasm-error "closure expects (closure Rd label slots...)"))
@@ -479,7 +493,7 @@
          (total-words (nth 1 first))
          (encoded (rvasm-encode-all (cdr program) labels nil total-words)))
     (list 'rvm-code
-          (list 'version 3)
+          (list 'version 4)
           (list 'words (nth 0 encoded))
           (list 'consts (nth 1 encoded))
           (list 'lines (rvasm-build-line-map (cdr program) 0)))))

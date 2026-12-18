@@ -50,7 +50,9 @@
         (list "op-unbox" "unbox")
         (list "op-cellset" "cellset")
         (list "op-callr" "callr")
-        (list "op-getcapture" "getcapture")))
+        (list "op-getcapture" "getcapture")
+        (list "op-eq" "eq")
+        (list "op-equal" "equal")))
 
 (define (rve-register-symbol id)
   (cond
@@ -87,6 +89,7 @@
     ((equal? id "op-box") 'box) ((equal? id "op-unbox") 'unbox)
     ((equal? id "op-cellset") 'cellset) ((equal? id "op-callr") 'callr)
     ((equal? id "op-getcapture") 'getcapture)
+    ((equal? id "op-eq") 'eq) ((equal? id "op-equal") 'equal)
     (else (if (string? id)
               (error (string-append "RVASM editor: bad op id " id))
               (error "RVASM editor: incomplete opcode")))))
@@ -135,9 +138,12 @@
     ((equal? kind "bt")
      (append (rve-reg-rules 1 op-id) (rve-end-rule 3 op-id)))
     ((or (equal? kind "box") (equal? kind "unbox")
-         (equal? kind "cellset"))
+         (equal? kind "cellset") (equal? kind "mov"))
      (append (rve-reg-rules 1 op-id) (rve-reg-rules 2 op-id)
              (rve-end-rule 3 op-id)))
+    ((or (equal? kind "eq") (equal? kind "equal"))
+     (append (rve-reg-rules 1 op-id) (rve-reg-rules 2 op-id)
+             (rve-reg-rules 3 op-id) (rve-end-rule 4 op-id)))
     ((equal? kind "callr")
      (rve-end-rule 1 op-id))
     ((equal? kind "getcapture")
@@ -218,7 +224,9 @@
     (rve-rules-for "op-unbox" "unbox")
     (rve-rules-for "op-cellset" "cellset")
     (rve-rules-for "op-callr" "callr")
-    (rve-rules-for "op-getcapture" "getcapture")))
+    (rve-rules-for "op-getcapture" "getcapture")
+    (rve-rules-for "op-eq" "eq")
+    (rve-rules-for "op-equal" "equal")))
 
 
 (define (rve-name-member? name names)
@@ -382,7 +390,9 @@
     (list "Closures and lambdas"
           "(define (make-adder n)\n  (lambda (x) (+ x n)))\n(define add5 (make-adder 5))\n(print (add5 3))\n(print (let ((count 0))\n         (let ((bump (lambda () (set! count (+ count 1)) count)))\n           (begin (bump) (bump)))))")
     (list "Function values and letrec"
-          "(define (square x) (* x x))\n(define f square)\n(print (f 7))\n(print (letrec ((even? (lambda (n) (if (= n 0) #t (odd? (- n 1)))))\n                (odd? (lambda (n) (if (= n 0) #f (even? (- n 1))))))\n         (even? 6)))")))
+          "(define (square x) (* x x))\n(define f square)\n(print (f 7))\n(print (letrec ((even? (lambda (n) (if (= n 0) #t (odd? (- n 1)))))\n                (odd? (lambda (n) (if (= n 0) #f (even? (- n 1))))))\n         (even? 6)))")
+    (list "Strings and equality"
+          "(define label \"same\")\n(print (= label \"same\"))\n(print (= #t #t))\n(print (equal? nil nil))\n(print (if (= \"x\" \"x\") 10 20))")))
 
 (define rve-compiler-default-sample 2)
 (define rve-compiler-rows 18)
@@ -671,6 +681,11 @@
              (list (rve-op-symbol op)
                    (rve-register-symbol (nth 1 sentence))
                    (rve-register-symbol (nth 2 sentence))))
+            ((or (equal? op "op-eq") (equal? op "op-equal"))
+             (list (rve-op-symbol op)
+                   (rve-register-symbol (nth 1 sentence))
+                   (rve-register-symbol (nth 2 sentence))
+                   (rve-register-symbol (nth 3 sentence))))
             ((equal? op "op-callr") (list 'callr))
             ((equal? op "op-getcapture")
              (let ((index (rve-address-value
@@ -792,6 +807,9 @@
           ((or (equal? op 'box) (equal? op 'unbox) (equal? op 'cellset))
            (list (rve-op-id op) (rve-register-id (nth 1 line))
                  (rve-register-id (nth 2 line))))
+          ((or (equal? op 'eq) (equal? op 'equal))
+           (list (rve-op-id op) (rve-register-id (nth 1 line))
+                 (rve-register-id (nth 2 line)) (rve-register-id (nth 3 line))))
           ((equal? op 'callr) (list "op-callr"))
           ((equal? op 'getcapture)
            (list "op-getcapture" (rve-register-id (nth 1 line)) "addr"))
@@ -836,6 +854,7 @@
     ((equal? sym 'box) "op-box") ((equal? sym 'unbox) "op-unbox")
     ((equal? sym 'cellset) "op-cellset") ((equal? sym 'callr) "op-callr")
     ((equal? sym 'getcapture) "op-getcapture")
+    ((equal? sym 'eq) "op-eq") ((equal? sym 'equal) "op-equal")
     (else (error "RVASM editor: bad op symbol"))))
 
 (define (rve-start-edit)

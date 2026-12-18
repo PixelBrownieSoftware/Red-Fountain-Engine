@@ -256,6 +256,14 @@
 (rve-finish-line)
 (rve-test-check (equal? (nth 3 (rve-lines)) (list 'getcapture 'r3 0))
                 "getcapture instruction was not appended")
+(rve-start-add)
+(rve-choose-option "op-equal")
+(rve-choose-option "r4")
+(rve-choose-option "r0")
+(rve-choose-option "r1")
+(rve-finish-line)
+(rve-test-check (equal? (nth 4 (rve-lines)) (list 'equal 'r4 'r0 'r1))
+                "equal instruction was not appended")
 
 ; Debug button click must start a debug session; Load opens the file picker.
 (on-mouse-button-pressed MOUSE-LEFT 570 76)

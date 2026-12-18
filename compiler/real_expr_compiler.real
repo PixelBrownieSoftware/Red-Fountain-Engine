@@ -2,9 +2,10 @@
 ; Compiles expressions and small programs into REAL assembly understood by
 ; compiler/rvasm.real.
 ;
-; Expressions: numbers, booleans, nil, variables, unary (- x), variadic
-;              (+ - * /), comparisons (= < <= > >=), not, and, or, if, cond,
-;              begin, let, let*, letrec, set!, lambda, and function calls.
+; Expressions: numbers, strings, booleans, nil, variables, unary (- x),
+;              variadic (+ - * /), scalar =, structural equal?, numeric
+;              order comparisons (< <= > >=), not, and, or, if, cond, begin,
+;              let, let*, letrec, set!, lambda, and function calls.
 ; Programs: (define name expr), (define (name args...) body...), (set! name expr),
 ;           (print expr), and expression statements.
 ; Top-level variables are globals in VM memory cells 0..255 (visible from
@@ -13,7 +14,9 @@
 ; definitions compile to closures capturing the visible local cells by
 ; reference. Booleans are real
 ; #t/#f values; if/cond/and/or/not use VM truthiness (only nil and #f are
-; false). Comparisons require numeric operands.
+; false). Order comparisons require numeric operands; = compares scalar
+; numbers/booleans/strings/symbols (nil is false, matching REAL) and equal?
+; recursively compares data values (nil/bool/number/string/symbol/cons).
 
 (define (rxc-error message)
   (error (string-append "RXC: " message)))
@@ -134,13 +137,12 @@
 (define (rxc-boolean? value)
   (or (equal? value #t) (equal? value #f)))
 
-(define (rxc-comparison? op)
-  (or (equal? op '=) (equal? op '<) (equal? op '<=)
+(define (rxc-order-comparison? op)
+  (or (equal? op '<) (equal? op '<=)
       (equal? op '>) (equal? op '>=)))
 
 (define (rxc-comparison-branch op)
   (cond
-    ((equal? op '=) 'beq)
     ((equal? op '<) 'blt)
     ((equal? op '<=) 'ble)
     ((equal? op '>) 'bgt)
@@ -167,6 +169,50 @@
             (list 'label true-label)
             (list 'lda 'r0 #t)
             (list 'label end-label)))))
+
+(define (rxc-emit-eq-steps args env functions false-label code)
+  (if (null? args)
+      code
+      (let ((arg-code (rxc-emit-expr (car args) env functions))
+            (ok-label (gensym "rxc_eq_ok_")))
+        (rxc-emit-eq-steps (cdr args) env functions false-label
+          (append code
+            arg-code
+            (list (list 'mov 'r2 'r0)
+                  (list 'pop 'r1)
+                  (list 'eq 'r0 'r1 'r2)
+                  (list 'bt 'r0 ok-label)
+                  (list 'jmp false-label)
+                  (list 'label ok-label)
+                  (list 'push 'r2)))))))
+
+(define (rxc-emit-scalar-eq args env functions)
+  (if (< (length args) 2)
+      (rxc-error "= expects at least two operands"))
+  (let ((false-label (gensym "rxc_eq_false_"))
+        (end-label (gensym "rxc_eq_end_")))
+    (append
+      (rxc-emit-expr (car args) env functions)
+      (list (list 'push 'r0))
+      (rxc-emit-eq-steps (cdr args) env functions false-label nil)
+      (list (list 'pop 'r0)
+            (list 'lda 'r0 #t)
+            (list 'jmp end-label)
+            (list 'label false-label)
+            (list 'lda 'r0 #f)
+            (list 'label end-label)))))
+
+(define (rxc-emit-data-equal args env functions)
+  (if (not (= (length args) 2))
+      (rxc-error "equal? expects two operands"))
+  (let ((left (rxc-emit-expr (car args) env functions))
+        (right (rxc-emit-expr (nth 1 args) env functions)))
+    (append left
+      (list (list 'push 'r0))
+      right
+      (list (list 'mov 'r1 'r0)
+            (list 'pop 'r0)
+            (list 'equal 'r0 'r0 'r1)))))
 
 (define (rxc-emit-sequence forms env functions)
   (if (null? forms)
@@ -496,6 +542,8 @@
   (cond
     ((number? expr)
      (list (list 'lda 'r0 expr)))
+    ((string? expr)
+     (list (list 'lda 'r0 expr)))
     ((rxc-boolean? expr)
      (list (list 'lda 'r0 expr)))
     ((equal? expr nil)
@@ -549,7 +597,11 @@
      (if (not (and (= (length expr) 3) (symbol? (nth 1 expr))))
          (rxc-error "set! expects (set! name expression)")
          (rxc-emit-set! (nth 1 expr) (nth 2 expr) env functions)))
-    ((and (pair? expr) (rxc-comparison? (car expr)))
+    ((and (pair? expr) (equal? (car expr) 'equal?))
+     (rxc-emit-data-equal (cdr expr) env functions))
+    ((and (pair? expr) (equal? (car expr) '=))
+     (rxc-emit-scalar-eq (cdr expr) env functions))
+    ((and (pair? expr) (rxc-order-comparison? (car expr)))
      (rxc-emit-comparison (car expr) (cdr expr) env functions))
     ((and (pair? expr)
           (or (symbol? (car expr)) (pair? (car expr))))

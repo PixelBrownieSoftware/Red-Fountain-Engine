@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 3
+#define RVM_VERSION 4
 
 enum {
     RVM_OP_HALT = 0,
@@ -46,6 +46,8 @@ enum {
     RVM_OP_CLOSURE = 33,
     RVM_OP_CALLR = 34,
     RVM_OP_GETCAPTURE = 35,
+    RVM_OP_EQ = 36,
+    RVM_OP_EQUAL = 37,
 };
 
 typedef struct {
@@ -280,6 +282,51 @@ static bool vm_call_pop(VmCallStack *stack, uint32_t *return_ip) {
     stack->closures[index] = lisp_nil();
     if (closure && closure->type != LISP_NIL) lisp_release(&closure);
     return true;
+}
+
+static bool vm_scalar_equal(lisp_value *left, lisp_value *right) {
+    if (!left || !right || left->type != right->type) return false;
+    switch (left->type) {
+        case LISP_NUMBER:
+            return left->data.number == right->data.number;
+        case LISP_BOOL:
+            return left->data.boolean == right->data.boolean;
+        case LISP_STRING:
+            return strcmp(left->data.string, right->data.string) == 0;
+        case LISP_SYMBOL:
+            return strcmp(left->data.symbol, right->data.symbol) == 0;
+        default:
+            return false;
+    }
+}
+
+static bool vm_data_equal(lisp_value *left, lisp_value *right) {
+    if (!left || !right || left->type != right->type) return false;
+    switch (left->type) {
+        case LISP_NIL:
+            return true;
+        case LISP_BOOL:
+            return left->data.boolean == right->data.boolean;
+        case LISP_NUMBER:
+            return left->data.number == right->data.number;
+        case LISP_STRING:
+            return strcmp(left->data.string, right->data.string) == 0;
+        case LISP_SYMBOL:
+            return strcmp(left->data.symbol, right->data.symbol) == 0;
+        case LISP_CONS: {
+            lisp_value *a = left;
+            lisp_value *b = right;
+            while (a && b && a->type == LISP_CONS && b->type == LISP_CONS) {
+                if (!vm_data_equal(a->data.cons.car, b->data.cons.car))
+                    return false;
+                a = a->data.cons.cdr;
+                b = b->data.cons.cdr;
+            }
+            return a && b && a->type == LISP_NIL && b->type == LISP_NIL;
+        }
+        default:
+            return false;
+    }
 }
 
 static bool vm_cell_p(lisp_value *value) {
@@ -766,6 +813,19 @@ static bool vm_step(VmMachine *m) {
                     }
                 }
             }
+        }
+    } else if (op == RVM_OP_EQ || op == RVM_OP_EQUAL) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
+            c >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            bool equal = op == RVM_OP_EQ
+                             ? vm_scalar_equal(m->registers[b], m->registers[c])
+                             : vm_data_equal(m->registers[b], m->registers[c]);
+            lisp_value *result = lisp_bool(equal);
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
         }
     } else if (op == RVM_OP_INC || op == RVM_OP_DEC) {
         if (a >= RVM_REGISTER_COUNT) {
