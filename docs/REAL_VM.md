@@ -299,11 +299,13 @@ result in `r0`, prints it and halts:
 `rxc-compile-program` supports sequential top-level variables, assignments and
 top-level functions. Top-level variables are compiled as globals in VM memory
 cells `0..255` (`sta`/`ldm`) and are visible from every function. Parameters,
-function-local `define`s and `let`/`let*` bindings use mutable cells in frame
-local slots allocated with `enter`/`stl`/`ldl`/`leave` (`box`/`unbox`/
-`cellset`, up to 255 locals per frame). `let` evaluates its initializers in
-the outer scope; `let*` evaluates them sequentially. Inner bindings shadow
-outer locals and globals.
+function-local `define`s and `let`/`let*` bindings use `enter`/`stl`/`ldl`/
+`leave` frame local slots (up to 255 locals per frame). Scopes captured by
+closures use mutable cells (`box`/`unbox`/`cellset`); in non-capturing functions
+hot local slots are promoted to VM registers by the register allocator and the
+rest spill to frame slots. `let` evaluates its initializers in the outer scope;
+`let*` evaluates them sequentially. Inner bindings shadow outer locals and
+globals.
 
 Procedural macros are collected from top-level `define-macro`/`defmacro`
 definitions and expanded before compilation. Macro parameters support
@@ -314,9 +316,12 @@ use `gensym` in macro bodies for fresh names.
 
 `define-syntax` with `syntax-rules` is also supported for top-level pattern
 macros: literal lists, `_` wildcards, ellipsis (`...`) in patterns/templates,
-rule ordering and binder renaming for introduced `let`/`let*`/`letrec`/`lambda`
-binders (simple binder hygiene). Full definition-site free-identifier hygiene is
-not yet implemented.
+rule ordering, arbitrary pattern values (including list forms), binder renaming
+for introduced `let`/`let*`/`letrec`/`lambda` binders, and definition-site
+free-identifier hygiene. Template-introduced free identifiers are aliased to
+their definition-site top-level function/global/builtin binding so use-site
+local variables cannot capture them; quoted template data is left unchanged.
+Literal identifiers currently match by spelling rather than binding identity.
 
 `lambda` and local function definitions compile to closures. A closure
 captures the visible local cells by reference, so nested closures and outer
@@ -362,6 +367,13 @@ Calling convention:
   cell slots with `box`/`stl`; lambda prologues load captured cells with
   `getcapture`/`stl`; the body leaves the return value in `r0`, then executes
   `(leave)` and `(ret)`.
+- A global frequency-based allocator promotes hot local slots in unboxed
+  functions/lambdas to `r3`..`r15`, using only registers at or above the
+  function arity so parameter moves cannot clobber later argument registers.
+  Unpromoted slots spill to frame slots. Used callee-saved registers are saved
+  on entry and restored before `leave`; callers spill allocated registers that
+  overlap `r3`..`r(N-1)` around calls with more than three arguments. Captured
+  or boxed scopes remain frame-based.
 - Calls may appear before top-level function definitions; all top-level
   functions and lambda bodies are collected and emitted after the main `halt`.
 - Functions/closures see their parameters, their own local `define`s, `let`
@@ -376,7 +388,8 @@ against C-interpreter evaluation and checks programs with variables,
 assignment, printing, globals, `let`/`let*`, locals, nested/forward/zero-argument
 calls, comparisons, booleans, conditionals, recursion, lambdas/closures,
 higher-order calls, captured mutation, recursive local functions, first-class
-top-level functions, `letrec`, strings and scalar/structural equality.
+top-level functions, `letrec`, strings, scalar/structural equality, syntax-rules
+hygiene, register allocation, caller/callee save behavior and spilling.
 
 ## Scope and next steps
 
@@ -391,15 +404,16 @@ operations, `map`/`filter`, UTF-8/string/list/math helpers, `quasiquote`/
 `unquote`/`unquote-splicing`, `when`/`unless`, procedural `define-macro`/
 `defmacro` macros, constant folding, simple-operand register fast paths,
 call-argument register fast paths, dead-code stripping after `jmp`/`halt`,
-liveness-based elimination of overwritten pure register loads and unboxed
-non-captured locals. `tests/real_selfhost_test.real` compiles the
+dead-write elimination for overwritten pure register loads, unboxed
+non-captured locals and global local-slot register allocation with spilling.
+`tests/real_selfhost_test.real` compiles the
 compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
 executes stage-1-compiled simple and recursive programs, and additionally
 compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
 self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
-resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Remaining
-larger work is full free-identifier hygiene for syntax-rules and a more advanced
-global register allocator. Keep opcode numbers and encoding versioned; add
-instructions only when exercised by tests.
+resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
+future compiler work is literal binding-identity hygiene, register coalescing
+and further optimizer/performance tuning. Keep opcode numbers and encoding
+versioned; add instructions only when exercised by tests.

@@ -524,6 +524,84 @@
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Unmatched syntax-rules invocation was accepted"))
 
+; Free-identifier hygiene: template references resolve at macro definition site
+; rather than being captured by use-site local bindings.
+(define hygiene-program
+  (rxc-compile-program
+    '((define (helper x) (+ x 1))
+      (define offset 10)
+      (define-syntax use-helper
+        (syntax-rules () ((_ y) (helper y))))
+      (define-syntax inc-h
+        (syntax-rules () ((_ y) (+ y 1))))
+      (define-syntax get-offset
+        (syntax-rules () ((_) offset)))
+      (define-syntax call-car
+        (syntax-rules () ((_ x) (car x))))
+      (define-syntax quoted-name
+        (syntax-rules () ((_) 'helper)))
+      (define (shadow-helper helper) (use-helper 10))
+      (define (shadow-car car) (call-car (list 9 8)))
+      (define (shadow-offset offset) (get-offset))
+      (define (shadow-plus +) (inc-h 5))
+      (define (shadow-quote helper) (quoted-name))
+      (print (shadow-helper 999))
+      (print (shadow-car 999))
+      (print (shadow-offset 999))
+      (print (shadow-plus (lambda (a b) 100)))
+      (print (shadow-quote 999)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble hygiene-program))
+          (list 11 9 10 6 'helper))
+  "syntax-rules free-identifier hygiene failed")
+
+; Global register allocation: hot locals are assigned to high registers,
+; extra locals spill, and caller/callee registers survive calls.
+(define register-program
+  (rxc-compile-program
+    '((define (sum8 a b c d e f g h)
+        (+ a b c d e f g h))
+      (define (heavy x y)
+        (define z (+ x y))
+        (define w (* z x))
+        (+ z w z w z w z w))
+      (define (caller a b c d e)
+        (define r (sum8 a b c d e a b c))
+        (+ r a b c d e (heavy a b) (heavy c d)))
+      (define (spill-caller x)
+        (let ((v (* x 2)))
+          (+ v v v v (sum8 x x x x x x x x) v v v)))
+      (print (heavy 3 4))
+      (print (caller 1 2 3 4 5))
+      (print (spill-caller 3)))))
+(define register-mov-count
+  (length (filter (lambda (instr)
+                    (and (pair? instr) (equal? (car instr) 'mov)))
+                  (cdr register-program))))
+(rxc-test-check (> register-mov-count 0)
+                "Register allocator emitted no register moves")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble register-program))
+          (list 112 172 66))
+  "Register-allocated program produced wrong output")
+
+; Spill >13 hot locals in one function; execution must remain correct.
+(define spill-program
+  (rxc-compile-program
+    '((define (many x)
+        (let ((a (+ x 1)) (b (+ x 2)) (c (+ x 3)) (d (+ x 4))
+              (e (+ x 5)) (f (+ x 6)) (g (+ x 7)) (h (+ x 8))
+              (i (+ x 9)) (j (+ x 10)) (k (+ x 11)) (l (+ x 12))
+              (m (+ x 13)) (n (+ x 14)) (o (+ x 15)))
+          (+ a a a a b b b b c c c c d d d d e e e e f f f f
+             g g g g h h h h i i i i j j j j k k k k l l l l
+             m m m m n n n n o o o o)))
+      (print (many 1)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble spill-program))
+          (list (* 4 (+ 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16))))
+  "Register spill program produced wrong output")
+
 ; Malformed macros must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program
                        ((define-macro (bad) ))))))
