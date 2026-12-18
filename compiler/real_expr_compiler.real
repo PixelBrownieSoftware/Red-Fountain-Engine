@@ -674,6 +674,20 @@
       (rxc-pop-args (- index 1)
         (append code (list (list 'pop (rxc-register-symbol index)))))))
 
+(define (rxc-args-simple? args env functions)
+  (if (null? args)
+      #t
+      (if (null? (rxc-simple-to-reg (car args) 'r0 env functions))
+          #f
+          (rxc-args-simple? (cdr args) env functions))))
+
+(define (rxc-simple-args-code args index env functions)
+  (if (null? args)
+      nil
+      (append
+        (rxc-simple-to-reg (car args) (rxc-register-symbol index) env functions)
+        (rxc-simple-args-code (cdr args) (+ index 1) env functions))))
+
 (define (rxc-emit-call name args env functions)
   (let ((entry (rxc-fn-find name functions)))
     (if (null? entry)
@@ -682,9 +696,12 @@
           (if (not (= (length params) (length args)))
               (rxc-error (string-append "wrong argument count for "
                                         (write-to-string name))))
-          (let* ((args-code (rxc-emit-args args env functions nil))
-                 (pops (rxc-pop-args (- (length args) 1) nil)))
-            (append args-code pops (list (list 'call name))))))))
+          (if (rxc-args-simple? args env functions)
+              (append (rxc-simple-args-code args 0 env functions)
+                      (list (list 'call name)))
+              (let* ((args-code (rxc-emit-args args env functions nil))
+                     (pops (rxc-pop-args (- (length args) 1) nil)))
+                (append args-code pops (list (list 'call name)))))))))
 
 (define (rxc-boolean? value)
   (or (equal? value #t) (equal? value #f)))
@@ -1086,13 +1103,19 @@
 
 (define (rxc-emit-indirect-call head args env functions)
   (let* ((head-code (rxc-emit-expr head env functions))
-         (args-code (rxc-emit-args args env functions nil))
-         (pops (rxc-pop-args (- (length args) 1) nil)))
-    (append head-code
-      (list (list 'push 'r0))
-      args-code
-      pops
-      (list (list 'callr)))))
+         (simple-args (rxc-args-simple? args env functions)))
+    (if simple-args
+        (append head-code
+          (list (list 'push 'r0))
+          (rxc-simple-args-code args 0 env functions)
+          (list (list 'callr)))
+        (let ((args-code (rxc-emit-args args env functions nil))
+              (pops (rxc-pop-args (- (length args) 1) nil)))
+          (append head-code
+            (list (list 'push 'r0))
+            args-code
+            pops
+            (list (list 'callr)))))))
 
 (define (rxc-emit-application head args env functions)
   (if (symbol? head)
@@ -1285,22 +1308,45 @@
     ((equal? op '-) (rxc-diff-list (cdr args) (car args)))
     (else nil)))
 
+(define (rxc-self-mov? instr)
+  (and (pair? instr)
+       (equal? (car instr) 'mov)
+       (equal? (nth 1 instr) (nth 2 instr))))
+
 (define (rxc-strip-dead-acc code skipping? acc)
   (if (null? code)
       (reverse acc)
       (let ((instr (car code)))
-        (if (and (pair? instr) (equal? (car instr) 'label))
-            (rxc-strip-dead-acc (cdr code) #f (cons instr acc))
-            (if skipping?
-                (rxc-strip-dead-acc (cdr code) #t acc)
-                (if (and (pair? instr)
-                         (or (equal? (car instr) 'jmp)
-                             (equal? (car instr) 'halt)))
-                    (rxc-strip-dead-acc (cdr code) #t (cons instr acc))
-                    (rxc-strip-dead-acc (cdr code) #f (cons instr acc))))))))
+        (cond
+          ((rxc-self-mov? instr)
+           (rxc-strip-dead-acc (cdr code) skipping? acc))
+          ((and (pair? instr) (equal? (car instr) 'label))
+           (rxc-strip-dead-acc (cdr code) #f (cons instr acc)))
+          (skipping?
+           (rxc-strip-dead-acc (cdr code) #t acc))
+          ((and (pair? instr)
+                (or (equal? (car instr) 'jmp)
+                    (equal? (car instr) 'halt)))
+           (rxc-strip-dead-acc (cdr code) #t (cons instr acc)))
+          (else
+           (rxc-strip-dead-acc (cdr code) #f (cons instr acc)))))))
+
+(define (rxc-strip-jump-next-acc code acc)
+  (if (null? code)
+      (reverse acc)
+      (let ((instr (car code))
+            (next (if (null? (cdr code)) nil (car (cdr code)))))
+        (if (and (pair? instr) (equal? (car instr) 'jmp)
+                 (pair? next) (equal? (car next) 'label)
+                 (equal? (nth 1 instr) (nth 1 next)))
+            (rxc-strip-jump-next-acc (cdr code) acc)
+            (rxc-strip-jump-next-acc (cdr code) (cons instr acc))))))
+
+(define (rxc-strip-jump-next code)
+  (rxc-strip-jump-next-acc code nil))
 
 (define (rxc-strip-dead code skipping?)
-  (rxc-strip-dead-acc code skipping? nil))
+  (rxc-strip-jump-next (rxc-strip-dead-acc code skipping? nil)))
 
 (define (rxc-emit-builtin name args env functions)
   (cond

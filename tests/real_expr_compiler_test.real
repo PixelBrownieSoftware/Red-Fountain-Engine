@@ -391,6 +391,21 @@
           (cdr unboxed-function-program)))
 (rxc-test-check (null? cell-instructions)
                 "Non-closure functions still boxed local slots")
+(define simple-call-program
+  (rxc-compile-program
+    '((define (add a b) (+ a b))
+      (print (add 2 3)))))
+(define call-spills
+  (filter (lambda (instr)
+            (and (pair? instr)
+                 (or (equal? (car instr) 'push)
+                     (equal? (car instr) 'pop))))
+          (cdr simple-call-program)))
+(rxc-test-check (null? call-spills)
+                "Simple function-call arguments still spilled to the stack")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble simple-call-program)) (list 5))
+  "Simple-call optimized program produced wrong output")
 (rxc-test-check
   (equal? (rvm-run (rvasm-assemble unboxed-function-program))
           (list 5 15))

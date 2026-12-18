@@ -273,9 +273,11 @@ line and column information (`... at line N, column M`). Code generation also
 has simple-operand register fast paths: constants and local/global variable
 operands load straight into `r1` instead of spilling through the data stack,
 unary negation and numeric `+`/`*`/`-` chains are constant-folded, dead code
-after unconditional `jmp`/`halt` is stripped, and binary/order/equality/
-string/list operations reuse the fast path where possible. Functions/expressions
-with no nested lambdas or local closures use raw frame slots (no box/unbox/cell
+after unconditional `jmp`/`halt` is stripped, self-`mov` and jumps to the next
+label are removed, and all-simple call arguments load directly into `r0`..`rN-1`
+instead of spilling through the stack. Binary/order/equality/string/list
+operations reuse the fast path where possible. Functions/expressions with no
+nested lambdas or local closures use raw frame slots (no box/unbox/cell
 overhead); only scopes that can be captured by a closure box their locals.
 
 `rxc-compile` handles a single expression into this assembly, uses `r0`/`r1`
