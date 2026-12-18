@@ -317,11 +317,14 @@ use `gensym` in macro bodies for fresh names.
 `define-syntax` with `syntax-rules` is also supported for top-level pattern
 macros: literal lists, `_` wildcards, ellipsis (`...`) in patterns/templates,
 rule ordering, arbitrary pattern values (including list forms), binder renaming
-for introduced `let`/`let*`/`letrec`/`lambda` binders, and definition-site
-free-identifier hygiene. Template-introduced free identifiers are aliased to
-their definition-site top-level function/global/builtin binding so use-site
-local variables cannot capture them; quoted template data is left unchanged.
-Literal identifiers currently match by spelling rather than binding identity.
+for introduced `let`/`let*`/`letrec`/`lambda` binders, definition-site
+free-identifier hygiene, and binding-aware literal matching. Template-introduced
+free identifiers are aliased to their definition-site top-level
+function/global/builtin binding so use-site local variables cannot capture them;
+quoted template data is left unchanged. A literal pattern identifier matches a
+use-site identifier only when that identifier is not locally bound by
+`let`/`let*`/`letrec`/`lambda` scopes, so shadowing a literal with a local
+variable correctly falls through to another rule.
 
 `lambda` and local function definitions compile to closures. A closure
 captures the visible local cells by reference, so nested closures and outer
@@ -402,11 +405,11 @@ are existing REAL values (numbers use double precision; booleans are `#t`/`#f`).
 The shortlist and follow-up language items are implemented: self-hosting
 operations, `map`/`filter`, UTF-8/string/list/math helpers, `quasiquote`/
 `unquote`/`unquote-splicing`, `when`/`unless`, procedural `define-macro`/
-`defmacro` macros, constant folding, simple-operand register fast paths,
-call-argument register fast paths, dead-code stripping after `jmp`/`halt`,
-dead-write elimination for overwritten pure register loads, unboxed
-non-captured locals and global local-slot register allocation with spilling.
-`tests/real_selfhost_test.real` compiles the
+`defmacro` macros, constant folding and constant-`if` branch selection,
+simple-operand and call-argument register fast paths, dead-code stripping after
+`jmp`/`halt`, dead-write elimination, unboxed non-captured locals, global
+local-slot register allocation with spilling, and temporary-move coalescing
+into adjacent operations. `tests/real_selfhost_test.real` compiles the
 compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
 executes stage-1-compiled simple and recursive programs, and additionally
 compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
@@ -414,6 +417,7 @@ self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
-future compiler work is literal binding-identity hygiene, register coalescing
-and further optimizer/performance tuning. Keep opcode numbers and encoding
-versioned; add instructions only when exercised by tests.
+future compiler work is loop/induction optimizations, constant propagation
+across blocks, richer compiler diagnostics and further VM/runtime performance
+tuning. Keep opcode numbers and encoding versioned; add instructions only when
+exercised by tests.

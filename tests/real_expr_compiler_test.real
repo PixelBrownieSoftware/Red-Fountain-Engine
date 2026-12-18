@@ -555,6 +555,44 @@
           (list 11 9 10 6 'helper))
   "syntax-rules free-identifier hygiene failed")
 
+; Literal identifiers in syntax-rules match binding identity, not just spelling.
+(define literal-hygiene-program
+  (rxc-compile-program
+    '((define-syntax pick
+        (syntax-rules (else)
+          ((_ else x) x)
+          ((_ a b) (+ a b))))
+      (define-syntax flag-test
+        (syntax-rules (flag)
+          ((_ flag) 100)
+          ((_ x) x)))
+      (define (shadow-else else) (pick else 5))
+      (define (shadow-flag flag) (flag-test flag))
+      (define (let-shadow)
+        (let ((else 7)) (pick else 3)))
+      (print (pick else 42))
+      (print (shadow-else 10))
+      (print (flag-test flag))
+      (print (shadow-flag 9))
+      (print (let-shadow)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble literal-hygiene-program))
+          (list 42 15 100 9 10))
+  "syntax-rules literal binding identity failed")
+
+; Constant if tests fold to the selected branch.
+(define folded-if-program (rxc-compile '(if #t 1 2)))
+(rxc-test-check
+  (null? (filter (lambda (instr)
+                   (and (pair? instr) (equal? (car instr) 'bt)))
+                 (cdr folded-if-program)))
+  "Constant if test still emitted a branch")
+(rxc-test-check
+  (and (equal? (rvm-run (rvasm-assemble folded-if-program)) (list 1))
+       (equal? (rvm-run (rvasm-assemble (rxc-compile '(if #f 1 2))))
+               (list 2)))
+  "Constant if folding produced wrong output")
+
 ; Global register allocation: hot locals are assigned to high registers,
 ; extra locals spill, and caller/callee registers survive calls.
 (define register-program
@@ -580,6 +618,13 @@
                   (cdr register-program))))
 (rxc-test-check (> register-mov-count 0)
                 "Register allocator emitted no register moves")
+(rxc-test-check
+  (not (null? (filter (lambda (instr)
+                        (and (pair? instr) (equal? (car instr) 'add)
+                             (not (equal? (nth 2 instr) 'r0))
+                             (not (equal? (nth 3 instr) 'r0))))
+                      (cdr register-program))))
+  "Register coalescing did not fold temporary moves into operands")
 (rxc-test-check
   (equal? (rvm-run (rvasm-assemble register-program))
           (list 112 172 66))
