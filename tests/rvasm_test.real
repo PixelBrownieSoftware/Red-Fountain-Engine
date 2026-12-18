@@ -373,6 +373,16 @@
   (rvasm-test-check (> (nth 1 result) 0)
                     "readall returned no forms"))
 
+; Duplicate labels must fail at assembly time.
+(let ((bad-label
+        (try-eval
+          (list 'rvasm-assemble
+                (list 'quote
+                  (list 'asm (list 'label 'same) (list 'label 'same)
+                        (list 'halt)))))))
+  (rvasm-test-check (equal? (nth 0 bad-label) #f)
+                    "Duplicate label was accepted"))
+
 ; Unknown labels must fail at assembly time.
 (let ((bad-label
         (try-eval

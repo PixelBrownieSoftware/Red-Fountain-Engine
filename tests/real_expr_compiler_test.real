@@ -324,6 +324,18 @@
                 (list 'total 7 1 2) 6 4 3))
   "Map/filter/quasiquote/boolean program produced wrong output")
 
+; Liveness-based dead-write elimination removes overwritten pure loads.
+(define dead-write-program (rxc-compile '(begin 1 2 3)))
+(rxc-test-check
+  (equal? (filter (lambda (instr)
+                    (and (pair? instr) (equal? (car instr) 'lda)))
+                  (cdr dead-write-program))
+          (list '(lda r0 3)))
+  "Dead pure register loads were not eliminated")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble dead-write-program)) (list 3))
+  "Dead-write optimized program produced wrong output")
+
 (define folded-program (rxc-compile '(+ 2 (* 3 4))))
 (rxc-test-check
   (null? (filter (lambda (instr)

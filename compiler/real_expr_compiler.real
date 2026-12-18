@@ -1710,6 +1710,146 @@
 (define (rxc-strip-dead code skipping?)
   (rxc-strip-jump-next (rxc-strip-dead-acc code skipping? nil)))
 
+(define (rxc-reg-member? name names)
+  (if (null? names)
+      #f
+      (if (equal? name (car names))
+          #t
+          (rxc-reg-member? name (cdr names)))))
+
+(define (rxc-reg-remove name names)
+  (if (null? names)
+      nil
+      (if (equal? name (car names))
+          (rxc-reg-remove name (cdr names))
+          (cons (car names) (rxc-reg-remove name (cdr names))))))
+
+(define (rxc-live-remove writes live)
+  (if (null? writes)
+      live
+      (rxc-live-remove (cdr writes) (rxc-reg-remove (car writes) live))))
+
+(define (rxc-live-add reads live)
+  (if (null? reads)
+      live
+      (if (rxc-reg-member? (car reads) live)
+          (rxc-live-add (cdr reads) live)
+          (rxc-live-add (cdr reads) (cons (car reads) live)))))
+
+(define (rxc-instr-reads instr)
+  (if (not (pair? instr))
+      nil
+      (let ((op (car instr)))
+        (cond
+          ((or (equal? op 'lda) (equal? op 'ldm) (equal? op 'ldl)
+               (equal? op 'label) (equal? op 'jmp) (equal? op 'call)
+               (equal? op 'callr) (equal? op 'ret) (equal? op 'halt)
+               (equal? op 'enter) (equal? op 'leave)
+               (equal? op 'getcapture) (equal? op 'closure))
+           nil)
+          ((equal? op 'mov) (list (nth 2 instr)))
+          ((or (equal? op 'print) (equal? op 'sta) (equal? op 'push)
+               (equal? op 'inc) (equal? op 'dec) (equal? op 'bt)
+               (equal? op 'raise))
+           (list (nth 1 instr)))
+          ((equal? op 'stl) (list (nth 2 instr)))
+          ((equal? op 'str) (list (nth 1 instr) (nth 2 instr)))
+          ((equal? op 'cellset) (list (nth 1 instr) (nth 2 instr)))
+          ((equal? op 'ldr) (list (nth 2 instr)))
+          ((equal? op 'pop) nil)
+          ((or (equal? op 'add) (equal? op 'sub) (equal? op 'mul)
+               (equal? op 'div) (equal? op 'eq) (equal? op 'equal)
+               (equal? op 'strcat) (equal? op 'strtake) (equal? op 'strdrop)
+               (equal? op 'utf8take) (equal? op 'utf8drop)
+               (equal? op 'cons) (equal? op 'nth) (equal? op 'append)
+               (equal? op 'beq) (equal? op 'bne) (equal? op 'blt)
+               (equal? op 'bgt) (equal? op 'ble) (equal? op 'bge))
+           (list (nth 2 instr) (nth 3 instr)))
+          ((or (equal? op 'strlen) (equal? op 'car) (equal? op 'cdr)
+               (equal? op 'nullp) (equal? op 'pairp) (equal? op 'length)
+               (equal? op 'reverse) (equal? op 'splitlines)
+               (equal? op 'tostring) (equal? op 'gensym)
+               (equal? op 'location) (equal? op 'numberp)
+               (equal? op 'stringp) (equal? op 'symbolp)
+               (equal? op 'utf8len) (equal? op 'listp)
+               (equal? op 'boolp) (equal? op 'intp)
+               (equal? op 'floor) (equal? op 'ceil)
+               (equal? op 'abs) (equal? op 'sqrt)
+               (equal? op 'readfile) (equal? op 'readall)
+               (equal? op 'box) (equal? op 'unbox))
+           (list (nth 2 instr)))
+          (else nil)))))
+
+(define (rxc-instr-writes instr)
+  (if (not (pair? instr))
+      nil
+      (let ((op (car instr)))
+        (cond
+          ((or (equal? op 'label) (equal? op 'jmp) (equal? op 'bt)
+               (equal? op 'beq) (equal? op 'bne) (equal? op 'blt)
+               (equal? op 'bgt) (equal? op 'ble) (equal? op 'bge)
+               (equal? op 'print) (equal? op 'sta) (equal? op 'push)
+               (equal? op 'stl) (equal? op 'str) (equal? op 'call)
+               (equal? op 'callr) (equal? op 'ret) (equal? op 'halt)
+               (equal? op 'enter) (equal? op 'leave) (equal? op 'raise)
+               (equal? op 'cellset))
+           nil)
+          (else (list (nth 1 instr)))))))
+
+(define (rxc-dce-barrier? instr)
+  (and (pair? instr)
+       (let ((op (car instr)))
+         (or (equal? op 'label) (equal? op 'jmp) (equal? op 'bt)
+             (equal? op 'beq) (equal? op 'bne) (equal? op 'blt)
+             (equal? op 'bgt) (equal? op 'ble) (equal? op 'bge)
+             (equal? op 'call) (equal? op 'callr) (equal? op 'ret)
+             (equal? op 'halt)))))
+
+(define (rxc-pure-dead-write? instr live)
+  (and (pair? instr)
+       (or (equal? (car instr) 'lda) (equal? (car instr) 'ldm)
+           (equal? (car instr) 'ldl) (equal? (car instr) 'mov))
+       (not (rxc-reg-member? (nth 1 instr) live))))
+
+(define (rxc-all-registers)
+  (list 'r0 'r1 'r2 'r3 'r4 'r5 'r6 'r7
+        'r8 'r9 'r10 'r11 'r12 'r13 'r14 'r15))
+
+(define (rxc-dce-rev rev live acc)
+  (if (null? rev)
+      acc
+      (let ((instr (car rev)))
+        (if (rxc-pure-dead-write? instr live)
+            (rxc-dce-rev (cdr rev) live acc)
+            (let ((live2 (rxc-live-add (rxc-instr-reads instr)
+                                       (rxc-live-remove (rxc-instr-writes instr) live))))
+              (rxc-dce-rev (cdr rev) live2 (cons instr acc)))))))
+
+(define (rxc-dce-collect code rev)
+  (if (or (null? code) (rxc-dce-barrier? (car code)))
+      (list rev code)
+      (rxc-dce-collect (cdr code) (cons (car code) rev))))
+
+(define (rxc-prepend-reversed items acc)
+  (if (null? items)
+      acc
+      (rxc-prepend-reversed (cdr items) (cons (car items) acc))))
+
+(define (rxc-dce-process code acc)
+  (if (null? code)
+      (reverse acc)
+      (let ((instr (car code)))
+        (if (rxc-dce-barrier? instr)
+            (rxc-dce-process (cdr code) (cons instr acc))
+            (let* ((collected (rxc-dce-collect code nil))
+                   (rev-block (nth 0 collected))
+                   (rest (nth 1 collected))
+                   (optimized (rxc-dce-rev rev-block (rxc-all-registers) nil)))
+              (rxc-dce-process rest (rxc-prepend-reversed optimized acc)))))))
+
+(define (rxc-optimize-code code)
+  (rxc-dce-process (rxc-strip-dead code #f) nil))
+
 (define (rxc-emit-builtin name args env functions)
   (cond
     ((equal? name 'string-append)
@@ -1914,15 +2054,14 @@
          (slots rxc-slot-cursor)
          (lambda-code (rxc-append-lambda-code rxc-lambda-code nil)))
     (cons 'asm
-      (rxc-strip-dead
+      (rxc-optimize-code
         (append
           (if (> slots 0) (list (list 'enter slots)) nil)
           body
           (if (> slots 0) (list (list 'leave)) nil)
           (list (list 'print 'r0)
                 (list 'halt))
-          lambda-code)
-        #f))))
+          lambda-code)))))
 
 ; ---------------------------------------------------------------- programs
 
@@ -2065,15 +2204,14 @@
            (function-code (rxc-compile-functions functions functions nil))
            (lambda-code (rxc-append-lambda-code rxc-lambda-code nil)))
       (cons 'asm
-        (rxc-strip-dead
+        (rxc-optimize-code
           (append
             (if (> main-slots 0) (list (list 'enter main-slots)) nil)
             main-body
             (if (> main-slots 0) (list (list 'leave)) nil)
             (list (list 'halt))
             function-code
-            lambda-code)
-          #f)))))
+            lambda-code))))))
 
 (define (rxc-compile-functions functions all-functions code)
   (if (null? functions)

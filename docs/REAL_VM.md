@@ -390,8 +390,9 @@ The shortlist and follow-up language items are implemented: self-hosting
 operations, `map`/`filter`, UTF-8/string/list/math helpers, `quasiquote`/
 `unquote`/`unquote-splicing`, `when`/`unless`, procedural `define-macro`/
 `defmacro` macros, constant folding, simple-operand register fast paths,
-call-argument register fast paths, dead-code stripping after `jmp`/`halt` and
-unboxed non-captured locals. `tests/real_selfhost_test.real` compiles the
+call-argument register fast paths, dead-code stripping after `jmp`/`halt`,
+liveness-based elimination of overwritten pure register loads and unboxed
+non-captured locals. `tests/real_selfhost_test.real` compiles the
 compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
 executes stage-1-compiled simple and recursive programs, and additionally
 compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting

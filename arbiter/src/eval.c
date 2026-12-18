@@ -1196,31 +1196,52 @@ static lisp_value *builtin_reverse(lisp_env *env, lisp_value *args) {
 
 static lisp_value *builtin_append(lisp_env *env, lisp_value *args) {
     (void)env;
-    
-    lisp_value *result = lisp_nil();
-    lisp_value *curr_list = args;
-    
-    while (curr_list->type == LISP_CONS) {
-        lisp_value *list = curr_list->data.cons.car;
-        
-        if (list->type == LISP_CONS) {
-            lisp_value *curr = list;
-            while (curr->type == LISP_CONS) {
-                lisp_value *next = lisp_cons(curr->data.cons.car, result);
-                lisp_release(&result);
-                result = next;
-                curr = curr->data.cons.cdr;
-            }
+    int arg_count = list_length(args);
+    if (arg_count <= 0) return lisp_nil();
+    if (arg_count == 1) return lisp_retain(args->data.cons.car);
+
+    /* Standard append copies every list except the last argument. Build the
+       copied prefix in one pass instead of rebuilding the growing result per
+       argument (which made accumulator patterns quadratic). */
+    int total = 0;
+    lisp_value *cursor = args;
+    for (int i = 0; i < arg_count - 1; i++) {
+        int len = list_length(cursor->data.cons.car);
+        if (len < 0) len = 0;
+        if (total > INT_MAX - len) {
+            lisp_transaction_error("Too many elements in append");
+            return lisp_nil();
         }
-        
-        curr_list = curr_list->data.cons.cdr;
+        total += len;
+        cursor = cursor->data.cons.cdr;
     }
-    
-    lisp_value *reverse_args = lisp_cons(result, lisp_nil());
-    lisp_value *reversed = builtin_reverse(env, reverse_args);
-    lisp_release(&reverse_args);
-    lisp_release(&result);
-    return reversed;
+    lisp_value *last = cursor->data.cons.car;
+    if (total == 0) return lisp_retain(last);
+
+    lisp_value **items = (lisp_value **)malloc(sizeof(lisp_value *) * (size_t)total);
+    if (!items) {
+        lisp_transaction_error("Out of memory appending lists");
+        return lisp_nil();
+    }
+    int at = 0;
+    cursor = args;
+    for (int i = 0; i < arg_count - 1; i++) {
+        lisp_value *list = cursor->data.cons.car;
+        while (list->type == LISP_CONS) {
+            items[at++] = list->data.cons.car;
+            list = list->data.cons.cdr;
+        }
+        cursor = cursor->data.cons.cdr;
+    }
+
+    lisp_value *result = lisp_retain(last);
+    for (int i = total - 1; i >= 0; i--) {
+        lisp_value *next = lisp_cons(items[i], result);
+        lisp_release(&result);
+        result = next;
+    }
+    free(items);
+    return result;
 }
 
 static lisp_value *builtin_and(lisp_env *env, lisp_value *args) {
