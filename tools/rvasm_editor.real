@@ -396,7 +396,9 @@
     (list "Strings and lists"
           "(define xs (list 1 2 3))\n(print (length xs))\n(print (reverse xs))\n(print (string-append \"a\" \"-\" \"b\"))\n(print (nth 3 (append xs (list 4))))")
     (list "Map, filter and quasiquote"
-          "(define xs (list 1 2 3 4))\n(print (map (lambda (x) (* x x)) xs))\n(print (filter (lambda (x) (> x 2)) xs))\n(define label \"items\")\n(print `(,label ,@(reverse xs)))")))
+          "(define xs (list 1 2 3 4))\n(print (map (lambda (x) (* x x)) xs))\n(print (filter (lambda (x) (> x 2)) xs))\n(define label \"items\")\n(print `(,label ,@(reverse xs)))")
+    (list "Procedural macros"
+          "(define-macro (double x) `(+ ,x ,x))\n(define-macro (when* test &rest body)\n  `(if ,test (begin ,@body) nil))\n(print (double 21))\n(print (when* #t 1 2 3))")))
 
 (define rve-compiler-default-sample 2)
 (define rve-compiler-rows 18)

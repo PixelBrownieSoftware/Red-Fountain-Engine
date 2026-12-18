@@ -375,6 +375,50 @@
   (equal? (rvm-run (rvasm-assemble optimized-program)) (list 6 -3 10))
   "Optimized program produced wrong output")
 
+(define unboxed-function-program
+  (rxc-compile-program
+    '((define (add1 x) (+ x 1))
+      (define (sum-to n)
+        (if (= n 0) 0 (+ n (sum-to (- n 1)))))
+      (print (add1 4))
+      (print (sum-to 5)))))
+(define cell-instructions
+  (filter (lambda (instr)
+            (and (pair? instr)
+                 (or (equal? (car instr) 'box)
+                     (equal? (car instr) 'unbox)
+                     (equal? (car instr) 'cellset))))
+          (cdr unboxed-function-program)))
+(rxc-test-check (null? cell-instructions)
+                "Non-closure functions still boxed local slots")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble unboxed-function-program))
+          (list 5 15))
+  "Unboxed function program produced wrong output")
+
+; Procedural macros: define-macro/defmacro with &rest, quasiquote and gensym.
+(define macro-program
+  (rxc-compile-program
+    '((define-macro (when-m test &rest body)
+        `(if ,test (begin ,@body) nil))
+      (define-macro (unless-m test &rest body)
+        `(if ,test nil (begin ,@body)))
+      (define-macro (swap! a b)
+        (let ((tmp (gensym "swap_")))
+          `(let ((,tmp ,a))
+             (set! ,a ,b)
+             (set! ,b ,tmp))))
+      (define (swap-sum x y)
+        (swap! x y)
+        (+ x y))
+      (print (when-m #t 1 2 3))
+      (print (unless-m #f 4 5))
+      (print (swap-sum 10 20))
+      (print (map (lambda (x) (when-m #t x)) (list 7 8))))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble macro-program)) (list 3 5 30 (list 7 8)))
+  "Procedural macro program produced wrong output")
+
 ; Short-circuit and/or skip unevaluated branches; cond bodies can be sequences.
 (define short-circuit-program
   (rxc-compile-program
@@ -413,6 +457,17 @@
 (let ((bad (try-eval '(rxc-compile-program ((not 1 2))))))
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Malformed not was accepted"))
+
+; Malformed macros must fail at compile time.
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define-macro (bad) ))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Empty macro body was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define-macro (m x) x)
+                        (define-macro (m y) y))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Duplicate macro was accepted"))
 
 ; Malformed letrec bindings must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program

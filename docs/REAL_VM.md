@@ -240,8 +240,9 @@ are displayed top-first (`#0` is the top of the stack).
   `quasiquote`/`unquote`/`unquote-splicing`, function calls (including calling
   closures/higher-order values), and core string/list/math builtins;
 - program forms: `(define name expr)`, `(define (name args...) body...)`,
-  top-level and local function definitions, `(set! name expr)`, `(print expr)`
-  and expression statements.
+  top-level and local function definitions, `(define-macro ...)`/`(defmacro ...)`
+  procedural macros, `(set! name expr)`, `(print expr)` and expression
+  statements.
 
 Booleans are real `#t`/`#f` values. Conditions follow REAL truthiness: only
 `#f` and `nil` are false; numbers including `0` are truthy. String literals
@@ -271,8 +272,11 @@ Compile errors raised while compiling forms parsed by `read-all` include source
 line and column information (`... at line N, column M`). Code generation also
 has simple-operand register fast paths: constants and local/global variable
 operands load straight into `r1` instead of spilling through the data stack,
-unary negation of numeric literals is folded, and binary/order/equality/
-string/list operations reuse the fast path where possible.
+unary negation and numeric `+`/`*`/`-` chains are constant-folded, dead code
+after unconditional `jmp`/`halt` is stripped, and binary/order/equality/
+string/list operations reuse the fast path where possible. Functions/expressions
+with no nested lambdas or local closures use raw frame slots (no box/unbox/cell
+overhead); only scopes that can be captured by a closure box their locals.
 
 `rxc-compile` handles a single expression into this assembly, uses `r0`/`r1`
 for expression values and the hybrid data stack for temporaries, leaves the
@@ -292,6 +296,14 @@ local slots allocated with `enter`/`stl`/`ldl`/`leave` (`box`/`unbox`/
 `cellset`, up to 255 locals per frame). `let` evaluates its initializers in
 the outer scope; `let*` evaluates them sequentially. Inner bindings shadow
 outer locals and globals.
+
+Procedural macros are collected from top-level `define-macro`/`defmacro`
+definitions and expanded before compilation. Macro parameters support
+`&rest`; macro bodies are evaluated by a compile-time evaluator supporting
+quote/quasiquote, list/string/math/predicate operations, `if`/`cond`/`let`/
+`let*`/`lambda`, `map`/`filter`, `gensym` and `error`. This is non-hygienic:
+use `gensym` in macro bodies for fresh names. `define-syntax`/`syntax-rules`
+pattern macros are not yet implemented in the compiled subset.
 
 `lambda` and local function definitions compile to closures. A closure
 captures the visible local cells by reference, so nested closures and outer
@@ -369,7 +381,8 @@ register fast paths and dead-code stripping after `jmp`/`halt`.
 bytecode), compares stage-1 output to stage-0, executes stage-1-compiled simple
 and recursive programs, and additionally compiles `compiler/rvasm.real` with the
 stage-0 compiler and runs the resulting self-hosted assembler to reproduce
-host assembler bytecode. Remaining larger work is a user-defined macro
-expander (`define-macro`/`define-syntax`) in the compiled subset, a full stage-2
-compiler fixed point and a more advanced global register allocator. Keep opcode
-numbers and encoding versioned; add instructions only when exercised by tests.
+host assembler bytecode. Procedural `define-macro`/`defmacro` expansion with `&rest`, quasiquote and
+`gensym` is implemented; remaining larger work is `define-syntax`/`syntax-rules`
+pattern macros in the compiled subset, a full stage-2 compiler fixed point and
+a more advanced global register allocator. Keep opcode numbers and encoding
+versioned; add instructions only when exercised by tests.

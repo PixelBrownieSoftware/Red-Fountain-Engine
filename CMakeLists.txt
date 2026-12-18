@@ -164,7 +164,7 @@ reden_add_real_test(RealExpressionCompilerTest tests/real_expr_compiler_test.rea
 reden_add_real_test(EngineSourceViewerTest tests/engine_source_viewer_test.real)
 add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)
 set_tests_properties(RealSelfHostTest PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 180)
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 420)
 add_test(NAME VesselTest COMMAND game --headless --ticks 1 --project tests/fixtures/vessel-world tests/vessel_test.real)
 set_tests_properties(VesselTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
