@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 2
+#define RVM_VERSION 3
 
 enum {
     RVM_OP_HALT = 0,
@@ -40,6 +40,12 @@ enum {
     RVM_OP_LDR = 27,
     RVM_OP_STR = 28,
     RVM_OP_BT = 29,
+    RVM_OP_BOX = 30,
+    RVM_OP_UNBOX = 31,
+    RVM_OP_CELLSET = 32,
+    RVM_OP_CLOSURE = 33,
+    RVM_OP_CALLR = 34,
+    RVM_OP_GETCAPTURE = 35,
 };
 
 typedef struct {
@@ -50,6 +56,7 @@ typedef struct {
 
 typedef struct {
     uint32_t *values;
+    lisp_value **closures;
     size_t count;
     size_t capacity;
 } VmCallStack;
@@ -246,15 +253,58 @@ static bool vm_address_value(lisp_value *value, unsigned *address) {
     return true;
 }
 
-static bool vm_call_push(VmCallStack *stack, uint32_t return_ip) {
+static bool vm_call_push(VmCallStack *stack, uint32_t return_ip,
+                         lisp_value *closure) {
     if (stack->count >= stack->capacity) {
         size_t next = stack->capacity ? stack->capacity * 2 : 32;
-        uint32_t *grown = realloc(stack->values, next * sizeof(uint32_t));
-        if (!grown) return false;
-        stack->values = grown;
+        uint32_t *grown_values = realloc(stack->values, next * sizeof(uint32_t));
+        if (!grown_values) return false;
+        stack->values = grown_values;
+        lisp_value **grown_closures =
+            realloc(stack->closures, next * sizeof(lisp_value *));
+        if (!grown_closures) return false;
+        stack->closures = grown_closures;
         stack->capacity = next;
     }
-    stack->values[stack->count++] = return_ip;
+    stack->values[stack->count] = return_ip;
+    stack->closures[stack->count] = lisp_retain(closure ? closure : lisp_nil());
+    stack->count++;
+    return true;
+}
+
+static bool vm_call_pop(VmCallStack *stack, uint32_t *return_ip) {
+    if (!stack || stack->count == 0) return false;
+    size_t index = --stack->count;
+    *return_ip = stack->values[index];
+    lisp_value *closure = stack->closures[index];
+    stack->closures[index] = lisp_nil();
+    if (closure && closure->type != LISP_NIL) lisp_release(&closure);
+    return true;
+}
+
+static bool vm_cell_p(lisp_value *value) {
+    return value && value->type == LISP_CONS &&
+           value->data.cons.cdr && value->data.cons.cdr->type == LISP_SYMBOL &&
+           strcmp(value->data.cons.cdr->data.symbol, "rvm-cell") == 0;
+}
+
+static bool vm_closure_parts(lisp_value *value, lisp_value **captures,
+                             uint32_t *target) {
+    if (!value || value->type != LISP_CONS) return false;
+    lisp_value *marker = value->data.cons.car;
+    if (!marker || marker->type != LISP_SYMBOL ||
+        strcmp(marker->data.symbol, "rvm-closure") != 0)
+        return false;
+    lisp_value *rest = value->data.cons.cdr;
+    if (!rest || rest->type != LISP_CONS) return false;
+    lisp_value *target_value = rest->data.cons.car;
+    if (!target_value || target_value->type != LISP_NUMBER) return false;
+    double number = target_value->data.number;
+    if (!isfinite(number) || number < 0.0 || number > 4294967295.0 ||
+        floor(number) != number)
+        return false;
+    if (captures) *captures = rest->data.cons.cdr;
+    if (target) *target = (uint32_t)number;
     return true;
 }
 
@@ -286,6 +336,14 @@ static void vm_machine_release_state(VmMachine *m) {
     if (m->data_stack.values) {
         vm_release_values(m->data_stack.values, m->data_stack.count);
         free(m->data_stack.values);
+    }
+    if (m->call_stack.closures) {
+        for (size_t i = 0; i < m->call_stack.count; i++) {
+            lisp_value *closure = m->call_stack.closures[i];
+            if (closure && closure->type != LISP_NIL) lisp_release(&closure);
+            m->call_stack.closures[i] = NULL;
+        }
+        free(m->call_stack.closures);
     }
     free(m->call_stack.values);
     free(m->frames.values);
@@ -475,19 +533,44 @@ static bool vm_step(VmMachine *m) {
             if (target >= m->word_count) {
                 vm_set_error(m, "rvm: call target out of range");
                 ok = false;
-            } else if (!vm_call_push(&m->call_stack, (uint32_t)m->ip)) {
+            } else if (!vm_call_push(&m->call_stack, (uint32_t)m->ip, NULL)) {
                 vm_set_error(m, "rvm: out of memory growing call stack");
                 ok = false;
             } else {
                 m->ip = target;
             }
         }
+    } else if (op == RVM_OP_CALLR) {
+        if (m->data_stack.count == 0) {
+            vm_set_error(m, "rvm: callr requires closure on data stack");
+            ok = false;
+        } else {
+            lisp_value *closure = m->data_stack.values[--m->data_stack.count];
+            m->data_stack.values[m->data_stack.count] = lisp_nil();
+            lisp_value *captures = lisp_nil();
+            uint32_t target = 0;
+            if (!vm_closure_parts(closure, &captures, &target)) {
+                vm_set_error(m, "rvm: callr expects a closure");
+                ok = false;
+            } else if (target >= m->word_count) {
+                vm_set_error(m, "rvm: closure target out of range");
+                ok = false;
+            } else if (!vm_call_push(&m->call_stack, (uint32_t)m->ip, closure)) {
+                vm_set_error(m, "rvm: out of memory growing call stack");
+                ok = false;
+            } else {
+                m->ip = target;
+            }
+            if (closure && closure->type != LISP_NIL) lisp_release(&closure);
+        }
     } else if (op == RVM_OP_RET) {
+        uint32_t return_ip = 0;
         if (m->call_stack.count == 0) {
             vm_set_error(m, "rvm: ret with empty call stack");
             ok = false;
         } else {
-            m->ip = m->call_stack.values[--m->call_stack.count];
+            vm_call_pop(&m->call_stack, &return_ip);
+            m->ip = return_ip;
             if (m->ip > m->word_count) {
                 vm_set_error(m, "rvm: invalid return address");
                 ok = false;
@@ -549,6 +632,139 @@ static bool vm_step(VmMachine *m) {
                     }
                 }
                 if (ok && take) m->ip = target;
+            }
+        }
+    } else if (op == RVM_OP_BOX) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *marker = lisp_symbol("rvm-cell");
+            lisp_value *cell = lisp_cons(m->registers[b], marker);
+            lisp_release(&marker);
+            if (!cell) {
+                vm_set_error(m, "rvm: out of memory creating cell");
+                ok = false;
+            } else {
+                vm_set_value(&m->registers[a], cell);
+                lisp_release(&cell);
+            }
+        }
+    } else if (op == RVM_OP_UNBOX) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!vm_cell_p(m->registers[b])) {
+            vm_set_error(m, "rvm: unbox expects a cell");
+            ok = false;
+        } else {
+            vm_set_value(&m->registers[a], m->registers[b]->data.cons.car);
+        }
+    } else if (op == RVM_OP_CELLSET) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!vm_cell_p(m->registers[a])) {
+            vm_set_error(m, "rvm: cellset expects a cell");
+            ok = false;
+        } else {
+            vm_set_value(&m->registers[a]->data.cons.car, m->registers[b]);
+        }
+    } else if (op == RVM_OP_CLOSURE) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid destination register");
+            ok = false;
+        } else if (m->ip >= m->word_count) {
+            vm_set_error(m, "rvm: closure missing target word");
+            ok = false;
+        } else {
+            uint32_t target = m->words[m->ip++];
+            unsigned capture_count = b;
+            if (target >= m->word_count) {
+                vm_set_error(m, "rvm: closure target out of range");
+                ok = false;
+            } else if (m->ip + capture_count > m->word_count) {
+                vm_set_error(m, "rvm: closure capture list truncated");
+                ok = false;
+            } else {
+                size_t slots_start = m->ip;
+                m->ip += capture_count;
+                if (capture_count > 0 &&
+                    (m->frames.count == 0 ||
+                     m->frames.values[m->frames.count - 1].local_count == 0)) {
+                    vm_set_error(m, "rvm: closure capture outside frame");
+                    ok = false;
+                } else {
+                    lisp_value *captures = lisp_nil();
+                    bool valid = true;
+                    for (size_t j = capture_count; j > 0 && valid; j--) {
+                        unsigned slot = m->words[slots_start + j - 1];
+                        if (slot >= m->frames.values[m->frames.count - 1].local_count ||
+                            m->fp + slot >= m->data_stack.count) {
+                            vm_set_error(m, "rvm: closure capture slot out of range");
+                            ok = false;
+                            valid = false;
+                        } else {
+                            lisp_value *cell = m->data_stack.values[m->fp + slot];
+                            if (!vm_cell_p(cell)) {
+                                vm_set_error(m, "rvm: closure capture slot is not a cell");
+                                ok = false;
+                                valid = false;
+                            } else {
+                                lisp_value *node = lisp_cons(cell, captures);
+                                lisp_release(&captures);
+                                captures = node;
+                            }
+                        }
+                    }
+                    if (valid) {
+                        lisp_value *marker = lisp_symbol("rvm-closure");
+                        lisp_value *target_value = lisp_number((double)target);
+                        lisp_value *tail = lisp_cons(target_value, captures);
+                        lisp_value *closure = lisp_cons(marker, tail);
+                        lisp_release(&marker);
+                        lisp_release(&target_value);
+                        lisp_release(&tail);
+                        vm_set_value(&m->registers[a], closure);
+                        lisp_release(&closure);
+                    }
+                    lisp_release(&captures);
+                }
+            }
+        }
+    } else if (op == RVM_OP_GETCAPTURE) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (m->call_stack.count == 0) {
+            vm_set_error(m, "rvm: getcapture outside closure call");
+            ok = false;
+        } else {
+            lisp_value *closure = m->call_stack.closures[m->call_stack.count - 1];
+            lisp_value *captures = lisp_nil();
+            uint32_t target = 0;
+            if (!vm_closure_parts(closure, &captures, &target)) {
+                vm_set_error(m, "rvm: getcapture outside closure");
+                ok = false;
+            } else {
+                lisp_value *cursor = captures;
+                unsigned index = b;
+                while (index > 0 && cursor && cursor->type == LISP_CONS) {
+                    cursor = cursor->data.cons.cdr;
+                    index--;
+                }
+                if (index > 0 || !cursor || cursor->type != LISP_CONS) {
+                    vm_set_error(m, "rvm: capture index out of range");
+                    ok = false;
+                } else {
+                    lisp_value *cell = cursor->data.cons.car;
+                    if (!vm_cell_p(cell)) {
+                        vm_set_error(m, "rvm: captured value is not a cell");
+                        ok = false;
+                    } else {
+                        vm_set_value(&m->registers[a], cell);
+                    }
+                }
             }
         }
     } else if (op == RVM_OP_INC || op == RVM_OP_DEC) {
@@ -662,11 +878,19 @@ static void vm_list_prepend(lisp_value **list, lisp_value *item) {
     *list = cell;
 }
 
+static char *vm_snapshot_text(lisp_value *value) {
+    if (vm_cell_p(value)) return lisp_write(value->data.cons.car);
+    lisp_value *captures = lisp_nil();
+    uint32_t target = 0;
+    if (vm_closure_parts(value, &captures, &target)) return "#<closure>";
+    return lisp_write(value);
+}
+
 static lisp_value *vm_machine_snapshot(VmMachine *m) {
     lisp_gc_pause();
     lisp_value *output = lisp_nil();
     for (size_t i = m->output_count; i > 0; i--) {
-        char *text = lisp_write(m->output_values[i - 1]);
+        char *text = vm_snapshot_text(m->output_values[i - 1]);
         lisp_value *str = lisp_string(text);
         vm_list_prepend(&output, str);
     }
@@ -674,7 +898,7 @@ static lisp_value *vm_machine_snapshot(VmMachine *m) {
     for (int addr = RVM_MEMORY_SIZE - 1; addr >= 0; addr--) {
         lisp_value *value = m->memory[addr];
         if (!value || value->type == LISP_NIL) continue;
-        char *text = lisp_write(value);
+        char *text = vm_snapshot_text(value);
         lisp_value *str = lisp_string(text);
         lisp_value *tail = lisp_cons(str, lisp_nil());
         lisp_release(&str);
@@ -686,14 +910,14 @@ static lisp_value *vm_machine_snapshot(VmMachine *m) {
     }
     lisp_value *registers = lisp_nil();
     for (int i = RVM_REGISTER_COUNT - 1; i >= 0; i--) {
-        char *text = lisp_write(m->registers[i]);
+        char *text = vm_snapshot_text(m->registers[i]);
         lisp_value *str = lisp_string(text);
         vm_list_prepend(&registers, str);
     }
     lisp_value *stack = lisp_nil();
     for (size_t i = 0; i < m->data_stack.count; i++) {
         lisp_value *value = m->data_stack.values[i];
-        char *text = lisp_write(value ? value : lisp_nil());
+        char *text = vm_snapshot_text(value ? value : lisp_nil());
         lisp_value *str = lisp_string(text);
         vm_list_prepend(&stack, str);
     }

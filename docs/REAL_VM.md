@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 2)
+  (version 3)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -57,9 +57,16 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 27 | `(ldr Rd Ra)` | `a=Rd`, `b=Ra` | load memory cell at address held in Ra |
 | 28 | `(str Rs Ra)` | `a=Rs`, `b=Ra` | store Rs into memory cell at address held in Ra |
 | 29 | `(bt Rs label)` | word + target word | branch if Rs is truthy (not `nil` or `#f`; `0` is truthy) |
+| 30 | `(box Rd Rs)` | `a=Rd`, `b=Rs` | create a mutable cell containing Rs in Rd |
+| 31 | `(unbox Rd Rc)` | `a=Rd`, `b=Rc` | load the value stored in cell Rc into Rd |
+| 32 | `(cellset Rc Rs)` | `a=Rc`, `b=Rs` | store Rs into mutable cell Rc |
+| 33 | `(closure Rd label slots...)` | word + target word + slot bytes | create a closure targeting label, capturing frame local cell slots |
+| 34 | `(callr)` | — | pop a closure from the data stack and call it |
+| 35 | `(getcapture Rd index)` | `a=Rd`, `b=index` | load captured cell index from the current closure call into Rd |
 
-Bytecode version 2 added `bt`; version 1 binaries reject it cleanly as an
-unsupported version. After rebuilding the C VM, close and relaunch any running
+Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
+closure calls. Older binaries reject new bytecode cleanly as an unsupported
+version. After rebuilding the C VM, close and relaunch any running
 launcher/game process — hot reload replaces REAL files, not the running C VM.
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
@@ -192,9 +199,11 @@ are displayed top-first (`#0` is the top of the stack).
 
 - expressions: numbers, `#t`, `#f`, `nil`, variables, unary `-`, variadic
   `+ - * /`, comparisons `= < <= > >=`, `not`, `and`, `or`, `if`, `cond`,
-  `begin`, `let`, `let*`, `set!`, and function calls;
+  `begin`, `let`, `let*`, `set!`, `lambda`, and function calls (including
+  calling closures/higher-order values);
 - program forms: `(define name expr)`, `(define (name args...) body...)`,
-  `(set! name expr)`, `(print expr)` and expression statements.
+  top-level and local function definitions, `(set! name expr)`, `(print expr)`
+  and expression statements.
 
 Booleans are real `#t`/`#f` values. Conditions follow REAL truthiness: only
 `#f` and `nil` are false; numbers including `0` are truthy. Comparisons compile
@@ -215,10 +224,20 @@ result in `r0`, prints it and halts:
 `rxc-compile-program` supports sequential top-level variables, assignments and
 top-level functions. Top-level variables are compiled as globals in VM memory
 cells `0..255` (`sta`/`ldm`) and are visible from every function. Parameters,
-function-local `define`s and `let`/`let*` bindings use frame local slots
-allocated with `enter`/`stl`/`ldl`/`leave` (up to 255 locals per frame).
-`let` evaluates its initializers in the outer scope; `let*` evaluates them
-sequentially. Inner bindings shadow outer locals and globals.
+function-local `define`s and `let`/`let*` bindings use mutable cells in frame
+local slots allocated with `enter`/`stl`/`ldl`/`leave` (`box`/`unbox`/
+`cellset`, up to 255 locals per frame). `let` evaluates its initializers in
+the outer scope; `let*` evaluates them sequentially. Inner bindings shadow
+outer locals and globals.
+
+`lambda` and local function definitions compile to closures. A closure
+captures the visible local cells by reference, so nested closures and outer
+code share reads/writes (including `set!`). Local `(define (name args...) ...)`
+definitions are recursive closures. Anonymous/higher-order calls evaluate the
+callee, push its closure on the data stack, evaluate arguments, pop arguments
+into `r0`..`rN-1` and execute `callr`; the callee loads captured cells with
+`getcapture`. Top-level functions remain direct `call` targets; wrap one in a
+`lambda` when passing it as a function value.
 
 ```lisp
 (rxc-compile-program
@@ -232,43 +251,53 @@ sequentially. Inner bindings shadow outer locals and globals.
       (let ((base 10)
             (scaled (* n 2)))
         (+ base scaled)))
+    (define (make-adder n)
+      (lambda (x) (+ x n)))
+    (define add5 (make-adder 5))
     (print (fact 6))
     (print (classify -5))
-    (print (offset 5))))
+    (print (offset 5))
+    (print (add5 3))))
 ```
 
 Calling convention:
 
-- Arguments are evaluated left to right and pushed on the data stack.
-- The caller pops them into `r0`..`rN-1` and executes `(call name)`.
-- The callee starts with `(enter slots)` and stores its parameters into local
-  slots with `stl`; its body leaves the return value in `r0`, then executes
+- Direct top-level calls evaluate arguments left to right, push them on the
+  data stack, pop them into `r0`..`rN-1` and execute `(call name)`.
+- Indirect closure calls evaluate the callee expression, push its closure,
+  evaluate arguments, pop arguments into `r0`..`rN-1` and execute `(callr)`
+  which pops the closure from the stack.
+- The callee starts with `(enter slots)` and boxes/stores its parameters into
+  cell slots with `box`/`stl`; lambda prologues load captured cells with
+  `getcapture`/`stl`; the body leaves the return value in `r0`, then executes
   `(leave)` and `(ret)`.
-- Calls may appear before the function definition; all top-level functions are
-  collected before code generation and emitted after the main `halt`.
-- Functions see their parameters, their own local `define`s and `let`
-  bindings, plus top-level globals. Recursive functions work once they have a
-  terminating conditional branch.
+- Calls may appear before top-level function definitions; all top-level
+  functions and lambda bodies are collected and emitted after the main `halt`.
+- Functions/closures see their parameters, their own local `define`s and `let`
+  bindings, captured outer locals, plus top-level globals. Recursive functions
+  work once they have a terminating conditional branch.
 - Compile-time errors cover duplicate/unknown functions, wrong argument
-  counts, duplicate parameters/locals/globals, unknown variables, nested
-  function definitions, malformed conditionals/comparisons and bad `let`
-  bindings.
+  counts, duplicate parameters/locals/globals, unknown variables, malformed
+  lambdas, malformed conditionals/comparisons and bad `let` bindings.
 
 `tests/real_expr_compiler_test.real` differential-tests compiled expressions
 against C-interpreter evaluation and checks programs with variables,
 assignment, printing, globals, `let`/`let*`, locals, nested/forward/zero-argument
-calls, comparisons, booleans, conditionals and recursion.
+calls, comparisons, booleans, conditionals, recursion, lambdas/closures,
+higher-order calls, captured mutation and recursive local functions.
 
 ## Scope and next steps
 
 The VM currently supports registers, arithmetic, print, halt, labels and
 branches, conditional branches, truthiness branching (`bt`), direct memory
-cells, indirect `ldr`/`str` addressing, `push`/`pop`, `call`/`ret`,
-frames/locals and debugger stepping. Values are existing REAL values (numbers
-use double precision; booleans are `#t`/`#f`).
+cells, indirect `ldr`/`str` addressing, `push`/`pop`, `call`/`ret`, mutable
+cells, closures/indirect calls, frames/locals and debugger stepping. Values
+are existing REAL values (numbers use double precision; booleans are `#t`/`#f`).
 
-The compiler subset does not yet implement nested functions/lambdas/closures,
-lexical capture/mutation across closures, non-numeric equality/comparisons,
-strings/lists, heap objects/GC integration, source-located compiler errors or
+The compiler subset supports lambdas, closures with shared captured cells,
+recursive local functions and higher-order calls. It does not yet implement
+first-class top-level function values without a lambda wrapper, named
+`let`/`letrec`, non-numeric equality/comparisons, strings/lists operations,
+broader heap/GC-backed runtime objects, source-located compiler errors or
 optimized register allocation. Keep opcode numbers and encoding versioned; add
 instructions only when exercised by tests.

@@ -4,13 +4,15 @@
 ;
 ; Expressions: numbers, booleans, nil, variables, unary (- x), variadic
 ;              (+ - * /), comparisons (= < <= > >=), not, and, or, if, cond,
-;              begin, let, let*, set!, and function calls.
+;              begin, let, let*, set!, lambda, and function calls.
 ; Programs: (define name expr), (define (name args...) body...), (set! name expr),
 ;           (print expr), and expression statements.
 ; Top-level variables are globals in VM memory cells 0..255 (visible from
-; functions); parameters, local defines and let/let* bindings use stack frame
-; locals. Booleans are real #t/#f values; if/cond/and/or/not use VM truthiness
-; (only nil and #f are false). Comparisons require numeric operands.
+; functions); parameters, local defines and let/let* bindings use boxed cells
+; in stack frame locals. Lambdas and local function definitions compile to
+; closures capturing the visible local cells by reference. Booleans are real
+; #t/#f values; if/cond/and/or/not use VM truthiness (only nil and #f are
+; false). Comparisons require numeric operands.
 
 (define (rxc-error message)
   (error (string-append "RXC: " message)))
@@ -257,6 +259,7 @@
 
 (define rxc-globals nil)
 (define rxc-slot-cursor 0)
+(define rxc-lambda-code nil)
 
 (define (rxc-alloc-slot)
   (if (>= rxc-slot-cursor 255)
@@ -296,7 +299,8 @@
         (rxc-error (string-append "unknown variable: " (write-to-string name)))
         (let ((code (rxc-emit-expr value env functions)))
           (if (equal? (car binding) 'local)
-              (append code (list (list 'stl (nth 1 binding) 'r0)))
+              (append code (list (list 'ldl 'r1 (nth 1 binding))
+                                 (list 'cellset 'r1 'r0)))
               (append code (list (list 'sta 'r0 (nth 1 binding)))))))))
 
 (define (rxc-check-bindings bindings kind)
@@ -317,7 +321,9 @@
              (slot (rxc-alloc-slot))
              (env2 (cons (list (car binding) slot) env)))
         (rxc-emit-let-parallel (cdr bindings) outer env2 functions
-          (append code init-code (list (list 'stl slot 'r0)))))))
+          (append code init-code
+            (list (list 'box 'r1 'r0)
+                  (list 'stl slot 'r1)))))))
 
 (define (rxc-emit-let-sequential bindings env functions code)
   (if (null? bindings)
@@ -327,7 +333,9 @@
              (slot (rxc-alloc-slot))
              (env2 (cons (list (car binding) slot) env)))
         (rxc-emit-let-sequential (cdr bindings) env2 functions
-          (append code init-code (list (list 'stl slot 'r0)))))))
+          (append code init-code
+            (list (list 'box 'r1 'r0)
+                  (list 'stl slot 'r1)))))))
 
 (define (rxc-emit-let expr env functions sequential?)
   (if (< (length expr) 3)
@@ -345,6 +353,88 @@
       (append (nth 0 compiled)
               (rxc-emit-sequence body (nth 1 compiled) functions)))))
 
+(define (rxc-bind-captures env index base)
+  (if (null? env)
+      nil
+      (cons (list (car (car env)) (+ base index))
+            (rxc-bind-captures (cdr env) (+ index 1) base))))
+
+(define (rxc-load-captures count index base code)
+  (if (>= index count)
+      code
+      (rxc-load-captures count (+ index 1) base
+        (append code
+          (list (list 'getcapture 'r0 index)
+                (list 'stl (+ base index) 'r0))))))
+
+(define (rxc-emit-lambda-parts params body outer-env functions)
+  (if (not (or (null? params) (pair? params)))
+      (rxc-error "lambda parameters must be a list"))
+  (if (not (rxc-valid-params? params))
+      (rxc-error "invalid lambda parameters"))
+  (if (> (length params) 16)
+      (rxc-error "too many lambda parameters (max 16)"))
+  (if (null? body)
+      (rxc-error "lambda has no body"))
+  (let* ((arity (length params))
+         (capture-count (length outer-env))
+         (hidden (+ arity capture-count)))
+    (if (> hidden 255)
+        (rxc-error "too many lambda locals/captures (max 255)"))
+    (let* ((label (gensym "rxc_lambda_"))
+           (saved-cursor rxc-slot-cursor)
+           (lambda-env (append (rxc-bind-params params 0)
+                               (rxc-bind-captures outer-env 0 arity))))
+      (set! rxc-slot-cursor hidden)
+      (let* ((body-code (rxc-emit-forms body lambda-env functions #f))
+             (slots rxc-slot-cursor))
+        (set! rxc-slot-cursor saved-cursor)
+        (let ((lambda-code
+                (append
+                  (list (list 'label label)
+                        (list 'enter slots))
+                  (rxc-store-params params 0 nil)
+                  (rxc-load-captures capture-count 0 arity nil)
+                  body-code
+                  (list (list 'leave)
+                        (list 'ret)))))
+          (set! rxc-lambda-code (append rxc-lambda-code (list lambda-code)))
+          (list (append (list 'closure 'r0 label)
+                        (map (lambda (binding) (nth 1 binding)) outer-env))))))))
+
+(define (rxc-emit-lambda expr env functions)
+  (if (< (length expr) 3)
+      (rxc-error "lambda expects (lambda (params...) body...)"))
+  (rxc-emit-lambda-parts (nth 1 expr) (cdr (cdr expr)) env functions))
+
+(define (rxc-emit-indirect-call head args env functions)
+  (let* ((head-code (rxc-emit-expr head env functions))
+         (args-code (rxc-emit-args args env functions nil))
+         (pops (rxc-pop-args (- (length args) 1) nil)))
+    (append head-code
+      (list (list 'push 'r0))
+      args-code
+      pops
+      (list (list 'callr)))))
+
+(define (rxc-emit-application head args env functions)
+  (if (symbol? head)
+      (if (not (null? (rxc-env-find head env)))
+          (rxc-emit-indirect-call head args env functions)
+          (if (not (null? (rxc-fn-find head functions)))
+              (rxc-emit-call head args env functions)
+              (if (not (null? (rxc-env-find head rxc-globals)))
+                  (rxc-emit-indirect-call head args env functions)
+                  (rxc-error (string-append "unknown function: "
+                                            (write-to-string head))))))
+      (rxc-emit-indirect-call head args env functions)))
+
+(define (rxc-append-lambda-code lists code)
+  (if (null? lists)
+      code
+      (rxc-append-lambda-code (cdr lists)
+                              (append code (car lists)))))
+
 (define (rxc-emit-expr expr env functions)
   (cond
     ((number? expr)
@@ -359,7 +449,8 @@
            (rxc-error (string-append "unknown variable: "
                                      (write-to-string expr)))
            (if (equal? (car binding) 'local)
-               (list (list 'ldl 'r0 (nth 1 binding)))
+               (list (list 'ldl 'r0 (nth 1 binding))
+                     (list 'unbox 'r0 'r0))
                (list (list 'ldm 'r0 (nth 1 binding)))))))
     ((and (pair? expr) (equal? (car expr) '-) (= (length expr) 2))
      (let ((operand (rxc-emit-expr (nth 1 expr) env functions)))
@@ -391,14 +482,17 @@
      (rxc-emit-let expr env functions #f))
     ((and (pair? expr) (equal? (car expr) 'let*))
      (rxc-emit-let expr env functions #t))
+    ((and (pair? expr) (equal? (car expr) 'lambda))
+     (rxc-emit-lambda expr env functions))
     ((and (pair? expr) (equal? (car expr) 'set!))
      (if (not (and (= (length expr) 3) (symbol? (nth 1 expr))))
          (rxc-error "set! expects (set! name expression)")
          (rxc-emit-set! (nth 1 expr) (nth 2 expr) env functions)))
     ((and (pair? expr) (rxc-comparison? (car expr)))
      (rxc-emit-comparison (car expr) (cdr expr) env functions))
-    ((and (pair? expr) (symbol? (car expr)))
-     (rxc-emit-call (car expr) (cdr expr) env functions))
+    ((and (pair? expr)
+          (or (symbol? (car expr)) (pair? (car expr))))
+     (rxc-emit-application (car expr) (cdr expr) env functions))
     (else
      (rxc-error (string-append "unsupported expression: "
                                (write-to-string expr))))))
@@ -406,15 +500,18 @@
 (define (rxc-compile expr)
   (set! rxc-globals nil)
   (set! rxc-slot-cursor 0)
+  (set! rxc-lambda-code nil)
   (let* ((body (rxc-emit-expr expr nil nil))
-         (slots rxc-slot-cursor))
+         (slots rxc-slot-cursor)
+         (lambda-code (rxc-append-lambda-code rxc-lambda-code nil)))
     (cons 'asm
       (append
         (if (> slots 0) (list (list 'enter slots)) nil)
         body
         (if (> slots 0) (list (list 'leave)) nil)
         (list (list 'print 'r0)
-              (list 'halt))))))
+              (list 'halt))
+        lambda-code))))
 
 ; ---------------------------------------------------------------- programs
 
@@ -432,9 +529,37 @@
       (let ((form (car forms)))
         (cond
           ((rxc-function-definition? form)
-           (if (not top-level?)
-               (rxc-error "nested function definitions are not supported yet"))
-           (rxc-emit-forms (cdr forms) env functions top-level?))
+           (if top-level?
+               (rxc-emit-forms (cdr forms) env functions top-level?)
+               (let* ((signature (nth 1 form))
+                      (name (car signature))
+                      (params (cdr signature))
+                      (body (cdr (cdr form))))
+                 (if (not (symbol? name))
+                     (rxc-error "function name must be a symbol"))
+                 (if (not (rxc-valid-params? params))
+                     (rxc-error (string-append "invalid parameters for "
+                                               (write-to-string name))))
+                 (if (> (length params) 16)
+                     (rxc-error "too many function parameters"))
+                 (if (null? body)
+                     (rxc-error (string-append "function has no body: "
+                                               (write-to-string name))))
+                 (if (not (null? (rxc-env-find name env)))
+                     (rxc-error (string-append "duplicate variable: "
+                                               (write-to-string name))))
+                 (let* ((slot (rxc-alloc-slot))
+                        (env2 (cons (list name slot) env))
+                        (prebox (list (list 'lda 'r1 nil)
+                                      (list 'box 'r1 'r1)
+                                      (list 'stl slot 'r1)))
+                        (closure-code
+                          (rxc-emit-lambda-parts params body env2 functions))
+                        (store (list (list 'ldl 'r1 slot)
+                                     (list 'cellset 'r1 'r0))))
+                   (append prebox closure-code store
+                     (rxc-emit-forms (cdr forms) env2 functions
+                                     top-level?))))))
           ((rxc-value-define? form)
            (if (not (= (length form) 3))
                (rxc-error "define expects (define name expression)"))
@@ -456,7 +581,8 @@
                          (code (rxc-emit-expr (nth 2 form) env functions)))
                      (let ((env2 (cons (list name slot) env)))
                        (append code
-                         (list (list 'stl slot 'r0))
+                         (list (list 'box 'r1 'r0)
+                               (list 'stl slot 'r1))
                          (rxc-emit-forms (cdr forms) env2 functions
                                          top-level?))))))))
           ((rxc-statement? form 'set!)
@@ -482,9 +608,11 @@
 (define (rxc-store-params params index code)
   (if (null? params)
       code
-      (rxc-store-params (cdr params) (+ index 1)
-        (append code
-          (list (list 'stl index (rxc-register-symbol index)))))))
+      (let ((reg (rxc-register-symbol index)))
+        (rxc-store-params (cdr params) (+ index 1)
+          (append code
+            (list (list 'box reg reg)
+                  (list 'stl index reg)))))))
 
 (define (rxc-emit-function entry functions)
   (let* ((name (car entry))
@@ -510,16 +638,19 @@
          (globals (rxc-collect-globals forms nil 0)))
     (set! rxc-globals globals)
     (set! rxc-slot-cursor 0)
+    (set! rxc-lambda-code nil)
     (let* ((main-body (rxc-emit-forms forms nil functions #t))
            (main-slots rxc-slot-cursor)
-           (function-code (rxc-compile-functions functions functions nil)))
+           (function-code (rxc-compile-functions functions functions nil))
+           (lambda-code (rxc-append-lambda-code rxc-lambda-code nil)))
       (cons 'asm
         (append
           (if (> main-slots 0) (list (list 'enter main-slots)) nil)
           main-body
           (if (> main-slots 0) (list (list 'leave)) nil)
           (list (list 'halt))
-          function-code)))))
+          function-code
+          lambda-code)))))
 
 (define (rxc-compile-functions functions all-functions code)
   (if (null? functions)

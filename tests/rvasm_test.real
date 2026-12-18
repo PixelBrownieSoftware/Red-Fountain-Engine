@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 2) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 3) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -168,6 +168,60 @@
   (equal? (rvm-run (rvasm-assemble truthy-program)) (list 2 3 5 8))
   "Truthiness branch produced wrong output")
 (rvasm-test-check (not (null? (rvasm-doc 'bt))) "bt opcode docs missing")
+
+; Mutable cells, captured closure cells and indirect closure calls.
+(define cell-program
+  (list 'asm
+    (list 'lda 'r0 5)
+    (list 'box 'r1 'r0)
+    (list 'lda 'r0 9)
+    (list 'cellset 'r1 'r0)
+    (list 'unbox 'r2 'r1)
+    (list 'print 'r2)
+    (list 'halt)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble cell-program)) (list 9))
+  "Cell box/cellset/unbox produced wrong output")
+
+(define closure-program
+  (list 'asm
+    (list 'enter 2)
+    (list 'lda 'r0 10)
+    (list 'box 'r1 'r0)
+    (list 'stl 0 'r1)
+    (list 'closure 'r2 'addcap 0)
+    (list 'stl 1 'r2)
+    (list 'push 'r2)
+    (list 'lda 'r0 5)
+    (list 'push 'r0)
+    (list 'pop 'r0)
+    (list 'callr)
+    (list 'print 'r0)
+    (list 'ldl 'r3 1)
+    (list 'push 'r3)
+    (list 'lda 'r0 7)
+    (list 'push 'r0)
+    (list 'pop 'r0)
+    (list 'callr)
+    (list 'print 'r0)
+    (list 'halt)
+    (list 'label 'addcap)
+    (list 'enter 2)
+    (list 'box 'r0 'r0)
+    (list 'stl 0 'r0)
+    (list 'getcapture 'r0 0)
+    (list 'stl 1 'r0)
+    (list 'ldl 'r0 0)
+    (list 'unbox 'r0 'r0)
+    (list 'ldl 'r1 1)
+    (list 'unbox 'r1 'r1)
+    (list 'add 'r0 'r0 'r1)
+    (list 'leave)
+    (list 'ret)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble closure-program)) (list 15 17))
+  "Closure/callr/getcapture program produced wrong output")
+(rvasm-test-check (not (null? (rvasm-doc 'closure))) "closure opcode docs missing")
 
 ; Unknown labels must fail at assembly time.
 (let ((bad-label

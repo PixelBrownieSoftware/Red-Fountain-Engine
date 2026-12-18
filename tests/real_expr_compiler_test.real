@@ -116,6 +116,9 @@
 (rxc-check '(let ((x 2) (y 3)) (+ x y)))
 (rxc-check '(let* ((x 2) (y (+ x 3))) (* x y)))
 (rxc-check '(let ((x 1)) (let ((x 2)) x)))
+(rxc-check '((lambda (x) (* x x)) 5))
+(rxc-check '(let ((y 10)) ((lambda (x) (+ x y)) 5)))
+(rxc-check '(let ((f (lambda (x) (+ x 1)))) (f 9)))
 
 (define conditional-program
   (rxc-compile-program
@@ -171,6 +174,34 @@
           (list 15 11 11 21 22 17 5))
   "Global/let scope program produced wrong output")
 
+; Closures, higher-order functions, lexical capture/mutation and local functions.
+(define closure-program
+  (rxc-compile-program
+    '((define (make-adder n)
+        (lambda (x) (+ x n)))
+      (define add5 (make-adder 5))
+      (print (add5 3))
+      (define (outer x)
+        (lambda (y)
+          (lambda (z) (+ x y z))))
+      (print (((outer 10) 20) 30))
+      (define (run-fact)
+        (define (fact n)
+          (if (<= n 1) 1 (* n (fact (- n 1)))))
+        (fact 4))
+      (print (run-fact))
+      (print
+        (let ((count 0))
+          (let ((bump (lambda () (set! count (+ count 1)) count)))
+            (begin
+              (bump)
+              (let ((a (bump)))
+                (let ((b count))
+                  (+ a b))))))))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble closure-program)) (list 8 60 24 4))
+  "Closure/higher-order program produced wrong output")
+
 ; Short-circuit and/or skip unevaluated branches; cond bodies can be sequences.
 (define short-circuit-program
   (rxc-compile-program
@@ -194,6 +225,14 @@
 (let ((bad (try-eval '(rxc-compile-program ((not 1 2))))))
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Malformed not was accepted"))
+
+; Malformed lambdas and local functions must fail at compile time.
+(let ((bad (try-eval '(rxc-compile-program ((print ((lambda (x x) x) 1)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Duplicate lambda parameter was accepted"))
+(let ((bad (try-eval '(rxc-compile-program ((print (lambda (x))))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Empty lambda body was accepted"))
 
 ; Malformed or unbound lexical scopes must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program ((let ((x)) x))))))

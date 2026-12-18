@@ -229,6 +229,34 @@
 (rve-test-check (equal? (nth 1 (rve-lines)) (list 'stl 0 'r0))
                 "stl instruction was not appended")
 
+; Cell/closure opcodes through the editor builder.
+(rve-new-file)
+(rve-start-add)
+(rve-choose-option "op-box")
+(rve-choose-option "r1")
+(rve-choose-option "r0")
+(rve-finish-line)
+(rve-test-check (equal? (nth 0 (rve-lines)) (list 'box 'r1 'r0))
+                "box instruction was not appended")
+(rve-start-add)
+(rve-choose-option "op-unbox")
+(rve-choose-option "r2")
+(rve-choose-option "r1")
+(rve-finish-line)
+(rve-start-add)
+(rve-choose-option "op-callr")
+(rve-finish-line)
+(rve-test-check (equal? (nth 2 (rve-lines)) (list 'callr))
+                "callr instruction was not appended")
+(rve-start-add)
+(rve-choose-option "op-getcapture")
+(rve-choose-option "r3")
+(rve-choose-option "addr")
+(edit-set-text (entity-get rve-state "address-field") "0")
+(rve-finish-line)
+(rve-test-check (equal? (nth 3 (rve-lines)) (list 'getcapture 'r3 0))
+                "getcapture instruction was not appended")
+
 ; Debug button click must start a debug session; Load opens the file picker.
 (on-mouse-button-pressed MOUSE-LEFT 570 76)
 (rve-test-check (equal? (entity-get rve-state "file-picker-open") #t)
@@ -319,6 +347,13 @@
 (rve-test-check (> (length (entity-get rve-state "compiler-assembly-lines")) 18)
                 "Compiler panel should expose scrollable generated assembly")
 (render)
+
+(edit-set-text compiler-test-field
+  "(define (make-adder n) (lambda (x) (+ x n)))\n(print ((make-adder 5) 3))")
+(rve-test-check (rve-compiler-compile #t)
+                "Compiler panel failed to compile closure program")
+(rve-test-check (equal? (entity-get rve-state "compiler-output") "8")
+                "Compiler panel closure program produced wrong output")
 
 (edit-set-text compiler-test-field "(print (+ 20 22))")
 (rve-test-check (rve-compiler-compile #t)
