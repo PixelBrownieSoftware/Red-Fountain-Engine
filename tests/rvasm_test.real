@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 8) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 9) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -355,6 +355,23 @@
   (equal? (rvm-run (rvasm-assemble helper-program))
           (list 3 "aé" "中" 2 #f #t #t))
   "UTF8/math/predicate opcodes produced wrong output")
+
+; File/source globals for compiled compiler bootstrapping.
+(define read-program
+  (list 'asm
+    (list 'lda 'r0 "examples/asm/arithmetic.real")
+    (list 'readfile 'r1 'r0)
+    (list 'strlen 'r2 'r1)
+    (list 'readall 'r3 'r1)
+    (list 'length 'r4 'r3)
+    (list 'print 'r2)
+    (list 'print 'r4)
+    (list 'halt)))
+(let ((result (rvm-run-silent (rvasm-assemble read-program))))
+  (rvasm-test-check (> (nth 0 result) 0)
+                    "readfile returned empty source")
+  (rvasm-test-check (> (nth 1 result) 0)
+                    "readall returned no forms"))
 
 ; Unknown labels must fail at assembly time.
 (let ((bad-label

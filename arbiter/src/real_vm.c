@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 8
+#define RVM_VERSION 9
 
 enum {
     RVM_OP_HALT = 0,
@@ -79,6 +79,8 @@ enum {
     RVM_OP_CEIL = 66,
     RVM_OP_ABS = 67,
     RVM_OP_SQRT = 68,
+    RVM_OP_READFILE = 69,
+    RVM_OP_READALL = 70,
 };
 
 typedef struct {
@@ -402,9 +404,15 @@ static bool vm_output_push(VmMachine *m, lisp_value *value) {
     }
     m->output_values[m->output_count++] = lisp_retain(value ? value : lisp_nil());
     if (m->print_stdout) {
-        char *text = lisp_write(value);
-        if (lisp_error_occurred()) return false;
-        printf("%s\n", text);
+        char *text = lisp_write_data(value);
+        if (!text) {
+            lisp_clear_error();
+            text = lisp_write(value);
+            printf("%s\n", text);
+        } else {
+            printf("%s\n", text);
+            free(text);
+        }
     }
     return true;
 }
@@ -651,6 +659,21 @@ static lisp_value *vm_split_lines(lisp_value *value) {
     lisp_value *ordered = vm_reverse_list(result);
     lisp_release(&result);
     return ordered;
+}
+
+static char *vm_read_entire_file(const char *path) {
+    FILE *file = fopen(path, "rb");
+    if (!file) return NULL;
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return NULL; }
+    long length = ftell(file);
+    if (length < 0) { fclose(file); return NULL; }
+    if (fseek(file, 0, SEEK_SET) != 0) { fclose(file); return NULL; }
+    char *buffer = malloc((size_t)length + 1);
+    if (!buffer) { fclose(file); return NULL; }
+    size_t read = fread(buffer, 1, (size_t)length, file);
+    fclose(file);
+    buffer[read] = '\0';
+    return buffer;
 }
 
 static bool vm_step(VmMachine *m) {
@@ -1258,6 +1281,39 @@ static bool vm_step(VmMachine *m) {
             vm_set_value(&m->registers[a], result);
             lisp_release(&result);
         }
+    } else if (op == RVM_OP_READFILE) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_STRING) {
+            vm_set_error(m, "rvm: readfile expects a path string");
+            ok = false;
+        } else {
+            char *content = vm_read_entire_file(m->registers[b]->data.string);
+            if (!content) {
+                vm_set_error(m, "rvm: could not read file");
+                ok = false;
+            } else {
+                lisp_value *result = lisp_string(content);
+                free(content);
+                vm_set_value(&m->registers[a], result);
+                lisp_release(&result);
+            }
+        }
+    } else if (op == RVM_OP_READALL) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_STRING) {
+            vm_set_error(m, "rvm: readall expects a source string");
+            ok = false;
+        } else {
+            lisp_gc_pause();
+            lisp_value *forms = lisp_read_all(m->registers[b]->data.string);
+            lisp_gc_resume();
+            vm_set_value(&m->registers[a], forms ? forms : lisp_nil());
+            if (forms && forms->type != LISP_NIL) lisp_release(&forms);
+        }
     } else if (op == RVM_OP_FLOOR || op == RVM_OP_CEIL ||
                op == RVM_OP_ABS || op == RVM_OP_SQRT) {
         if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
@@ -1502,10 +1558,13 @@ static lisp_value *vm_machine_snapshot(VmMachine *m) {
     return result;
 }
 
-static lisp_value *builtin_rvm_run(lisp_env *env, lisp_value *args) {
+static lisp_value *builtin_rvm_run_impl(lisp_env *env, lisp_value *args,
+                                        const char *name, bool print_stdout) {
     (void)env;
     if (!args || args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL) {
-        lisp_transaction_error("rvm-run expects one bytecode value");
+        char message[128];
+        snprintf(message, sizeof(message), "%s expects one bytecode value", name);
+        lisp_transaction_error(message);
         return lisp_nil();
     }
     VmMachine m;
@@ -1515,7 +1574,7 @@ static lisp_value *builtin_rvm_run(lisp_env *env, lisp_value *args) {
         lisp_transaction_error(error);
         return lisp_nil();
     }
-    m.print_stdout = true;
+    m.print_stdout = print_stdout;
     lisp_gc_pause();
     while (!m.halted && !m.error) vm_step(&m);
     lisp_value *result = lisp_nil();
@@ -1535,6 +1594,14 @@ static lisp_value *builtin_rvm_run(lisp_env *env, lisp_value *args) {
     }
     vm_machine_destroy(&m);
     return result;
+}
+
+static lisp_value *builtin_rvm_run(lisp_env *env, lisp_value *args) {
+    return builtin_rvm_run_impl(env, args, "rvm-run", true);
+}
+
+static lisp_value *builtin_rvm_run_silent(lisp_env *env, lisp_value *args) {
+    return builtin_rvm_run_impl(env, args, "rvm-run-silent", false);
 }
 
 static lisp_value *builtin_rvm_version(lisp_env *env, lisp_value *args) {
@@ -1656,6 +1723,8 @@ static lisp_value *builtin_rvm_debug_stop(lisp_env *env, lisp_value *args) {
 void real_vm_bindings_register(lisp_env *env) {
     if (!env) return;
     lisp_env_define(env, "rvm-run", lisp_builtin(builtin_rvm_run, "rvm-run"));
+    lisp_env_define(env, "rvm-run-silent",
+                    lisp_builtin(builtin_rvm_run_silent, "rvm-run-silent"));
     lisp_env_define(env, "rvm-version", lisp_builtin(builtin_rvm_version, "rvm-version"));
     lisp_env_define(env, "rvm-debug-start",
                     lisp_builtin(builtin_rvm_debug_start, "rvm-debug-start"));

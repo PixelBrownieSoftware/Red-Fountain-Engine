@@ -1428,6 +1428,10 @@
      (rxc-emit-unary-builtin 'abs args env functions))
     ((equal? name 'sqrt)
      (rxc-emit-unary-builtin 'sqrt args env functions))
+    ((equal? name 'file-read)
+     (rxc-emit-unary-builtin 'readfile args env functions))
+    ((equal? name 'read-all)
+     (rxc-emit-unary-builtin 'readall args env functions))
     (else nil)))
 
 (define (rxc-emit-expr expr env functions)

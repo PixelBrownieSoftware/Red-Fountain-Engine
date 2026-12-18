@@ -1,0 +1,9 @@
+; Stage-2 self-hosting driver. Compiled as part of the self-hosted compiler.
+; Reads the compiler source and this driver from disk, compiles both together,
+; and prints the resulting assembly data.
+(define selfhost-compiler-path "compiler/real_expr_compiler.real")
+(define selfhost-driver-path "tests/selfhost_driver.real")
+(define selfhost-compiler-forms (read-all (file-read selfhost-compiler-path)))
+(define selfhost-driver-forms (read-all (file-read selfhost-driver-path)))
+(print (rxc-compile-program
+         (append selfhost-compiler-forms selfhost-driver-forms)))

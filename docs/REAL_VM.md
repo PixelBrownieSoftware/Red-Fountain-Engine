@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 8)
+  (version 9)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -96,14 +96,20 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 66 | `(ceil Rd Ra)` | `a=Rd`, `b=Ra` | numeric ceil |
 | 67 | `(abs Rd Ra)` | `a=Rd`, `b=Ra` | numeric absolute value |
 | 68 | `(sqrt Rd Ra)` | `a=Rd`, `b=Ra` | numeric square root |
+| 69 | `(readfile Rd Rs)` | `a=Rd`, `b=Rs` | read file path Rs into string Rd |
+| 70 | `(readall Rd Rs)` | `a=Rd`, `b=Rs` | parse all REAL forms from string Rs into list Rd |
 
 Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
 closure calls; version 4 added `eq`/`equal`; version 5 added strings/lists
 operations; version 6 added runtime meta operations; version 7 added UTF-8 and
-predicate helpers; version 8 added unary numeric math ops. Older binaries reject
-new bytecode cleanly as an unsupported version. After rebuilding the C VM,
-close and relaunch any running launcher/game process — hot reload replaces REAL
-files, not the running C VM.
+predicate helpers; version 8 added unary numeric math ops; version 9 added
+file/source reading for the self-hosting bootstrap driver. Older binaries
+reject new bytecode cleanly as an unsupported version. After rebuilding the C
+VM, close and relaunch any running launcher/game process — hot reload replaces
+REAL files, not the running C VM.
+
+`rvm-run-silent` executes bytecode like `rvm-run` and returns printed values
+without echoing them to stdout; used by the stage-2 bootstrap test.
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
@@ -377,14 +383,17 @@ are existing REAL values (numbers use double precision; booleans are `#t`/`#f`).
 
 The shortlist and follow-up language items are implemented: self-hosting
 operations, `map`/`filter`, UTF-8/string/list/math helpers, `quasiquote`/
-`unquote`/`unquote-splicing`, `when`/`unless`, constant folding, simple-operand
-register fast paths and dead-code stripping after `jmp`/`halt`.
-`tests/real_selfhost_test.real` compiles the compiler with itself (stage-1
-bytecode), compares stage-1 output to stage-0, executes stage-1-compiled simple
-and recursive programs, and additionally compiles `compiler/rvasm.real` with the
-stage-0 compiler and runs the resulting self-hosted assembler to reproduce
-host assembler bytecode. Procedural `define-macro`/`defmacro` expansion with `&rest`, quasiquote and
-`gensym` is implemented; remaining larger work is `define-syntax`/`syntax-rules`
-pattern macros in the compiled subset, a full stage-2 compiler fixed point and
-a more advanced global register allocator. Keep opcode numbers and encoding
-versioned; add instructions only when exercised by tests.
+`unquote`/`unquote-splicing`, `when`/`unless`, procedural `define-macro`/
+`defmacro` macros, constant folding, simple-operand register fast paths,
+call-argument register fast paths, dead-code stripping after `jmp`/`halt` and
+unboxed non-captured locals. `tests/real_selfhost_test.real` compiles the
+compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
+executes stage-1-compiled simple and recursive programs, and additionally
+compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
+self-hosted assembler to reproduce host assembler bytecode.
+`tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
+stage-1 read and compile the full compiler+driver source, then asserts the
+resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Remaining
+larger work is `define-syntax`/`syntax-rules` pattern macros in the compiled
+subset and a more advanced global register allocator. Keep opcode numbers and
+encoding versioned; add instructions only when exercised by tests.

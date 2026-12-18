@@ -1,0 +1,25 @@
+; Stage-2 fixed point: stage-1 compiles the full compiler+driver; stage-2
+; compiles the same source again and must produce identical assembly/bytecode.
+(load-file "compiler/rvasm.real")
+(load-file "compiler/real_expr_compiler.real")
+
+(define (stage2-check condition message)
+  (if condition #t (error message)))
+
+(define compiler-forms (read-all (file-read "compiler/real_expr_compiler.real")))
+(define driver-forms (read-all (file-read "tests/selfhost_driver.real")))
+(define program-forms (append compiler-forms driver-forms))
+
+(print "Stage-0 compiling stage-1 bootstrap compiler...")
+(define stage1-bytecode
+  (rvasm-assemble (rxc-compile-program program-forms)))
+(print "Stage-1 compiling full source...")
+(define stage1-results (rvm-run-silent stage1-bytecode))
+(define stage2-assembly (car stage1-results))
+(print "Stage-2 assembly instructions:" (length (cdr stage2-assembly)))
+(define stage2-bytecode (rvasm-assemble stage2-assembly))
+(stage2-check (equal? stage1-bytecode stage2-bytecode)
+              "Stage-1/Stage-2 bytecode fixed point mismatch")
+(print "Stage-2 fixed point OK")
+
+(define (update) nil)

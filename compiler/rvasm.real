@@ -10,7 +10,7 @@
 ;     (print r0)
 ;     (blt r0 r5 loop)  ; branch if r0 < r5
 ;     (halt))
-; Bytecode shape: (rvm-code (version 8) (words (...)) (consts (...)))
+; Bytecode shape: (rvm-code (version 9) (words (...)) (consts (...)))
 ; Instruction word: (opcode << 24) | (a << 16) | (b << 8) | c.
 ; Jumps and branches emit a second word containing the absolute target index.
 
@@ -88,7 +88,9 @@
     (list 'floor "(floor Rd Ra)" "Rd = floor(Ra) for numeric Ra.")
     (list 'ceil "(ceil Rd Ra)" "Rd = ceil(Ra) for numeric Ra.")
     (list 'abs "(abs Rd Ra)" "Rd = abs(Ra) for numeric Ra.")
-    (list 'sqrt "(sqrt Rd Ra)" "Rd = sqrt(Ra) for numeric Ra.")))
+    (list 'sqrt "(sqrt Rd Ra)" "Rd = sqrt(Ra) for numeric Ra.")
+    (list 'readfile "(readfile Rd Rs)" "Read file path Rs into string Rd.")
+    (list 'readall "(readall Rd Rs)" "Parse all REAL forms from string Rs into list Rd.")))
 
 (define (rvasm-doc-find docs mnemonic)
   (if (null? docs)
@@ -209,6 +211,8 @@
     ((equal? op 'ceil) 66)
     ((equal? op 'abs) 67)
     ((equal? op 'sqrt) 68)
+    ((equal? op 'readfile) 69)
+    ((equal? op 'readall) 70)
     (else (rvasm-error (string-append "unknown instruction: "
                                       (write-to-string op))))))
 
@@ -270,7 +274,8 @@
            (equal? op 'numberp) (equal? op 'stringp) (equal? op 'symbolp)
            (equal? op 'utf8len) (equal? op 'listp) (equal? op 'boolp)
            (equal? op 'intp) (equal? op 'floor) (equal? op 'ceil)
-           (equal? op 'abs) (equal? op 'sqrt))
+           (equal? op 'abs) (equal? op 'sqrt) (equal? op 'readfile)
+           (equal? op 'readall))
        (rvasm-check-length instr 3)
        1)
       ((or (equal? op 'utf8take) (equal? op 'utf8drop))
@@ -510,7 +515,8 @@
            (equal? op 'numberp) (equal? op 'stringp) (equal? op 'symbolp)
            (equal? op 'utf8len) (equal? op 'listp) (equal? op 'boolp)
            (equal? op 'intp) (equal? op 'floor) (equal? op 'ceil)
-           (equal? op 'abs) (equal? op 'sqrt))
+           (equal? op 'abs) (equal? op 'sqrt) (equal? op 'readfile)
+           (equal? op 'readall))
        (rvasm-check-length instr 3)
        (list (list (rvasm-word (rvasm-opcode op)
                                (rvasm-register (nth 1 instr))
@@ -606,7 +612,7 @@
          (total-words (nth 1 first))
          (encoded (rvasm-encode-all (cdr program) labels nil total-words nil)))
     (list 'rvm-code
-          (list 'version 8)
+          (list 'version 9)
           (list 'words (nth 0 encoded))
           (list 'consts (nth 1 encoded))
           (list 'lines (rvasm-build-line-map (cdr program) 0)))))
