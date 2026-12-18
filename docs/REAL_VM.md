@@ -374,9 +374,18 @@ Calling convention:
   functions/lambdas to `r3`..`r15`, using only registers at or above the
   function arity so parameter moves cannot clobber later argument registers.
   Unpromoted slots spill to frame slots. Used callee-saved registers are saved
-  on entry and restored before `leave`; callers spill allocated registers that
-  overlap `r3`..`r(N-1)` around calls with more than three arguments. Captured
-  or boxed scopes remain frame-based.
+  on entry and restored before `leave`; around calls with more than three
+  arguments, all argument-written callee-saved registers `r3`..`r(N-1)` are
+  saved on entry to the call and restored after it, so nested calls preserve
+  outer frame/allocated values. Captured or boxed scopes remain frame-based.
+- Direct calls in tail position compile as a frame exit plus jump when the
+  target takes at most three arguments: arguments are prepared in `r0`..`r2`,
+  the caller restores its callee-saved registers, executes `leave`, and jumps
+  to the callee label without pushing a call return address. Tail positions
+  propagate through function/lambda bodies and `if`/`cond`/`let`/`let*`/
+  `letrec`/`begin`/`and`/`or`/`when`/`unless`, so direct self-recursion and
+  mutual recursion run in constant call-stack depth. Indirect calls and calls
+  with more than three arguments stay ordinary calls for now.
 - Calls may appear before top-level function definitions; all top-level
   functions and lambda bodies are collected and emitted after the main `halt`.
 - Functions/closures see their parameters, their own local `define`s, `let`
@@ -408,8 +417,10 @@ operations, `map`/`filter`, UTF-8/string/list/math helpers, `quasiquote`/
 `defmacro` macros, constant folding and constant-`if` branch selection,
 simple-operand and call-argument register fast paths, dead-code stripping after
 `jmp`/`halt`, dead-write elimination, unboxed non-captured locals, global
-local-slot register allocation with spilling, and temporary-move coalescing
-into adjacent operations. `tests/real_selfhost_test.real` compiles the
+local-slot register allocation with spilling, temporary-move coalescing into
+adjacent operations, direct tail-call lowering with constant-depth recursion,
+and multi-file compilation via `rxc-compile-files` (reads and combines source
+files in order). `tests/real_selfhost_test.real` compiles the
 compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
 executes stage-1-compiled simple and recursive programs, and additionally
 compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
@@ -417,7 +428,8 @@ self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
-future compiler work is loop/induction optimizations, constant propagation
-across blocks, richer compiler diagnostics and further VM/runtime performance
+future compiler work is explicit loop syntax/induction optimizations, indirect
+and >3-argument tail calls, manifest/launcher project wiring, cross-block
+constant propagation, richer diagnostics and further VM/runtime performance
 tuning. Keep opcode numbers and encoding versioned; add instructions only when
 exercised by tests.

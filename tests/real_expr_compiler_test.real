@@ -647,6 +647,65 @@
           (list (* 4 (+ 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16))))
   "Register spill program produced wrong output")
 
+; Direct tail calls compile to frame-leave jumps; tail positions propagate
+; through if/cond/let and mutual recursion. Also verifies nested calls preserve
+; outer register-allocated locals.
+(define tail-program
+  (rxc-compile-program
+    '((define (sum n acc)
+        (if (= n 0) acc (sum (- n 1) (+ acc n))))
+      (define (loop n acc)
+        (cond
+          ((= n 0) acc)
+          (else
+            (let ((n2 (- n 1)) (a2 (+ acc n)))
+              (loop n2 a2)))))
+      (define (even? n)
+        (if (= n 0) #t (odd? (- n 1))))
+      (define (odd? n)
+        (if (= n 0) #f (even? (- n 1))))
+      (define (sum8 a b c d e f g h)
+        (+ a b c d e f g h))
+      (define (mid x) (+ x (sum8 1 2 3 4 5 6 7 8)))
+      (define (outer x)
+        (let ((v (* x 2)))
+          (+ v v v v (mid x) v v v v)))
+      (print (sum 10000 0))
+      (print (loop 10000 0))
+      (print (even? 10001))
+      (print (odd? 10001))
+      (print (outer 3)))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble tail-program))
+          (list 50005000 50005000 #f #t 87))
+  "Tail-call / nested-call program produced wrong output")
+(rxc-test-check
+  (= (length (filter (lambda (instr)
+                       (and (pair? instr) (equal? instr '(call sum))))
+                     (cdr tail-program)))
+     1)
+  "Tail-recursive sum still used call instead of tail jump")
+(rxc-test-check
+  (not (null? (filter (lambda (instr)
+                        (and (pair? instr) (equal? instr '(jmp sum))))
+                      (cdr tail-program))))
+  "Tail-recursive sum emitted no tail jump")
+
+; Multi-file compilation reads forms from each path in order.
+(file-write "/tmp/opencode/rxc-multi-a.real"
+            "(define base-value 40)\n(print (+ base-value 2))")
+(file-write "/tmp/opencode/rxc-multi-b.real"
+            "(define (answer x) (+ x 42))\n(print (answer 0))")
+(define multi-file-program
+  (rxc-compile-files (list "/tmp/opencode/rxc-multi-a.real"
+                           "/tmp/opencode/rxc-multi-b.real")))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble multi-file-program))
+          (list 42 42))
+  "Multi-file compilation produced wrong output")
+(file-delete "/tmp/opencode/rxc-multi-a.real")
+(file-delete "/tmp/opencode/rxc-multi-b.real")
+
 ; Malformed macros must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program
                        ((define-macro (bad) ))))))
