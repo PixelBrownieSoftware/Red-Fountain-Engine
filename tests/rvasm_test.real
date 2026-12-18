@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 9) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 10) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -372,6 +372,60 @@
                     "readfile returned empty source")
   (rvasm-test-check (> (nth 1 result) 0)
                     "readall returned no forms"))
+
+; Tail-call opcodes drop the current frame and jump without growing the call stack.
+(define tailcall-program
+  (list 'asm
+    (list 'lda 'r0 30)
+    (list 'push 'r0)
+    (list 'lda 'r0 12)
+    (list 'push 'r0)
+    (list 'call 'tail-trampoline)
+    (list 'print 'r0)
+    (list 'halt)
+    (list 'label 'tail-trampoline)
+    (list 'enter 0)
+    (list 'tailcall 'tail-target 2)
+    (list 'leave)
+    (list 'ret)
+    (list 'label 'tail-target)
+    (list 'enter 2)
+    (list 'stl 0 'r0)
+    (list 'stl 1 'r1)
+    (list 'ldl 'r0 0)
+    (list 'ldl 'r1 1)
+    (list 'add 'r0 'r0 'r1)
+    (list 'leave)
+    (list 'ret)))
+(rvasm-test-check
+  (equal? (rvm-run-silent (rvasm-assemble tailcall-program)) (list 42))
+  "tailcall opcode produced wrong output")
+
+(define tailcallr-program
+  (list 'asm
+    (list 'closure 'r0 'inc-tail)
+    (list 'push 'r0)
+    (list 'lda 'r0 41)
+    (list 'push 'r0)
+    (list 'call 'tail-indirect)
+    (list 'print 'r0)
+    (list 'halt)
+    (list 'label 'tail-indirect)
+    (list 'enter 0)
+    (list 'tailcallr 1)
+    (list 'leave)
+    (list 'ret)
+    (list 'label 'inc-tail)
+    (list 'enter 1)
+    (list 'stl 0 'r0)
+    (list 'ldl 'r0 0)
+    (list 'lda 'r1 1)
+    (list 'add 'r0 'r0 'r1)
+    (list 'leave)
+    (list 'ret)))
+(rvasm-test-check
+  (equal? (rvm-run-silent (rvasm-assemble tailcallr-program)) (list 42))
+  "tailcallr opcode produced wrong output")
 
 ; Duplicate labels must fail at assembly time.
 (let ((bad-label

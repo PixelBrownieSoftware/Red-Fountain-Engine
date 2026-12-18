@@ -687,9 +687,9 @@
   "Tail-recursive sum still used call instead of tail jump")
 (rxc-test-check
   (not (null? (filter (lambda (instr)
-                        (and (pair? instr) (equal? instr '(jmp sum))))
+                        (and (pair? instr) (equal? instr '(tailcall sum 2))))
                       (cdr tail-program))))
-  "Tail-recursive sum emitted no tail jump")
+  "Tail-recursive sum emitted no tailcall")
 
 ; Multi-file compilation reads forms from each path in order.
 (file-write "/tmp/opencode/rxc-multi-a.real"
@@ -706,12 +706,78 @@
 (file-delete "/tmp/opencode/rxc-multi-a.real")
 (file-delete "/tmp/opencode/rxc-multi-b.real")
 
+; Complete tail-call coverage: >3 arguments and indirect closure tail calls.
+(define complete-tail-program
+  (rxc-compile-program
+    '((define (tail4 n a b c)
+        (if (= n 0)
+            (+ a b c)
+            (tail4 (- n 1) a b (+ c 1))))
+      (define (wrap4 x) (tail4 2 x x x))
+      (define (outer-tail x)
+        (let ((v (* x 2)))
+          (+ v v v v (wrap4 x) v v v v)))
+      (define (make-loop)
+        (letrec ((loop (lambda (n acc)
+                         (if (= n 0) acc (loop (- n 1) (+ acc n))))))
+          loop))
+      (define loopfn (make-loop))
+      (print (tail4 10000 1 2 0))
+      (print (outer-tail 3))
+      (print (loopfn 10000 0)))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble complete-tail-program))
+          (list 10003 59 50005000))
+  "Complete tail-call program produced wrong output")
+(rxc-test-check
+  (= (length (filter (lambda (instr)
+                       (and (pair? instr) (equal? instr '(call tail4))))
+                     (cdr complete-tail-program)))
+     1)
+  ">3-argument tail recursion still used call")
+(rxc-test-check
+  (not (null? (filter (lambda (instr)
+                        (and (pair? instr) (equal? instr '(tailcallr 2))))
+                      (cdr complete-tail-program))))
+  "Indirect tail recursion emitted no tailcallr")
+
+; Host-call bridge invokes a host environment binding with register arguments.
+(define hostcall-program
+  (rxc-compile-program
+    '((print (host-call write-to-string (list 1 2)))
+      (print (host-call string-byte-length "abcd")))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble hostcall-program))
+          (list "(1 2)" 4))
+  "Host-call bridge produced wrong output")
+(define bad-hostcall
+  (try-eval
+    (list 'rvm-run-silent
+          (rvasm-assemble
+            (rxc-compile-program '((host-call missing-host-binding)))))))
+(rxc-test-check (equal? (nth 0 bad-hostcall) #f)
+                "Unknown host binding did not fail cleanly")
+(define declared-host-program
+  (rxc-compile-program
+    '((declare-host write-to-string 1)
+      (declare-host string-byte-length 1)
+      (define-syntax show-host
+        (syntax-rules () ((_ x) (write-to-string x))))
+      (define (shadow-host write-to-string) (show-host (list 1 2)))
+      (print (write-to-string (list 3 4)))
+      (print (string-byte-length "abcd"))
+      (print (shadow-host 99)))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble declared-host-program))
+          (list "(3 4)" 4 "(1 2)"))
+  "Declared host bindings produced wrong output")
+
 ; Manifest-aware project compilation resolves project-relative files in order.
 (define compiled-project
   (rxc-compile-project "tests/fixtures/compiler-world/manifest.real"))
 (rxc-test-check
   (equal? (rvm-run-silent (rvasm-assemble compiled-project))
-          (list 42 5050))
+          (list 42 5050 5))
   "Manifest project compilation produced wrong output")
 
 ; Malformed macros must fail at compile time.

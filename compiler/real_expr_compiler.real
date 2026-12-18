@@ -69,6 +69,7 @@
       (equal? name 'unless) (equal? name 'define) (equal? name 'else)
       (equal? name 'define-macro) (equal? name 'defmacro)
       (equal? name 'define-syntax) (equal? name 'syntax-rules)
+      (equal? name 'host-call) (equal? name 'declare-host)
       (equal? name '+) (equal? name '-) (equal? name '*) (equal? name '/)
       (equal? name '=) (equal? name 'equal?) (equal? name '<)
       (equal? name '<=) (equal? name '>) (equal? name '>=)))
@@ -1000,10 +1001,42 @@
   (if (null? forms)
       nil
       (let ((form (car forms)))
-        (if (or (rxc-macro-definition? form) (rxc-syntax-definition? form))
+        (if (or (rxc-macro-definition? form) (rxc-syntax-definition? form)
+                (rxc-host-definition? form))
             (rxc-expand-program-forms (cdr forms) macros)
             (cons (rxc-expand-form form macros 0 nil)
                   (rxc-expand-program-forms (cdr forms) macros))))))
+
+(define (rxc-host-definition-valid? form)
+  (and (pair? form) (equal? (car form) 'declare-host)
+       (= (length form) 3) (symbol? (nth 1 form))
+       (number? (nth 2 form)) (integer? (nth 2 form))
+       (>= (nth 2 form) 0) (<= (nth 2 form) 16)))
+
+(define (rxc-host-definition? form)
+  (rxc-host-definition-valid? form))
+
+(define (rxc-host-find name hosts)
+  (if (null? hosts)
+      nil
+      (if (equal? name (car (car hosts)))
+          (car hosts)
+          (rxc-host-find name (cdr hosts)))))
+
+(define (rxc-collect-hosts forms hosts)
+  (if (null? forms)
+      hosts
+      (let ((form (car forms)))
+        (if (and (pair? form) (equal? (car form) 'declare-host))
+            (if (not (rxc-host-definition-valid? form))
+                (rxc-error "declare-host expects (declare-host name arity 0..16)")
+                (let ((name (nth 1 form)))
+                  (if (not (null? (rxc-host-find name hosts)))
+                      (rxc-error (string-append "duplicate host binding: "
+                                                (write-to-string name)))
+                      (rxc-collect-hosts (cdr forms)
+                        (append hosts (list (list name (nth 2 form))))))))
+            (rxc-collect-hosts (cdr forms) hosts)))))
 
 (define (rxc-function-definition? form)
   (and (pair? form) (equal? (car form) 'define)
@@ -1159,7 +1192,7 @@
         (rxc-simple-args-code (cdr args) (+ index 1) env functions))))
 
 (define (rxc-tail-call-eligible? tail? target-arity)
-  (and tail? (>= rxc-tail-arity 0) (<= target-arity 3)))
+  (and tail? (>= rxc-tail-arity 0)))
 
 (define (rxc-emit-call name args env functions tail?)
   (let ((entry (rxc-fn-find name functions)))
@@ -1172,13 +1205,8 @@
                                         (write-to-string name))))
           (cond
             ((rxc-tail-call-eligible? tail? (length params))
-             (if (rxc-args-simple? args env functions)
-                 (append (rxc-simple-args-code args 0 env functions)
-                         (list (list 'rxc-tail-call name)))
-                 (let* ((args-code (rxc-emit-args args env functions nil))
-                        (pops (rxc-pop-args (- arity 1) nil)))
-                   (append args-code pops
-                           (list (list 'rxc-tail-call name))))))
+             (append (rxc-emit-args args env functions nil)
+                     (list (list 'rxc-tail-call name arity))))
             ((rxc-args-simple? args env functions)
              (append (list (list 'rxc-call-begin arity))
                      (rxc-simple-args-code args 0 env functions)
@@ -1391,6 +1419,7 @@
               (list (list 'label end-label)))))))
 
 (define rxc-globals nil)
+(define rxc-hosts nil)
 (define rxc-slot-cursor 0)
 (define rxc-lambda-code nil)
 (define rxc-box-locals #t)
@@ -1620,29 +1649,34 @@
       (rxc-error "lambda expects (lambda (params...) body...)"))
   (rxc-emit-lambda-parts (nth 1 expr) (cdr (cdr expr)) env functions))
 
-(define (rxc-emit-indirect-call-code head-code args env functions)
+(define (rxc-emit-indirect-call-code head-code args env functions tail?)
   (let ((simple-args (rxc-args-simple? args env functions))
         (arity (length args)))
-    (if simple-args
-        (append (list (list 'rxc-call-begin arity))
-          head-code
+    (if (and tail? (>= rxc-tail-arity 0))
+        (append head-code
           (list (list 'push 'r0))
-          (rxc-simple-args-code args 0 env functions)
-          (list (list 'callr)
-                (list 'rxc-call-end arity)))
-        (let ((args-code (rxc-emit-args args env functions nil))
-              (pops (rxc-pop-args (- arity 1) nil)))
-          (append (list (list 'rxc-call-begin arity))
-            head-code
-            (list (list 'push 'r0))
-            args-code
-            pops
-            (list (list 'callr)
-                  (list 'rxc-call-end arity)))))))
+          (rxc-emit-args args env functions nil)
+          (list (list 'rxc-tail-callr arity)))
+        (if simple-args
+            (append (list (list 'rxc-call-begin arity))
+              head-code
+              (list (list 'push 'r0))
+              (rxc-simple-args-code args 0 env functions)
+              (list (list 'callr)
+                    (list 'rxc-call-end arity)))
+            (let ((args-code (rxc-emit-args args env functions nil))
+                  (pops (rxc-pop-args (- arity 1) nil)))
+              (append (list (list 'rxc-call-begin arity))
+                head-code
+                (list (list 'push 'r0))
+                args-code
+                pops
+                (list (list 'callr)
+                      (list 'rxc-call-end arity))))))))
 
-(define (rxc-emit-indirect-call head args env functions)
+(define (rxc-emit-indirect-call head args env functions tail?)
   (rxc-emit-indirect-call-code (rxc-emit-expr head env functions)
-                               args env functions))
+                               args env functions tail?))
 
 (define (rxc-emit-alias-application original args env functions tail?)
   (if (not (null? (rxc-fn-find original functions)))
@@ -1650,29 +1684,41 @@
       (let ((address (rxc-env-find original rxc-globals)))
         (if (not (null? address))
             (rxc-emit-indirect-call-code (list (list 'ldm 'r0 address))
-                                         args env functions)
+                                         args env functions tail?)
             (let ((builtin (rxc-emit-builtin original args env functions)))
               (if (not (null? builtin))
                   builtin
-                  (rxc-error (string-append "unknown function: "
-                                            (write-to-string original)))))))))
+                  (let ((host (rxc-host-find original rxc-hosts)))
+                    (if (null? host)
+                        (rxc-error (string-append "unknown function: "
+                                                  (write-to-string original)))
+                        (if (= (length args) (nth 1 host))
+                            (rxc-emit-hostcall original args env functions)
+                            (rxc-error (string-append "wrong argument count for host "
+                                                      (write-to-string original))))))))))))
 
 (define (rxc-emit-application head args env functions tail?)
   (if (symbol? head)
       (if (rxc-hyg-alias? head)
           (rxc-emit-alias-application (rxc-hyg-original head) args env functions tail?)
           (if (not (null? (rxc-env-find head env)))
-              (rxc-emit-indirect-call head args env functions)
+              (rxc-emit-indirect-call head args env functions tail?)
               (if (not (null? (rxc-fn-find head functions)))
                   (rxc-emit-call head args env functions tail?)
                   (if (not (null? (rxc-env-find head rxc-globals)))
-                      (rxc-emit-indirect-call head args env functions)
+                      (rxc-emit-indirect-call head args env functions tail?)
                       (let ((builtin (rxc-emit-builtin head args env functions)))
                         (if (not (null? builtin))
                             builtin
-                            (rxc-error (string-append "unknown function: "
-                                                      (write-to-string head)))))))))
-      (rxc-emit-indirect-call head args env functions)))
+                            (let ((host (rxc-host-find head rxc-hosts)))
+                              (if (null? host)
+                                  (rxc-error (string-append "unknown function: "
+                                                            (write-to-string head)))
+                                  (if (= (length args) (nth 1 host))
+                                      (rxc-emit-hostcall head args env functions)
+                                      (rxc-error (string-append "wrong argument count for host "
+                                                                (write-to-string head))))))))))))
+      (rxc-emit-indirect-call head args env functions tail?)))
 
 (define (rxc-append-lambda-code lists code)
   (rxc-flatten-chunks (reverse lists)))
@@ -1865,7 +1911,9 @@
            (rxc-strip-dead-acc (cdr code) #t acc))
           ((and (pair? instr)
                 (or (equal? (car instr) 'jmp)
-                    (equal? (car instr) 'halt)))
+                    (equal? (car instr) 'halt)
+                    (equal? (car instr) 'tailcall)
+                    (equal? (car instr) 'tailcallr)))
            (rxc-strip-dead-acc (cdr code) #t (cons instr acc)))
           (else
            (rxc-strip-dead-acc (cdr code) #f (cons instr acc)))))))
@@ -1901,6 +1949,7 @@
              (equal? op 'bgt) (equal? op 'ble) (equal? op 'bge)
              (equal? op 'call) (equal? op 'callr) (equal? op 'ret)
              (equal? op 'halt) (equal? op 'enter) (equal? op 'leave)
+             (equal? op 'tailcall) (equal? op 'tailcallr)
              (equal? op 'raise)))))
 
 (define (rxc-list-mentions-reg? items reg)
@@ -2123,11 +2172,11 @@
            (rxc-ra-pop-regs
              (reverse (rxc-ra-arg-saved-regs rxc-ra-registers (nth 1 instr)))))
           ((equal? op 'rxc-tail-call)
-           (if main?
-               (list (list 'call (nth 1 instr)))
-               (append (rxc-ra-restore-code save-map)
-                       (list (list 'leave)
-                             (list 'jmp (nth 1 instr))))))
+           (append (if main? nil (rxc-ra-restore-code save-map))
+                   (list (list 'tailcall (nth 1 instr) (nth 2 instr)))))
+          ((equal? op 'rxc-tail-callr)
+           (append (if main? nil (rxc-ra-restore-code save-map))
+                   (list (list 'tailcallr (nth 1 instr)))))
           ((equal? op 'ldl)
            (let ((target (rxc-ra-slot-target (nth 2 instr) slot-map)))
              (if (symbol? target)
@@ -2161,12 +2210,15 @@
                           (or (equal? (car instr) 'rxc-call-begin)
                               (equal? (car instr) 'rxc-call-end))))
              (tail-call (and (pair? instr)
-                             (equal? (car instr) 'rxc-tail-call))))
+                             (equal? (car instr) 'rxc-tail-call)))
+             (tail-callr (and (pair? instr)
+                              (equal? (car instr) 'rxc-tail-callr))))
         (rxc-ra-strip-markers (cdr code)
           (cond
             (tail-call
-             (cons (list 'jmp (nth 1 instr))
-                   (cons (list 'leave) acc)))
+             (cons (list 'tailcall (nth 1 instr) (nth 2 instr)) acc))
+            (tail-callr
+             (cons (list 'tailcallr (nth 1 instr)) acc))
             (marker acc)
             (else (cons instr acc)))))))
 
@@ -2405,6 +2457,22 @@
      (rxc-emit-unary-builtin 'readall args env functions))
     (else nil)))
 
+(define (rxc-emit-hostcall name args env functions)
+  (let ((arity (length args)))
+    (if (> arity 16)
+        (rxc-error "host-call has too many arguments (max 16)"))
+    (if (rxc-args-simple? args env functions)
+        (append (list (list 'rxc-call-begin arity))
+                (rxc-simple-args-code args 0 env functions)
+                (list (list 'hostcall name arity)
+                      (list 'rxc-call-end arity)))
+        (let* ((args-code (rxc-emit-args args env functions nil))
+               (pops (rxc-pop-args (- arity 1) nil)))
+          (append (list (list 'rxc-call-begin arity))
+                  args-code pops
+                  (list (list 'hostcall name arity)
+                        (list 'rxc-call-end arity)))))))
+
 (define (rxc-emit-expr expr env functions)
   (rxc-emit-expr-tail expr env functions #f))
 
@@ -2480,6 +2548,14 @@
      (rxc-emit-or (cdr expr) env functions tail?))
     ((and (pair? expr) (equal? (car expr) 'begin))
      (rxc-emit-sequence (cdr expr) env functions tail?))
+    ((and (pair? expr) (equal? (car expr) 'host-call))
+     (if (< (length expr) 2)
+         (rxc-error "host-call expects a binding name")
+         (let ((name (nth 1 expr))
+               (args (cdr (cdr expr))))
+           (if (not (or (symbol? name) (string? name)))
+               (rxc-error "host-call name must be a symbol or string"))
+           (rxc-emit-hostcall name args env functions))))
     ((and (pair? expr) (equal? (car expr) 'quote))
      (if (not (= (length expr) 2))
          (rxc-error "quote expects one value")
@@ -2527,6 +2603,7 @@
 
 (define (rxc-compile expr)
   (set! rxc-globals nil)
+  (set! rxc-hosts nil)
   (set! rxc-slot-cursor 0)
   (set! rxc-lambda-code nil)
   (set! rxc-current-form nil)
@@ -2687,10 +2764,12 @@
   (set! rxc-hyg-alias-map nil)
   (set! rxc-hyg-source-map nil)
   (let* ((macros (rxc-collect-macros forms nil))
+         (hosts (rxc-collect-hosts forms nil))
          (expanded (rxc-expand-program-forms forms macros))
          (functions (rxc-collect-functions expanded nil))
          (globals (rxc-collect-globals expanded nil 0)))
     (set! rxc-globals globals)
+    (set! rxc-hosts hosts)
     (set! rxc-slot-cursor 0)
     (set! rxc-lambda-code nil)
     (set! rxc-current-form nil)

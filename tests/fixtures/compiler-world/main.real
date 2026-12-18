@@ -1,2 +1,3 @@
 (print (double 21))
 (print (sum-tail 100 0))
+(print (string-byte-length "hello"))

@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 9
+#define RVM_VERSION 10
 
 enum {
     RVM_OP_HALT = 0,
@@ -81,6 +81,9 @@ enum {
     RVM_OP_SQRT = 68,
     RVM_OP_READFILE = 69,
     RVM_OP_READALL = 70,
+    RVM_OP_TAILCALL = 71,
+    RVM_OP_TAILCALLR = 72,
+    RVM_OP_HOSTCALL = 73,
 };
 
 typedef struct {
@@ -92,6 +95,8 @@ typedef struct {
 typedef struct {
     uint32_t *values;
     lisp_value **closures;
+    lisp_value **tail_saved;
+    bool *tail_active;
     size_t count;
     size_t capacity;
 } VmCallStack;
@@ -131,6 +136,7 @@ typedef struct {
     bool halted;
     bool error;
     bool print_stdout;
+    lisp_env *host_env;
     char error_message[256];
 } VmMachine;
 
@@ -300,10 +306,20 @@ static bool vm_call_push(VmCallStack *stack, uint32_t return_ip,
             realloc(stack->closures, next * sizeof(lisp_value *));
         if (!grown_closures) return false;
         stack->closures = grown_closures;
+        lisp_value **grown_tail = realloc(stack->tail_saved,
+            next * RVM_REGISTER_COUNT * sizeof(lisp_value *));
+        if (!grown_tail) return false;
+        stack->tail_saved = grown_tail;
+        bool *grown_active = realloc(stack->tail_active, next * sizeof(bool));
+        if (!grown_active) return false;
+        stack->tail_active = grown_active;
         stack->capacity = next;
     }
     stack->values[stack->count] = return_ip;
     stack->closures[stack->count] = lisp_retain(closure ? closure : lisp_nil());
+    for (size_t i = 0; i < RVM_REGISTER_COUNT; i++)
+        stack->tail_saved[stack->count * RVM_REGISTER_COUNT + i] = lisp_nil();
+    stack->tail_active[stack->count] = false;
     stack->count++;
     return true;
 }
@@ -315,6 +331,12 @@ static bool vm_call_pop(VmCallStack *stack, uint32_t *return_ip) {
     lisp_value *closure = stack->closures[index];
     stack->closures[index] = lisp_nil();
     if (closure && closure->type != LISP_NIL) lisp_release(&closure);
+    for (size_t i = 0; i < RVM_REGISTER_COUNT; i++) {
+        lisp_value **slot = &stack->tail_saved[index * RVM_REGISTER_COUNT + i];
+        if (*slot && (*slot)->type != LISP_NIL) lisp_release(slot);
+        *slot = lisp_nil();
+    }
+    stack->tail_active[index] = false;
     return true;
 }
 
@@ -394,6 +416,45 @@ static void vm_set_error(VmMachine *m, const char *message) {
     snprintf(m->error_message, sizeof(m->error_message), "%s", message);
 }
 
+static void vm_tail_save_registers(VmMachine *m) {
+    if (m->call_stack.count == 0) return;
+    size_t top = m->call_stack.count - 1;
+    if (m->call_stack.tail_active[top]) return;
+    for (size_t i = 3; i < RVM_REGISTER_COUNT; i++) {
+        lisp_value **slot =
+            &m->call_stack.tail_saved[top * RVM_REGISTER_COUNT + i];
+        vm_set_value(slot, m->registers[i]);
+    }
+    m->call_stack.tail_active[top] = true;
+}
+
+static void vm_tail_restore_registers(VmMachine *m, size_t index) {
+    if (!m->call_stack.tail_active[index]) return;
+    for (size_t i = 3; i < RVM_REGISTER_COUNT; i++) {
+        lisp_value **slot =
+            &m->call_stack.tail_saved[index * RVM_REGISTER_COUNT + i];
+        vm_set_value(&m->registers[i], *slot);
+        if (*slot && (*slot)->type != LISP_NIL) lisp_release(slot);
+        *slot = lisp_nil();
+    }
+    m->call_stack.tail_active[index] = false;
+}
+
+static bool vm_tail_drop_frame(VmMachine *m) {
+    if (m->frames.count == 0) {
+        vm_set_error(m, "rvm: tailcall without function frame");
+        return false;
+    }
+    VmFrame frame = m->frames.values[--m->frames.count];
+    while (m->data_stack.count > m->fp) {
+        lisp_value *value = m->data_stack.values[--m->data_stack.count];
+        m->data_stack.values[m->data_stack.count] = lisp_nil();
+        if (value && value->type != LISP_NIL) lisp_release(&value);
+    }
+    m->fp = frame.previous_fp;
+    return true;
+}
+
 static bool vm_output_push(VmMachine *m, lisp_value *value) {
     if (m->output_count >= m->output_capacity) {
         size_t next = m->output_capacity ? m->output_capacity * 2 : 16;
@@ -429,9 +490,19 @@ static void vm_machine_release_state(VmMachine *m) {
             lisp_value *closure = m->call_stack.closures[i];
             if (closure && closure->type != LISP_NIL) lisp_release(&closure);
             m->call_stack.closures[i] = NULL;
+            if (m->call_stack.tail_saved) {
+                for (size_t r = 0; r < RVM_REGISTER_COUNT; r++) {
+                    lisp_value **slot =
+                        &m->call_stack.tail_saved[i * RVM_REGISTER_COUNT + r];
+                    if (*slot && (*slot)->type != LISP_NIL) lisp_release(slot);
+                    *slot = lisp_nil();
+                }
+            }
         }
         free(m->call_stack.closures);
     }
+    free(m->call_stack.tail_saved);
+    free(m->call_stack.tail_active);
     free(m->call_stack.values);
     free(m->frames.values);
     for (size_t i = 0; i < m->output_count; i++) {
@@ -454,6 +525,7 @@ static void vm_machine_release_state(VmMachine *m) {
     m->error = false;
     m->error_message[0] = '\0';
     m->print_stdout = false;
+    m->host_env = NULL;
     for (size_t i = 0; i < RVM_REGISTER_COUNT; i++) m->registers[i] = lisp_nil();
     for (size_t i = 0; i < RVM_MEMORY_SIZE; i++) m->memory[i] = lisp_nil();
 }
@@ -802,12 +874,84 @@ static bool vm_step(VmMachine *m) {
             }
             if (closure && closure->type != LISP_NIL) lisp_release(&closure);
         }
+    } else if (op == RVM_OP_TAILCALL) {
+        if (m->ip >= m->word_count) {
+            vm_set_error(m, "rvm: tailcall missing target word");
+            ok = false;
+        } else {
+            uint32_t target = m->words[m->ip++];
+            unsigned argc = a;
+            if (argc > RVM_REGISTER_COUNT) {
+                vm_set_error(m, "rvm: tailcall argument count out of range");
+                ok = false;
+            } else if (target >= m->word_count) {
+                vm_set_error(m, "rvm: tailcall target out of range");
+                ok = false;
+            } else if (m->data_stack.count < argc) {
+                vm_set_error(m, "rvm: tailcall stack underflow");
+                ok = false;
+            } else {
+                vm_tail_save_registers(m);
+                for (unsigned i = argc; i > 0; i--) {
+                    lisp_value *value = m->data_stack.values[--m->data_stack.count];
+                    m->data_stack.values[m->data_stack.count] = lisp_nil();
+                    vm_set_value(&m->registers[i - 1], value);
+                    lisp_release(&value);
+                }
+                if (vm_tail_drop_frame(m)) m->ip = target;
+                else ok = false;
+            }
+        }
+    } else if (op == RVM_OP_TAILCALLR) {
+        unsigned argc = a;
+        if (argc > RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: tailcallr argument count out of range");
+            ok = false;
+        } else if (m->data_stack.count < argc + 1) {
+            vm_set_error(m, "rvm: tailcallr requires closure and arguments on stack");
+            ok = false;
+        } else if (m->call_stack.count == 0) {
+            vm_set_error(m, "rvm: tailcallr without call context");
+            ok = false;
+        } else {
+            lisp_value *closure =
+                m->data_stack.values[m->data_stack.count - argc - 1];
+            lisp_value *captures = lisp_nil();
+            uint32_t target = 0;
+            if (!vm_closure_parts(closure, &captures, &target)) {
+                vm_set_error(m, "rvm: tailcallr expects a closure");
+                ok = false;
+            } else if (target >= m->word_count) {
+                vm_set_error(m, "rvm: closure target out of range");
+                ok = false;
+            } else {
+                vm_tail_save_registers(m);
+                size_t top = m->call_stack.count - 1;
+                lisp_value *old_closure = m->call_stack.closures[top];
+                m->call_stack.closures[top] = lisp_retain(closure);
+                if (old_closure && old_closure->type != LISP_NIL)
+                    lisp_release(&old_closure);
+                for (unsigned i = argc; i > 0; i--) {
+                    lisp_value *value = m->data_stack.values[--m->data_stack.count];
+                    m->data_stack.values[m->data_stack.count] = lisp_nil();
+                    vm_set_value(&m->registers[i - 1], value);
+                    lisp_release(&value);
+                }
+                lisp_value *popped = m->data_stack.values[--m->data_stack.count];
+                m->data_stack.values[m->data_stack.count] = lisp_nil();
+                if (popped && popped->type != LISP_NIL) lisp_release(&popped);
+                if (vm_tail_drop_frame(m)) m->ip = target;
+                else ok = false;
+            }
+        }
     } else if (op == RVM_OP_RET) {
         uint32_t return_ip = 0;
         if (m->call_stack.count == 0) {
             vm_set_error(m, "rvm: ret with empty call stack");
             ok = false;
         } else {
+            size_t top = m->call_stack.count - 1;
+            vm_tail_restore_registers(m, top);
             vm_call_pop(&m->call_stack, &return_ip);
             m->ip = return_ip;
             if (m->ip > m->word_count) {
@@ -1314,6 +1458,58 @@ static bool vm_step(VmMachine *m) {
             vm_set_value(&m->registers[a], forms ? forms : lisp_nil());
             if (forms && forms->type != LISP_NIL) lisp_release(&forms);
         }
+    } else if (op == RVM_OP_HOSTCALL) {
+        unsigned argc = a;
+        unsigned index = (b << 8) | c;
+        if (argc > RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: hostcall argument count out of range");
+            ok = false;
+        } else if (index >= m->const_count) {
+            vm_set_error(m, "rvm: hostcall name index out of range");
+            ok = false;
+        } else {
+            lisp_value *value = m->consts;
+            for (unsigned i = 0; i < index && value && value->type == LISP_CONS; i++)
+                value = value->data.cons.cdr;
+            lisp_value *name_value = (value && value->type == LISP_CONS)
+                                         ? value->data.cons.car : NULL;
+            const char *name = NULL;
+            if (name_value && name_value->type == LISP_SYMBOL)
+                name = name_value->data.symbol;
+            else if (name_value && name_value->type == LISP_STRING)
+                name = name_value->data.string;
+            if (!name) {
+                vm_set_error(m, "rvm: invalid hostcall name constant");
+                ok = false;
+            } else if (!m->host_env) {
+                vm_set_error(m, "rvm: hostcall has no host environment");
+                ok = false;
+            } else {
+                lisp_value *binding = lisp_env_lookup(m->host_env, name);
+                if (!binding || binding->type != LISP_BUILTIN ||
+                    !binding->data.builtin.fn) {
+                    vm_set_error(m, "rvm: unknown host binding");
+                    ok = false;
+                } else {
+                    lisp_value *call_args = lisp_nil();
+                    for (unsigned i = argc; i > 0; i--) {
+                        lisp_value *node = lisp_cons(m->registers[i - 1], call_args);
+                        lisp_release(&call_args);
+                        call_args = node;
+                    }
+                    lisp_value *result = binding->data.builtin.fn(m->host_env, call_args);
+                    lisp_release(&call_args);
+                    if (lisp_error_occurred()) {
+                        if (result && result->type != LISP_NIL) lisp_release(&result);
+                        vm_set_error(m, "rvm: host call failed");
+                        ok = false;
+                    } else {
+                        vm_set_value(&m->registers[0], result);
+                        if (result && result->type != LISP_NIL) lisp_release(&result);
+                    }
+                }
+            }
+        }
     } else if (op == RVM_OP_FLOOR || op == RVM_OP_CEIL ||
                op == RVM_OP_ABS || op == RVM_OP_SQRT) {
         if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
@@ -1560,7 +1756,6 @@ static lisp_value *vm_machine_snapshot(VmMachine *m) {
 
 static lisp_value *builtin_rvm_run_impl(lisp_env *env, lisp_value *args,
                                         const char *name, bool print_stdout) {
-    (void)env;
     if (!args || args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL) {
         char message[128];
         snprintf(message, sizeof(message), "%s expects one bytecode value", name);
@@ -1575,6 +1770,7 @@ static lisp_value *builtin_rvm_run_impl(lisp_env *env, lisp_value *args,
         return lisp_nil();
     }
     m.print_stdout = print_stdout;
+    m.host_env = env;
     lisp_gc_pause();
     while (!m.halted && !m.error) vm_step(&m);
     lisp_value *result = lisp_nil();
@@ -1630,6 +1826,7 @@ static lisp_value *builtin_rvm_debug_start(lisp_env *env, lisp_value *args) {
         lisp_transaction_error(error);
         return lisp_nil();
     }
+    debug_machine.host_env = env;
     debug_active = true;
     return vm_machine_snapshot(&debug_machine);
 }

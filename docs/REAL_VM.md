@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 9)
+  (version 10)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -98,13 +98,17 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 68 | `(sqrt Rd Ra)` | `a=Rd`, `b=Ra` | numeric square root |
 | 69 | `(readfile Rd Rs)` | `a=Rd`, `b=Rs` | read file path Rs into string Rd |
 | 70 | `(readall Rd Rs)` | `a=Rd`, `b=Rs` | parse all REAL forms from string Rs into list Rd |
+| 71 | `(tailcall label argc)` | `a=argc`, next word target | pop args into `r0`.., drop frame, jump to label |
+| 72 | `(tailcallr argc)` | `a=argc` | pop args and closure, replace frame/closure, tail-jump |
+| 73 | `(hostcall name argc)` | `a=argc`, `b:c=const` | call host binding with `r0`..`rN-1` args, result `r0` |
 
 Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
 closure calls; version 4 added `eq`/`equal`; version 5 added strings/lists
 operations; version 6 added runtime meta operations; version 7 added UTF-8 and
 predicate helpers; version 8 added unary numeric math ops; version 9 added
-file/source reading for the self-hosting bootstrap driver. Older binaries
-reject new bytecode cleanly as an unsupported version. After rebuilding the C
+file/source reading for the self-hosting bootstrap driver; version 10 added
+direct/indirect tail calls and the host-call bridge. Older binaries reject new
+bytecode cleanly as an unsupported version. After rebuilding the C
 VM, close and relaunch any running launcher/game process — hot reload replaces
 REAL files, not the running C VM.
 
@@ -378,14 +382,27 @@ Calling convention:
   arguments, all argument-written callee-saved registers `r3`..`r(N-1)` are
   saved on entry to the call and restored after it, so nested calls preserve
   outer frame/allocated values. Captured or boxed scopes remain frame-based.
-- Direct calls in tail position compile as a frame exit plus jump when the
-  target takes at most three arguments: arguments are prepared in `r0`..`r2`,
-  the caller restores its callee-saved registers, executes `leave`, and jumps
-  to the callee label without pushing a call return address. Tail positions
-  propagate through function/lambda bodies and `if`/`cond`/`let`/`let*`/
-  `letrec`/`begin`/`and`/`or`/`when`/`unless`, so direct self-recursion and
-  mutual recursion run in constant call-stack depth. Indirect calls and calls
-  with more than three arguments stay ordinary calls for now.
+- Calls in tail position compile to `tailcall`/`tailcallr` for all arities
+  (0..16 arguments). Arguments are evaluated left-to-right onto the data stack;
+  the caller restores its callee-saved registers, then the VM pops arguments
+  into `r0`..`r(N-1)`, drops the current frame, and transfers control without
+  pushing a call return address. Indirect tail calls also replace the active
+  closure on the call-stack entry so a tail-called closure can load its own
+  captures. Tail positions propagate through function/lambda bodies and
+  `if`/`cond`/`let`/`let*`/`letrec`/`begin`/`and`/`or`/`when`/`unless`, so
+  direct/indirect self-recursion and mutual recursion run at constant
+  call-stack depth.
+- Host bindings can be called directly with `(declare-host name arity)` at
+  top level (ordinary source calls such as `(write-to-string x)` then compile
+  to `hostcall`), or explicitly with the `(host-call name arg...)` special
+  form. The compiler checks declared arity, evaluates arguments into
+  `r0`..`r(N-1)` (with callee-saved register preservation around >3-argument
+  calls), and emits `hostcall name N`; the name is stored as a bytecode
+  constant. The VM looks up `name` in the active host environment, requires a
+  native builtin binding, invokes it with a REAL list of argument values, and
+  leaves the result in `r0`. Missing bindings/native errors fail cleanly as VM
+  errors. This is the bridge for engine/Anima bindings; launcher/runtime
+  wiring and broader API coverage remain next steps.
 - Calls may appear before top-level function definitions; all top-level
   functions and lambda bodies are collected and emitted after the main `halt`.
 - Functions/closures see their parameters, their own local `define`s, `let`
@@ -418,11 +435,12 @@ operations, `map`/`filter`, UTF-8/string/list/math helpers, `quasiquote`/
 simple-operand and call-argument register fast paths, dead-code stripping after
 `jmp`/`halt`, dead-write elimination, unboxed non-captured locals, global
 local-slot register allocation with spilling, temporary-move coalescing into
-adjacent operations, direct tail-call lowering with constant-depth recursion,
-and multi-file compilation via `rxc-compile-files` (reads and combines source
-files in order) plus manifest-aware `rxc-compile-project` (reads
-`manifest.real` `files`/`entry` paths relative to the manifest directory and
-compiles them in order). `tests/real_selfhost_test.real` compiles the
+adjacent operations, full direct/indirect tail-call lowering with constant-depth
+recursion, a host-call binding bridge with top-level `declare-host`
+declarations, and multi-file compilation via
+`rxc-compile-files` (reads and combines source files in order) plus
+manifest-aware `rxc-compile-project` (reads `manifest.real` `files`/`entry`
+paths relative to the manifest directory and compiles them in order). `tests/real_selfhost_test.real` compiles the
 compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
 executes stage-1-compiled simple and recursive programs, and additionally
 compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
@@ -430,8 +448,9 @@ self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
-future compiler work is explicit loop syntax/induction optimizations, indirect
-and >3-argument tail calls, launcher/runtime cutover to compiled projects,
-broader compiled engine/API coverage, cross-block constant propagation, richer
-diagnostics and further VM/runtime performance tuning. Keep opcode numbers and
-encoding versioned; add instructions only when exercised by tests.
+future compiler work is explicit loop syntax/induction optimizations,
+launcher/runtime cutover to compiled projects, broader compiled engine/API
+coverage, cross-block constant propagation, richer diagnostics and further
+VM/runtime performance tuning.
+Keep opcode numbers and encoding versioned; add instructions only when
+exercised by tests.
