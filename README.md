@@ -67,16 +67,39 @@ and `random-u32`. See `REAL_REFERENCE.md` for the REAL language and APIs.
 Run from the engine repository root so engine-relative `load-file` paths and
 `fonts/DejaVuSans.ttf` resolve.
 
-## REAL VM bootstrap
+## REAL compiler and VM bootstrap
 
-A small stage-0 register VM (`arbiter/src/real_vm.c`) and REAL assembler
-(`compiler/rvasm.real`) exist to begin the REAL-in-REAL compiler path. Example
-assembly lives in `examples/asm/`; see [docs/REAL_VM.md](docs/REAL_VM.md) for
-the bytecode format and instruction set. The visual assembler editor also has
-a **Compile REAL** panel that turns simple high-level REAL programs into
-assembly and can load the result straight into the debugger. The C interpreter
-remains the reference implementation and fallback. This is an experimental
-bootstrap, not a complete REAL compiler.
+RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
+
+- `arbiter/src/real_vm.c` — the stage-0 register VM executing bytecode version 9
+- `compiler/real_expr_compiler.real` — the REAL compiler (written in REAL)
+- `compiler/rvasm.real` — the REAL assembler (written in REAL), producing
+  `rvm-code` bytecode from textual VM assembly
+- `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
+  panel that compiles high-level REAL programs, shows generated assembly, and
+  can load it straight into the debugger
+
+The compiler supports a growing subset of REAL: functions, recursion,
+closures/cells, `let`/`let*`/`letrec`, strings/lists, `map`/`filter`,
+quasiquote, procedural macros, hygienic `syntax-rules` macros, direct
+tail-call lowering, multi-file and manifest project compilation
+(`rxc-compile-files`, `rxc-compile-project`), compile-time source locations,
+constant folding, dead-write elimination, register allocation with spilling,
+and register move coalescing.
+
+Self-hosting is verified in tests:
+
+- `tests/real_selfhost_test.real` compiles the compiler with itself and tests
+  compiled programs plus the compiled assembler
+- `tests/real_selfhost_stage2_test.real` compiles the full compiler source with
+  the stage-1 compiler and checks that stage-2 bytecode equals stage-1 bytecode
+  (fixed point)
+
+Example VM assembly lives in `examples/asm/`; see
+[docs/REAL_VM.md](docs/REAL_VM.md) for the bytecode format, instruction set,
+compiler behavior, and current limitations. The C interpreter remains the full
+reference implementation and fallback; the compiled REAL path is not yet the
+default runtime for engine projects, and engine/API coverage is still growing.
 
 ## Worlds and manifests
 

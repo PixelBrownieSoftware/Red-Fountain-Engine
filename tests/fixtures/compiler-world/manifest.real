@@ -1,0 +1,7 @@
+(project
+  (id "compiler-world")
+  (title "Compiler Test World")
+  (version "0.1.0")
+  (entry "main.real")
+  (files ("lib.real" "main.real"))
+  (save (schema 1)))

@@ -706,6 +706,14 @@
 (file-delete "/tmp/opencode/rxc-multi-a.real")
 (file-delete "/tmp/opencode/rxc-multi-b.real")
 
+; Manifest-aware project compilation resolves project-relative files in order.
+(define compiled-project
+  (rxc-compile-project "tests/fixtures/compiler-world/manifest.real"))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble compiled-project))
+          (list 42 5050))
+  "Manifest project compilation produced wrong output")
+
 ; Malformed macros must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program
                        ((define-macro (bad) ))))))

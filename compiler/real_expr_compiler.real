@@ -2722,6 +2722,71 @@
 (define (rxc-compile-files paths)
   (rxc-compile-program (rxc-read-source-files paths)))
 
+(define (rxc-last-path-sep path index)
+  (if (< index 0)
+      -1
+      (let ((ch (string-byte-take (string-byte-drop path index) 1)))
+        (if (or (equal? ch "/") (equal? ch "\\"))
+            index
+            (rxc-last-path-sep path (- index 1))))))
+
+(define (rxc-path-dir path)
+  (let ((sep (rxc-last-path-sep path (- (string-byte-length path) 1))))
+    (if (< sep 0)
+        ""
+        (if (= sep 0)
+            (string-byte-take path 1)
+            (string-byte-take path sep)))))
+
+(define (rxc-join-path dir file)
+  (if (equal? dir "")
+      file
+      (if (or (equal? dir "/") (equal? dir "\\"))
+          (string-append dir file)
+          (string-append (string-append dir "/") file))))
+
+(define (rxc-manifest-field fields key)
+  (if (null? fields)
+      nil
+      (let ((entry (car fields)))
+        (if (and (pair? entry) (equal? (car entry) key))
+            entry
+            (rxc-manifest-field (cdr fields) key)))))
+
+(define (rxc-resolve-paths dir paths acc)
+  (if (null? paths)
+      (reverse acc)
+      (let ((path (car paths)))
+        (if (not (string? path))
+            (rxc-error "manifest file entries must be strings")
+            (rxc-resolve-paths dir (cdr paths)
+              (cons (rxc-join-path dir path) acc))))))
+
+(define (rxc-manifest-files manifest-path)
+  (let* ((forms (read-all (file-read manifest-path)))
+         (project (if (null? forms) nil (car forms))))
+    (if (not (and (pair? project) (equal? (car project) 'project)))
+        (rxc-error "manifest must contain (project ...)")
+        (let* ((fields (cdr project))
+               (files-field (rxc-manifest-field fields 'files))
+               (entry-field (rxc-manifest-field fields 'entry))
+               (dir (rxc-path-dir manifest-path))
+               (raw-files
+                 (if (not (null? files-field))
+                     (let ((value (nth 1 files-field)))
+                       (if (and (pair? value) (pair? (car value)))
+                           (car value)
+                           value))
+                     (if (not (null? entry-field))
+                         (list (nth 1 entry-field))
+                         nil))))
+          (if (null? raw-files)
+              (rxc-error "manifest has no project files")
+              (rxc-resolve-paths dir raw-files nil))))))
+
+(define (rxc-compile-project manifest-path)
+  (rxc-compile-files (rxc-manifest-files manifest-path)))
+
 (define (rxc-compile-function-chunks functions all-functions chunks)
   (if (null? functions)
       (reverse chunks)

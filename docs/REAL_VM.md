@@ -420,7 +420,9 @@ simple-operand and call-argument register fast paths, dead-code stripping after
 local-slot register allocation with spilling, temporary-move coalescing into
 adjacent operations, direct tail-call lowering with constant-depth recursion,
 and multi-file compilation via `rxc-compile-files` (reads and combines source
-files in order). `tests/real_selfhost_test.real` compiles the
+files in order) plus manifest-aware `rxc-compile-project` (reads
+`manifest.real` `files`/`entry` paths relative to the manifest directory and
+compiles them in order). `tests/real_selfhost_test.real` compiles the
 compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
 executes stage-1-compiled simple and recursive programs, and additionally
 compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
@@ -429,7 +431,7 @@ self-hosted assembler to reproduce host assembler bytecode.
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
 future compiler work is explicit loop syntax/induction optimizations, indirect
-and >3-argument tail calls, manifest/launcher project wiring, cross-block
-constant propagation, richer diagnostics and further VM/runtime performance
-tuning. Keep opcode numbers and encoding versioned; add instructions only when
-exercised by tests.
+and >3-argument tail calls, launcher/runtime cutover to compiled projects,
+broader compiled engine/API coverage, cross-block constant propagation, richer
+diagnostics and further VM/runtime performance tuning. Keep opcode numbers and
+encoding versioned; add instructions only when exercised by tests.
