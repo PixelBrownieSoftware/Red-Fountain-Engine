@@ -72,9 +72,11 @@ Run from the engine repository root so engine-relative `load-file` paths and
 A small stage-0 register VM (`arbiter/src/real_vm.c`) and REAL assembler
 (`compiler/rvasm.real`) exist to begin the REAL-in-REAL compiler path. Example
 assembly lives in `examples/asm/`; see [docs/REAL_VM.md](docs/REAL_VM.md) for
-the bytecode format and instruction set. The C interpreter remains the
-reference implementation and fallback. This is an experimental bootstrap, not
-a complete REAL compiler.
+the bytecode format and instruction set. The visual assembler editor also has
+a **Compile REAL** panel that turns simple high-level REAL programs into
+assembly and can load the result straight into the debugger. The C interpreter
+remains the reference implementation and fallback. This is an experimental
+bootstrap, not a complete REAL compiler.
 
 ## Worlds and manifests
 

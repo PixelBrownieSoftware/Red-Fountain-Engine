@@ -144,6 +144,31 @@
   (equal? (rvm-run (rvasm-assemble branch-program)) (list 7))
   "Equality branch/jump produced wrong output")
 
+; Truthiness branch opcode: only #f and nil are false; 0 is truthy.
+(define truthy-program
+  (list 'asm
+    (list 'lda 'r0 #t)
+    (list 'bt 'r0 't1)
+    (list 'lda 'r1 1) (list 'jmp 'a1)
+    (list 'label 't1) (list 'lda 'r1 2) (list 'label 'a1) (list 'print 'r1)
+    (list 'lda 'r0 #f)
+    (list 'bt 'r0 't2)
+    (list 'lda 'r1 3) (list 'jmp 'a2)
+    (list 'label 't2) (list 'lda 'r1 4) (list 'label 'a2) (list 'print 'r1)
+    (list 'lda 'r0 nil)
+    (list 'bt 'r0 't3)
+    (list 'lda 'r1 5) (list 'jmp 'a3)
+    (list 'label 't3) (list 'lda 'r1 6) (list 'label 'a3) (list 'print 'r1)
+    (list 'lda 'r0 0)
+    (list 'bt 'r0 't4)
+    (list 'lda 'r1 7) (list 'jmp 'a4)
+    (list 'label 't4) (list 'lda 'r1 8) (list 'label 'a4) (list 'print 'r1)
+    (list 'halt)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble truthy-program)) (list 2 3 5 8))
+  "Truthiness branch produced wrong output")
+(rvasm-test-check (not (null? (rvasm-doc 'bt))) "bt opcode docs missing")
+
 ; Unknown labels must fail at assembly time.
 (let ((bad-label
         (try-eval

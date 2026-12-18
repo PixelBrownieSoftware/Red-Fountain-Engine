@@ -8,6 +8,7 @@
 (load-file "examples/lib/text-ui.real")
 (load-file "examples/lib/editable-field.real")
 (load-file "compiler/rvasm.real")
+(load-file "compiler/real_expr_compiler.real")
 
 (define rve-register-ids
   (list "r0" "r1" "r2" "r3" "r4" "r5" "r6" "r7"
@@ -43,7 +44,8 @@
         (list "op-ldl" "ldl")
         (list "op-stl" "stl")
         (list "op-ldr" "ldr")
-        (list "op-str" "str")))
+        (list "op-str" "str")
+        (list "op-bt" "bt")))
 
 (define (rve-register-symbol id)
   (cond
@@ -76,6 +78,7 @@
     ((equal? id "op-enter") 'enter) ((equal? id "op-leave") 'leave)
     ((equal? id "op-ldl") 'ldl) ((equal? id "op-stl") 'stl)
     ((equal? id "op-ldr") 'ldr) ((equal? id "op-str") 'str)
+    ((equal? id "op-bt") 'bt)
     (else (if (string? id)
               (error (string-append "RVASM editor: bad op id " id))
               (error "RVASM editor: incomplete opcode")))))
@@ -121,6 +124,8 @@
              (rve-end-rule 2 op-id)))
     ((equal? kind "jmp")
      (rve-end-rule 2 op-id))
+    ((equal? kind "bt")
+     (append (rve-reg-rules 1 op-id) (rve-end-rule 3 op-id)))
     ((or (equal? kind "beq") (equal? kind "bne")
          (equal? kind "blt") (equal? kind "bgt")
          (equal? kind "ble") (equal? kind "bge"))
@@ -189,7 +194,8 @@
     (rve-rules-for "op-ldl" "ldl")
     (rve-rules-for "op-stl" "stl")
     (rve-rules-for "op-ldr" "ldr")
-    (rve-rules-for "op-str" "str")))
+    (rve-rules-for "op-str" "str")
+    (rve-rules-for "op-bt" "bt")))
 
 
 (define (rve-name-member? name names)
@@ -240,6 +246,7 @@
     (append rve-base-rules
             (rve-label-target-rules "op-jmp" 1 label-ids)
             (rve-label-target-rules "op-call" 1 label-ids)
+            (rve-label-target-rules "op-bt" 2 label-ids)
             (rve-label-target-rules "op-beq" 3 label-ids)
             (rve-label-target-rules "op-bne" 3 label-ids)
             (rve-label-target-rules "op-blt" 3 label-ids)
@@ -332,6 +339,31 @@
   (or (equal? text "") (or (number? (rve-number-value text)) #t)))
 (define (rve-address-accepts? text)
   (or (equal? text "") (not (rve-number-invalid? (rve-number-value text)))))
+(define (rve-compiler-source-accepts? text)
+  (<= (string-byte-length text) 4096))
+
+(define rve-compiler-samples
+  (list
+    (list "Arithmetic and variables"
+          "(define x 10)\n(define y 32)\n(set! x (+ x y))\n(print x)\n(print (* x y))")
+    (list "Functions and calls"
+          "(define (square x) (* x x))\n(define (sum-squares a b) (+ (square a) (square b)))\n(print (sum-squares 3 4))")
+    (list "Comparisons and if"
+          "(define x 7)\n(print (if (< x 10) 100 200))\n(print (= x 7))")
+    (list "cond classifier"
+          "(define (classify n)\n  (cond ((< n 0) -1)\n        ((= n 0) 0)\n        (else 1)))\n(print (classify -5))\n(print (classify 0))\n(print (classify 9))")
+    (list "Recursive factorial"
+          "(define (fact n)\n  (if (<= n 1)\n      1\n      (* n (fact (- n 1)))))\n(print (fact 6))")))
+
+(define rve-compiler-default-sample 2)
+(define rve-compiler-rows 18)
+
+(define (rve-compiler-sample-count) (length rve-compiler-samples))
+(define (rve-compiler-sample-index)
+  (ui-clamp (entity-get rve-state "compiler-sample") 0
+            (- (rve-compiler-sample-count) 1)))
+(define (rve-compiler-current-sample)
+  (nth (rve-compiler-sample-index) rve-compiler-samples))
 
 (define-persistent rve-state (entity-create "rvasm-editor"))
 (define-persistent rve-fields-initialized
@@ -340,6 +372,17 @@
     (entity-set rve-state "value-field" (edit-field "" 64 rve-number-accepts?))
     (entity-set rve-state "address-field" (edit-field "" 8 rve-address-accepts?))
     (entity-set rve-state "label-field" (edit-field "" 64 rve-path-accepts?))
+    (entity-set rve-state "compiler-open" #f)
+    (entity-set rve-state "compiler-sample" rve-compiler-default-sample)
+    (entity-set rve-state "compiler-source-field"
+      (edit-field (nth 1 (rve-compiler-current-sample)) 4096
+                  rve-compiler-source-accepts?))
+    (entity-set rve-state "compiler-assembly" nil)
+    (entity-set rve-state "compiler-assembly-lines" nil)
+    (entity-set rve-state "compiler-assembly-scroll" 0)
+    (entity-set rve-state "compiler-source-scroll" 0)
+    (entity-set rve-state "compiler-status" "")
+    (entity-set rve-state "compiler-output" "")
     #t))
 
 (define (rve-read-lines path)
@@ -377,6 +420,13 @@
     (entity-set rve-state "file-picker-files" nil)
     (entity-set rve-state "file-picker-selected" 0)
     (entity-set rve-state "file-picker-scroll" 0)
+    (entity-set rve-state "compiler-open" #f)
+    (entity-set rve-state "compiler-assembly" nil)
+    (entity-set rve-state "compiler-assembly-lines" nil)
+    (entity-set rve-state "compiler-assembly-scroll" 0)
+    (entity-set rve-state "compiler-source-scroll" 0)
+    (entity-set rve-state "compiler-status" "")
+    (entity-set rve-state "compiler-output" "")
     (entity-set rve-state "preview" "")
     (entity-set rve-state "status" "Select a line or start a new line.")
     (edit-set-text (entity-get rve-state "value-field") "")
@@ -584,6 +634,9 @@
              (list 'label (rve-label-symbol)))
             ((equal? op "op-jmp")
              (list 'jmp (rve-label-id-symbol (nth 1 sentence))))
+            ((equal? op "op-bt")
+             (list 'bt (rve-register-symbol (nth 1 sentence))
+                   (rve-label-id-symbol (nth 2 sentence))))
             ((or (equal? op "op-beq") (equal? op "op-bne")
                  (equal? op "op-blt") (equal? op "op-bgt")
                  (equal? op "op-ble") (equal? op "op-bge"))
@@ -596,6 +649,7 @@
 (define (rve-branch-line? line)
   (and (pair? line)
        (or (equal? (car line) 'jmp) (equal? (car line) 'call)
+           (equal? (car line) 'bt)
            (equal? (car line) 'beq) (equal? (car line) 'bne)
            (equal? (car line) 'blt) (equal? (car line) 'bgt)
            (equal? (car line) 'ble) (equal? (car line) 'bge))))
@@ -603,7 +657,9 @@
 (define (rve-branch-label line)
   (if (or (equal? (car line) 'jmp) (equal? (car line) 'call))
       (nth 1 line)
-      (nth 3 line)))
+      (if (equal? (car line) 'bt)
+          (nth 2 line)
+          (nth 3 line))))
 
 (define (rve-validate-line line)
   (let* ((program (if (rve-branch-line? line)
@@ -688,6 +744,9 @@
           ((equal? op 'jmp)
            (list "op-jmp" (rve-label-word-id
                              (write-to-string (nth 1 line)))))
+          ((equal? op 'bt)
+           (list "op-bt" (rve-register-id (nth 1 line))
+                 (rve-label-word-id (write-to-string (nth 2 line)))))
           ((or (equal? op 'beq) (equal? op 'bne)
                (equal? op 'blt) (equal? op 'bgt)
                (equal? op 'ble) (equal? op 'bge))
@@ -725,6 +784,7 @@
     ((equal? sym 'enter) "op-enter") ((equal? sym 'leave) "op-leave")
     ((equal? sym 'ldl) "op-ldl") ((equal? sym 'stl) "op-stl")
     ((equal? sym 'ldr) "op-ldr") ((equal? sym 'str) "op-str")
+    ((equal? sym 'bt) "op-bt")
     (else (error "RVASM editor: bad op symbol"))))
 
 (define (rve-start-edit)
@@ -938,6 +998,7 @@
   (filter rve-real-file? (dir-list "examples/asm")))
 
 (define (rve-open-file-picker)
+  (entity-set rve-state "compiler-open" #f)
   (entity-set rve-state "file-picker-files" (rve-assembly-files))
   (entity-set rve-state "file-picker-selected" 0)
   (entity-set rve-state "file-picker-scroll" 0)
@@ -1037,6 +1098,337 @@
                   (renderer-draw-rect 432 y 656 22 55 75 110 255 1))
               (align-left 444 (+ y 3) name 0.75)
               (rve-draw-picker-rows files scroll selected (+ local-row 1)))))))
+
+
+; ---------------------------------------------------------------- REAL compiler UI
+
+(define (rve-compiler-field)
+  (entity-get rve-state "compiler-source-field"))
+(define (rve-compiler-source)
+  (edit-text (rve-compiler-field)))
+
+(define (rve-compiler-set-source text)
+  (edit-set-text (rve-compiler-field) text))
+
+(define (rve-list-last items)
+  (if (null? (cdr items))
+      (car items)
+      (rve-list-last (cdr items))))
+
+(define (rve-compiler-caret-line-col)
+  (let* ((field (rve-compiler-field))
+         (text (edit-text field))
+         (caret (entity-get field "caret"))
+         (lines (string-split-lines (string-take text caret))))
+    (list (- (length lines) 1)
+          (string-char-length (rve-list-last lines)))))
+
+(define (rve-compiler-line-offset lines target index acc)
+  (if (or (>= index target) (null? lines))
+      acc
+      (rve-compiler-line-offset lines target (+ index 1)
+        (+ acc (string-char-length (car lines)) 1))))
+
+(define (rve-compiler-move-caret-line delta)
+  (let* ((field (rve-compiler-field))
+         (text (edit-text field))
+         (lines (string-split-lines text))
+         (pos (rve-compiler-caret-line-col))
+         (line (car pos))
+         (col (nth 1 pos))
+         (target (+ line delta)))
+    (if (or (< target 0) (>= target (length lines)))
+        #f
+        (let* ((offset (rve-compiler-line-offset lines target 0 0))
+               (line-text (nth target lines))
+               (line-length (string-char-length line-text))
+               (new-caret (+ offset (if (> col line-length) line-length col))))
+          (edit-select field new-caret new-caret)
+          #t))))
+
+(define (rve-compiler-output-text values)
+  (if (null? values)
+      "(no print output)"
+      (rve-join-output
+        (map (lambda (value) (write-to-string value)) values) " ")))
+
+(define (rve-compiler-assembly-lines program)
+  (map (lambda (instr) (write-data instr)) (cdr program)))
+
+(define (rve-compiler-fail message)
+  (entity-set rve-state "compiler-assembly" nil)
+  (entity-set rve-state "compiler-assembly-lines" nil)
+  (entity-set rve-state "compiler-output" "")
+  (entity-set rve-state "compiler-status" message)
+  #f)
+
+(define (rve-compiler-compile run?)
+  (let* ((source (rve-compiler-source))
+         (parsed (try-eval (list 'read-all source))))
+    (if (not (nth 0 parsed))
+        (rve-compiler-fail (string-append "Parse error: " (rve-error-message parsed)))
+        (let ((forms (nth 1 parsed)))
+          (if (null? forms)
+              (rve-compiler-fail "Source is empty. Write one or more REAL forms.")
+              (let ((compiled (try-eval
+                                (list 'rxc-compile-program (list 'quote forms)))))
+                (if (not (nth 0 compiled))
+                    (rve-compiler-fail
+                      (string-append "Compiler error: " (rve-error-message compiled)))
+                    (let* ((program (nth 1 compiled))
+                           (assembled (try-eval
+                                        (list 'rvasm-assemble (list 'quote program)))))
+                      (if (not (nth 0 assembled))
+                          (rve-compiler-fail
+                            (string-append "Assembler error: "
+                                           (rve-error-message assembled)))
+                          (begin
+                            (entity-set rve-state "compiler-assembly" program)
+                            (entity-set rve-state "compiler-assembly-lines"
+                              (rve-compiler-assembly-lines program))
+                            (entity-set rve-state "compiler-assembly-scroll" 0)
+                            (if run?
+                                (let ((ran (try-eval
+                                             (list 'rvm-run
+                                                   (list 'quote (nth 1 assembled))))))
+                                  (if (nth 0 ran)
+                                      (begin
+                                        (entity-set rve-state "compiler-output"
+                                          (rve-compiler-output-text (nth 1 ran)))
+                                        (entity-set rve-state "compiler-status"
+                                          (string-append "Compiled "
+                                            (write-to-string (length (cdr program)))
+                                            " instructions and ran."))
+                                        #t)
+                                      (begin
+                                        (entity-set rve-state "compiler-output" "")
+                                        (entity-set rve-state "compiler-status"
+                                          (string-append "VM error: "
+                                                         (rve-error-message ran)))
+                                        #f)))
+                                (begin
+                                  (entity-set rve-state "compiler-output" "")
+                                  (entity-set rve-state "compiler-status"
+                                    (string-append "Compiled "
+                                      (write-to-string (length (cdr program)))
+                                      " instructions."))
+                                  #t))))))))))))
+
+(define (rve-compiler-ensure-state)
+  (if (null? (entity-get rve-state "compiler-source-field"))
+      (begin
+        (entity-set rve-state "compiler-sample" rve-compiler-default-sample)
+        (entity-set rve-state "compiler-source-field"
+          (edit-field (nth 1 (rve-compiler-current-sample)) 4096
+                      rve-compiler-source-accepts?))
+        (entity-set rve-state "compiler-assembly" nil)
+        (entity-set rve-state "compiler-assembly-lines" nil)
+        (entity-set rve-state "compiler-assembly-scroll" 0)
+        (entity-set rve-state "compiler-source-scroll" 0)
+        (entity-set rve-state "compiler-status" "")
+        (entity-set rve-state "compiler-output" ""))
+      nil))
+
+(define (rve-compiler-open)
+  (rve-compiler-ensure-state)
+  (entity-set rve-state "file-picker-open" #f)
+  (entity-set rve-state "compiler-open" #t)
+  (input-text-mode #t)
+  (rve-compiler-compile #f))
+
+(define (rve-compiler-close)
+  (entity-set rve-state "compiler-open" #f)
+  (rve-set-focus "sentence"))
+
+(define (rve-compiler-next-sample)
+  (let* ((count (rve-compiler-sample-count))
+         (next (rve-compiler-sample-index)))
+    (set! next (+ next 1))
+    (if (>= next count) (set! next 0) nil)
+    (entity-set rve-state "compiler-sample" next)
+    (rve-compiler-set-source (nth 1 (rve-compiler-current-sample)))
+    (rve-compiler-compile #f)))
+
+(define (rve-compiler-load-editor)
+  (let ((program (entity-get rve-state "compiler-assembly")))
+    (if (null? program)
+        (begin
+          (entity-set rve-state "compiler-status"
+            "Compile a valid program before loading it into the editor.")
+          #f)
+        (begin
+          (entity-set rve-state "lines" (cdr program))
+          (entity-set rve-state "selected" 0)
+          (entity-set rve-state "scroll" 0)
+          (entity-set rve-state "dirty" #t)
+          (entity-set rve-state "output" "")
+          (entity-set rve-state "compiler-open" #f)
+          (edit-set-text (entity-get rve-state "path-field") "")
+          (rve-debug-invalidate)
+          (rve-clear-editing)
+          (rve-set-focus "sentence")
+          (rve-status
+            "Loaded generated assembly into the editor (unsaved). Run/Debug it or set a path and Save.")
+          #t))))
+
+(define (rve-compiler-insert-text text)
+  (edit-replace (rve-compiler-field) text)
+  (rve-compiler-compile #f))
+
+(define (rve-compiler-key key)
+  (cond
+    ((= key KEY-ESCAPE)
+     (rve-compiler-close)
+     #t)
+    ((= key KEY-ENTER)
+     (if (edit-shortcut-held?)
+         (begin (rve-compiler-compile #t) #t)
+         (begin (rve-compiler-insert-text "\n") #t)))
+    ((= key KEY-UP)
+     (rve-compiler-move-caret-line -1)
+     #t)
+    ((= key KEY-DOWN)
+     (rve-compiler-move-caret-line 1)
+     #t)
+    (else
+     (let ((old (rve-compiler-source)))
+       (edit-handle-key (rve-compiler-field) key)
+       (if (not (equal? old (rve-compiler-source)))
+           (rve-compiler-compile #f)
+           nil)
+       #t))))
+
+(define (rve-compiler-text text)
+  (let ((old (rve-compiler-source)))
+    (edit-handle-text (rve-compiler-field) text)
+    (if (not (equal? old (rve-compiler-source)))
+        (rve-compiler-compile #f)
+        nil))
+  #t)
+
+(define (rve-compiler-press mx my)
+  (cond
+    ((ui-hit? 140 614 140 32 mx my)
+     (rve-compiler-next-sample)
+     #t)
+    ((ui-hit? 292 614 150 32 mx my)
+     (rve-compiler-compile #t)
+     #t)
+    ((ui-hit? 454 614 170 32 mx my)
+     (rve-compiler-load-editor)
+     #t)
+    ((ui-hit? 636 614 100 32 mx my)
+     (rve-compiler-close)
+     #t)
+    (else #t)))
+
+(define (rve-compiler-wheel dy)
+  (let ((pos (renderer-mouse-pos)))
+    (if (and (not (= dy 0)) (>= (car pos) 630))
+        (let* ((lines (entity-get rve-state "compiler-assembly-lines"))
+               (maximum (ui-max 0 (- (length lines) rve-compiler-rows))))
+          (entity-set rve-state "compiler-assembly-scroll"
+            (ui-clamp (+ (entity-get rve-state "compiler-assembly-scroll") (- dy))
+                      0 maximum))
+          #t)
+        #f)))
+
+(define (rve-draw-compiler-code-lines lines x y local-row index max-cols)
+  (if (or (null? lines) (>= local-row rve-compiler-rows))
+      nil
+      (let ((line (car lines))
+            (row-y (+ y (* local-row 18))))
+        (align-right (+ x 4) row-y (write-to-string (+ index 1)) 0.64 28)
+        (renderer-draw-text (string-take line max-cols)
+                            (+ x 38) row-y 208 218 234 255 0.68)
+        (rve-draw-compiler-code-lines (cdr lines) x y
+                                      (+ local-row 1) (+ index 1) max-cols))))
+
+(define (rve-draw-compiler-source-pane)
+  (let* ((field (rve-compiler-field))
+         (text (edit-text field))
+         (lines (string-split-lines text))
+         (caret-pos (rve-compiler-caret-line-col))
+         (caret-line (car caret-pos))
+         (caret-col (nth 1 caret-pos))
+         (maximum (ui-max 0 (- (length lines) rve-compiler-rows)))
+         (scroll (ui-clamp (entity-get rve-state "compiler-source-scroll") 0 maximum))
+         (wanted (if (< caret-line scroll)
+                     caret-line
+                     (if (>= caret-line (+ scroll rve-compiler-rows))
+                         (- caret-line (- rve-compiler-rows 1))
+                         scroll)))
+         (final (ui-clamp wanted 0 maximum)))
+    (entity-set rve-state "compiler-source-scroll" final)
+    (renderer-draw-rect 140 164 480 340 24 29 40 255 1)
+    (renderer-draw-rect 140 164 480 2 110 185 255 255 1)
+    (let ((local-row (- caret-line final)))
+      (if (and (>= local-row 0) (< local-row rve-compiler-rows))
+          (renderer-draw-rect 140 (+ 172 (* local-row 18)) 480 18
+                              38 48 65 255 1)
+          nil)
+      (rve-draw-compiler-code-lines
+        (rve-take (rve-drop lines final) rve-compiler-rows)
+        144 172 0 final 60)
+      (if (and (>= local-row 0) (< local-row rve-compiler-rows))
+          (let* ((line (nth caret-line lines))
+                 (prefix (string-take line caret-col))
+                 (cx (+ 182 (string-width prefix 0.68)))
+                 (cy (+ 172 (* local-row 18))))
+            (ui-draw-caret cx cy 18 0.68))
+          nil))))
+
+(define (rve-draw-compiler-assembly-pane)
+  (let* ((lines (entity-get rve-state "compiler-assembly-lines"))
+         (maximum (ui-max 0 (- (length lines) rve-compiler-rows)))
+         (scroll (ui-clamp (entity-get rve-state "compiler-assembly-scroll") 0 maximum)))
+    (entity-set rve-state "compiler-assembly-scroll" scroll)
+    (renderer-draw-rect 638 164 504 340 24 29 40 255 1)
+    (renderer-draw-rect 638 164 504 2 90 140 180 255 1)
+    (if (null? lines)
+        (draw-text-box "No assembly yet — fix the error and compile."
+                       650 178 480 40 "left" 0.72)
+        (begin
+          (rve-draw-compiler-code-lines
+            (rve-take (rve-drop lines scroll) rve-compiler-rows)
+            642 172 0 scroll 64)
+          (if (> maximum 0)
+              (ui-draw-scrollbar 1128 172 10 (- (* rve-compiler-rows 18) 4)
+                                 scroll maximum rve-compiler-rows (length lines))
+              nil)))))
+
+(define (rve-draw-compiler)
+  (if (not (entity-get rve-state "compiler-open"))
+      nil
+      (begin
+        (renderer-draw-rect 0 0 1280 720 5 7 11 220 1)
+        (renderer-draw-rect 120 64 1040 620 18 22 32 255 1)
+        (renderer-draw-rect 120 64 1040 38 38 44 55 255 1)
+        (ui-draw-label 140 72 "REAL compiler — generated assembly"
+                       700 24 "left" 0.85 #f)
+        (let ((sample (rve-compiler-current-sample)))
+          (ui-draw-label 140 112
+            (string-append "Sample "
+              (write-to-string (+ (rve-compiler-sample-index) 1)) "/"
+              (write-to-string (rve-compiler-sample-count))
+              " — " (car sample))
+            600 20 "left" 0.72 #f))
+        (ui-draw-label 140 140 "High-level REAL (editable)"
+                       300 20 "left" 0.7 #f)
+        (ui-draw-label 638 140 "Generated assembly (asm ...)"
+                       400 20 "left" 0.7 #f)
+        (rve-draw-compiler-source-pane)
+        (rve-draw-compiler-assembly-pane)
+        (draw-text-box (entity-get rve-state "compiler-status")
+                       140 514 996 40 "left" 0.72)
+        (draw-text-box
+          (string-append "Output: " (entity-get rve-state "compiler-output"))
+          140 560 996 42 "left" 0.72)
+        (rve-draw-button 140 614 140 32 "compiler-sample" "Next sample")
+        (rve-draw-button 292 614 150 32 "compiler-run" "Compile & Run")
+        (rve-draw-button 454 614 170 32 "compiler-load" "Load into editor")
+        (rve-draw-button 636 614 100 32 "compiler-close" "Close")
+        (align-left 760 622 "Enter newline · Ctrl+Enter run · Esc close" 0.64))))
 
 (define (rve-load)
   (let ((raw (edit-text (entity-get rve-state "path-field"))))
@@ -1156,14 +1548,18 @@
              (else nil)))))))
 
 (define (on-key-pressed key)
-  (if (entity-get rve-state "file-picker-open")
-      (rve-picker-key key)
-      (rve-editor-key-pressed key)))
+  (if (entity-get rve-state "compiler-open")
+      (rve-compiler-key key)
+      (if (entity-get rve-state "file-picker-open")
+          (rve-picker-key key)
+          (rve-editor-key-pressed key))))
 
 (define (on-text-input text)
-  (if (entity-get rve-state "file-picker-open")
-      nil
-      (rve-editor-text-input text)))
+  (if (entity-get rve-state "compiler-open")
+      (rve-compiler-text text)
+      (if (entity-get rve-state "file-picker-open")
+          nil
+          (rve-editor-text-input text))))
 
 (define (rve-editor-text-input text)
   (let ((focus (entity-get rve-state "focus")))
@@ -1311,6 +1707,7 @@
     ((equal? name "finish") (rve-finish-line))
     ((equal? name "cancel") (rve-clear-editing))
     ((equal? name "load") (rve-open-file-picker))
+    ((equal? name "compiler-open") (rve-compiler-open))
     ((equal? name "save") (rve-save))
     ((equal? name "run") (rve-assemble-and-run))
     ((equal? name "debug-start") (rve-debug-start))
@@ -1374,6 +1771,7 @@
   (if (= button MOUSE-LEFT)
       (cond
         ((ui-hit? 32 60 480 32 mx my) (rve-set-focus "path"))
+        ((rve-action-hit "compiler-open" 1020 60 160 32 mx my) nil)
         ((ui-hit? 424 424 110 28 mx my)
          (rve-set-focus "value")
          (if (and (entity-get rve-state "editing")
@@ -1426,9 +1824,11 @@
 
 (define (on-mouse-button-pressed button mx my)
   (if (= button MOUSE-LEFT)
-      (if (entity-get rve-state "file-picker-open")
-          (rve-picker-press mx my)
-          (rve-editor-mouse-pressed button mx my))
+      (if (entity-get rve-state "compiler-open")
+          (rve-compiler-press mx my)
+          (if (entity-get rve-state "file-picker-open")
+              (rve-picker-press mx my)
+              (rve-editor-mouse-pressed button mx my)))
       nil))
 
 (define (on-mouse-button-released button mx my)
@@ -1448,18 +1848,20 @@
             nil))))
 
 (define (on-mouse-wheel dx dy)
-  (let ((pos (renderer-mouse-pos)))
-    (if (and (not (= dy 0)) (>= (car pos) 32) (< (car pos) 400))
-        (let ((max-scroll (ui-max 0 (- (rve-line-count) rve-page-size))))
-          (entity-set rve-state "scroll"
-            (ui-clamp (+ (entity-get rve-state "scroll") (- dy)) 0 max-scroll)))
-        (if (and (not (= dy 0)) (entity-get rve-state "editing")
-                 (>= (car pos) 424) (< (car pos) 796)
-                 (>= (nth 1 pos) 184) (< (nth 1 pos)
-                                        (+ 184 (* rve-option-page-rows 20))))
-            (begin
-              (rve-set-option-scroll (+ (rve-option-scroll) (- dy)))
-              (rve-keep-option-visible))))))
+  (if (entity-get rve-state "compiler-open")
+      (rve-compiler-wheel dy)
+      (let ((pos (renderer-mouse-pos)))
+        (if (and (not (= dy 0)) (>= (car pos) 32) (< (car pos) 400))
+            (let ((max-scroll (ui-max 0 (- (rve-line-count) rve-page-size))))
+              (entity-set rve-state "scroll"
+                (ui-clamp (+ (entity-get rve-state "scroll") (- dy)) 0 max-scroll)))
+            (if (and (not (= dy 0)) (entity-get rve-state "editing")
+                     (>= (car pos) 424) (< (car pos) 796)
+                     (>= (nth 1 pos) 184) (< (nth 1 pos)
+                                            (+ 184 (* rve-option-page-rows 20))))
+                (begin
+                  (rve-set-option-scroll (+ (rve-option-scroll) (- dy)))
+                  (rve-keep-option-visible)))))))
 
 (define (rve-draw-button x y width height name label)
   (let ((pos (renderer-mouse-pos)))
@@ -1592,6 +1994,7 @@
 
 (define (on-mouse-move mx my)
   (cond
+    ((entity-get rve-state "compiler-open") nil)
     ((entity-get rve-state "file-picker-open")
      (let ((row (rve-picker-row-hit mx my)))
        (if row (rve-picker-select row) nil)))
@@ -1746,6 +2149,7 @@
   (rve-draw-button 620 60 80 32 "save" "Save")
   (rve-draw-button 710 60 170 32 "run" "Assemble & Run")
   (rve-draw-button 890 60 120 32 "new-file" "New file")
+  (rve-draw-button 1020 60 160 32 "compiler-open" "Compile REAL")
 
   ; Left: code-editor styling
   (renderer-draw-rect 32 110 368 470 27 29 35 255 1)
@@ -1807,7 +2211,8 @@
   (rve-draw-button 918 146 100 28 "debug-continue" "Continue")
   (rve-draw-button 1024 146 80 28 "debug-reset" "Reset")
   (rve-draw-debug-snapshot)
-  (rve-draw-picker))
+  (rve-draw-picker)
+  (rve-draw-compiler))
 
 (define (ui-min a b) (if (<= a b) a b))
 

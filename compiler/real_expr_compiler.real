@@ -1,11 +1,15 @@
-; Minimal REAL arithmetic/expression/function compiler.
-; Compiles passive expressions and small programs into REAL assembly understood
-; by compiler/rvasm.real.
+; Minimal REAL expression/function compiler.
+; Compiles expressions and small programs into REAL assembly understood by
+; compiler/rvasm.real.
 ;
-; Expressions: numbers, variables, unary (- x), variadic (+ - * /), calls.
+; Expressions: numbers, booleans, nil, variables, unary (- x), variadic
+;              (+ - * /), comparisons (= < <= > >=), not, and, or, if, cond,
+;              begin, and function calls.
 ; Programs: (define name expr), (define (name args...) body...), (set! name expr),
 ;           (print expr), and expression statements.
 ; Top-level variables and function locals use stack frame locals.
+; Booleans are real #t/#f values; if/cond/and/or/not use VM truthiness (only
+; nil and #f are false). Comparisons require numeric operands.
 
 (define (rxc-error message)
   (error (string-append "RXC: " message)))
@@ -123,10 +127,141 @@
                  (pops (rxc-pop-args (- (length args) 1) nil)))
             (append args-code pops (list (list 'call name))))))))
 
+(define (rxc-boolean? value)
+  (or (equal? value #t) (equal? value #f)))
+
+(define (rxc-comparison? op)
+  (or (equal? op '=) (equal? op '<) (equal? op '<=)
+      (equal? op '>) (equal? op '>=)))
+
+(define (rxc-comparison-branch op)
+  (cond
+    ((equal? op '=) 'beq)
+    ((equal? op '<) 'blt)
+    ((equal? op '<=) 'ble)
+    ((equal? op '>) 'bgt)
+    ((equal? op '>=) 'bge)
+    (else (rxc-error (string-append "unknown comparison: "
+                                    (write-to-string op))))))
+
+(define (rxc-emit-comparison op args env functions)
+  (if (not (= (length args) 2))
+      (rxc-error (string-append "comparison expects two operands: "
+                                (write-to-string op))))
+  (let ((true-label (gensym "rxc_cmp_true_"))
+        (end-label (gensym "rxc_cmp_end_"))
+        (left (rxc-emit-expr (car args) env functions))
+        (right (rxc-emit-expr (nth 1 args) env functions)))
+    (append left
+      (list (list 'push 'r0))
+      right
+      (list (list 'mov 'r1 'r0)
+            (list 'pop 'r0)
+            (list (rxc-comparison-branch op) 'r0 'r1 true-label)
+            (list 'lda 'r0 #f)
+            (list 'jmp end-label)
+            (list 'label true-label)
+            (list 'lda 'r0 #t)
+            (list 'label end-label)))))
+
+(define (rxc-emit-sequence forms env functions)
+  (if (null? forms)
+      (list (list 'lda 'r0 nil))
+      (if (null? (cdr forms))
+          (rxc-emit-expr (car forms) env functions)
+          (append (rxc-emit-expr (car forms) env functions)
+                  (rxc-emit-sequence (cdr forms) env functions)))))
+
+(define (rxc-emit-if expr env functions)
+  (if (not (or (= (length expr) 3) (= (length expr) 4)))
+      (rxc-error "if expects (if test then [else])"))
+  (let ((then-label (gensym "rxc_if_then_"))
+        (end-label (gensym "rxc_if_end_"))
+        (test-code (rxc-emit-expr (nth 1 expr) env functions))
+        (then-code (rxc-emit-expr (nth 2 expr) env functions))
+        (else-code (if (= (length expr) 4)
+                       (rxc-emit-expr (nth 3 expr) env functions)
+                       (list (list 'lda 'r0 nil)))))
+    (append test-code
+      (list (list 'bt 'r0 then-label))
+      else-code
+      (list (list 'jmp end-label)
+            (list 'label then-label))
+      then-code
+      (list (list 'label end-label)))))
+
+(define (rxc-cond-else? clause)
+  (and (pair? clause) (equal? (car clause) 'else)))
+
+(define (rxc-emit-cond clauses env functions)
+  (if (null? clauses)
+      (list (list 'lda 'r0 nil))
+      (let ((clause (car clauses)))
+        (if (not (pair? clause))
+            (rxc-error "cond clause must be a list"))
+        (if (rxc-cond-else? clause)
+            (begin
+              (if (not (null? (cdr clauses)))
+                  (rxc-error "cond else clause must be last"))
+              (rxc-emit-sequence (cdr clause) env functions))
+            (begin
+              (if (null? (cdr clause))
+                  (rxc-error "cond clause needs a test and body"))
+              (let ((then-label (gensym "rxc_cond_then_"))
+                    (end-label (gensym "rxc_cond_end_")))
+                (append
+                  (rxc-emit-expr (car clause) env functions)
+                  (list (list 'bt 'r0 then-label))
+                  (rxc-emit-cond (cdr clauses) env functions)
+                  (list (list 'jmp end-label)
+                        (list 'label then-label))
+                  (rxc-emit-sequence (cdr clause) env functions)
+                  (list (list 'label end-label)))))))))
+
+(define (rxc-emit-not operand env functions)
+  (let ((truthy-label (gensym "rxc_not_true_"))
+        (end-label (gensym "rxc_not_end_")))
+    (append (rxc-emit-expr operand env functions)
+      (list (list 'bt 'r0 truthy-label)
+            (list 'lda 'r0 #t)
+            (list 'jmp end-label)
+            (list 'label truthy-label)
+            (list 'lda 'r0 #f)
+            (list 'label end-label)))))
+
+(define (rxc-emit-and args env functions)
+  (if (null? args)
+      (list (list 'lda 'r0 #t))
+      (if (null? (cdr args))
+          (rxc-emit-expr (car args) env functions)
+          (let ((next-label (gensym "rxc_and_next_"))
+                (end-label (gensym "rxc_and_end_")))
+            (append (rxc-emit-expr (car args) env functions)
+              (list (list 'bt 'r0 next-label)
+                    (list 'jmp end-label)
+                    (list 'label next-label))
+              (rxc-emit-and (cdr args) env functions)
+              (list (list 'label end-label)))))))
+
+(define (rxc-emit-or args env functions)
+  (if (null? args)
+      (list (list 'lda 'r0 #f))
+      (if (null? (cdr args))
+          (rxc-emit-expr (car args) env functions)
+          (let ((end-label (gensym "rxc_or_end_")))
+            (append (rxc-emit-expr (car args) env functions)
+              (list (list 'bt 'r0 end-label))
+              (rxc-emit-or (cdr args) env functions)
+              (list (list 'label end-label)))))))
+
 (define (rxc-emit-expr expr env functions)
   (cond
     ((number? expr)
      (list (list 'lda 'r0 expr)))
+    ((rxc-boolean? expr)
+     (list (list 'lda 'r0 expr)))
+    ((equal? expr nil)
+     (list (list 'lda 'r0 nil)))
     ((symbol? expr)
      (let ((slot (rxc-env-find expr env)))
        (if (null? slot)
@@ -145,6 +280,22 @@
                      (cdr (cdr expr))
                      (rxc-emit-expr (nth 1 expr) env functions)
                      env functions))
+    ((and (pair? expr) (equal? (car expr) 'if))
+     (rxc-emit-if expr env functions))
+    ((and (pair? expr) (equal? (car expr) 'cond))
+     (rxc-emit-cond (cdr expr) env functions))
+    ((and (pair? expr) (equal? (car expr) 'not))
+     (if (not (= (length expr) 2))
+         (rxc-error "not expects one operand")
+         (rxc-emit-not (nth 1 expr) env functions)))
+    ((and (pair? expr) (equal? (car expr) 'and))
+     (rxc-emit-and (cdr expr) env functions))
+    ((and (pair? expr) (equal? (car expr) 'or))
+     (rxc-emit-or (cdr expr) env functions))
+    ((and (pair? expr) (equal? (car expr) 'begin))
+     (rxc-emit-sequence (cdr expr) env functions))
+    ((and (pair? expr) (rxc-comparison? (car expr)))
+     (rxc-emit-comparison (car expr) (cdr expr) env functions))
     ((and (pair? expr) (symbol? (car expr)))
      (rxc-emit-call (car expr) (cdr expr) env functions))
     (else

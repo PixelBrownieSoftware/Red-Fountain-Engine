@@ -56,6 +56,7 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 26 | `(stl idx Rs)` | `a=idx`, `b=Rs` | store register into local slot |
 | 27 | `(ldr Rd Ra)` | `a=Rd`, `b=Ra` | load memory cell at address held in Ra |
 | 28 | `(str Rs Ra)` | `a=Rs`, `b=Ra` | store Rs into memory cell at address held in Ra |
+| 29 | `(bt Rs label)` | word + target word | branch if Rs is truthy (not `nil` or `#f`; `0` is truthy) |
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
@@ -110,6 +111,13 @@ The far-right **Registers & memory** inspector shows register values, set
 memory cells, the data stack (top first, including frame locals) and printed
 output. Clicking a line positions the VM before that line; **Debug**,
 **Continue** and **Reset** single-step execution.
+
+**Compile REAL** opens a compiler panel over the editor. The left pane is a
+multiline high-level REAL editor (sample programs can be cycled with **Next
+sample**); the right pane shows the generated `(asm ...)` instruction lines.
+**Compile & Run** executes the program directly, and **Load into editor** places
+the generated assembly into the normal editor/debugger as an unsaved file.
+Press Enter for a newline, Ctrl+Enter to compile and run, and Escape to close.
 
 ## Frames and pointer-style memory
 
@@ -178,9 +186,17 @@ are displayed top-first (`#0` is the top of the stack).
 
 `compiler/real_expr_compiler.real` compiles a growing subset of REAL:
 
-- expressions: numbers, variables, unary `-`, variadic `+ - * /`, and calls;
+- expressions: numbers, `#t`, `#f`, `nil`, variables, unary `-`, variadic
+  `+ - * /`, comparisons `= < <= > >=`, `not`, `and`, `or`, `if`, `cond`,
+  `begin`, and function calls;
 - program forms: `(define name expr)`, `(define (name args...) body...)`,
   `(set! name expr)`, `(print expr)` and expression statements.
+
+Booleans are real `#t`/`#f` values. Conditions follow REAL truthiness: only
+`#f` and `nil` are false; numbers including `0` are truthy. Comparisons compile
+to the VM's conditional branches and currently require numeric operands.
+`and`/`or` short-circuit and return the last evaluated value. `if` and `cond`
+compile to generated labels with the VM's `bt` truthiness branch.
 
 `rxc-compile` handles a single expression into this assembly, uses `r0`/`r1`
 for expression values and the hybrid data stack for temporaries, leaves the
@@ -198,13 +214,14 @@ frame local slots allocated with `enter`/`stl`/`ldl`/`leave`.
 
 ```lisp
 (rxc-compile-program
-  '((define (square x) (* x x))
-    (define (sum-squares a b) (+ (square a) (square b)))
-    (define (mix a b)
-      (define t (+ a b))
-      (+ (square t) a))
-    (print (sum-squares 3 4))
-    (print (mix 2 3))))
+  '((define (fact n)
+      (if (<= n 1) 1 (* n (fact (- n 1)))))
+    (define (classify n)
+      (cond ((< n 0) -1)
+            ((= n 0) 0)
+            (else 1)))
+    (print (fact 6))
+    (print (classify -5))))
 ```
 
 Calling convention:
@@ -218,24 +235,27 @@ Calling convention:
   collected before code generation and emitted after the main `halt`.
 - Functions see their parameters and their own local `define`s. Top-level
   variables are main-frame locals and are not visible inside functions unless
-  passed as arguments.
+  passed as arguments. Recursive functions work once they have a terminating
+  conditional branch.
 - Compile-time errors cover duplicate/unknown functions, wrong argument
-  counts, duplicate parameters/locals, unknown variables and nested function
-  definitions.
+  counts, duplicate parameters/locals, unknown variables, nested function
+  definitions and malformed conditionals/comparisons.
 
-`tests/real_expr_compiler_test.real` differential-tests compiled arithmetic
-expressions against C-interpreter evaluation and checks programs with
-variables, assignment, printing, locals and nested/forward/zero-argument calls.
+`tests/real_expr_compiler_test.real` differential-tests compiled expressions
+against C-interpreter evaluation and checks programs with variables,
+assignment, printing, locals, nested/forward/zero-argument calls, comparisons,
+booleans, conditionals and recursion.
 
 ## Scope and next steps
 
 The VM currently supports registers, arithmetic, print, halt, labels and
-branches, conditional branches, direct memory cells, indirect `ldr`/`str`
-addressing, `push`/`pop`, `call`/`ret`, frames/locals and debugger stepping.
-Values are existing REAL values (numbers use double precision).
+branches, conditional branches, truthiness branching (`bt`), direct memory
+cells, indirect `ldr`/`str` addressing, `push`/`pop`, `call`/`ret`,
+frames/locals and debugger stepping. Values are existing REAL values (numbers
+use double precision; booleans are `#t`/`#f`).
 
-The compiler subset does not yet implement conditionals/comparisons/booleans,
+The compiler subset does not yet implement `let`/`let*` lexical scopes,
 top-level/global access inside functions, nested functions/lambdas/closures,
-strings/lists, heap objects/GC integration, source-located compiler errors or
-optimized register allocation. Keep opcode numbers and encoding versioned; add
-instructions only when exercised by tests.
+non-numeric equality/comparisons, strings/lists, heap objects/GC integration,
+source-located compiler errors or optimized register allocation. Keep opcode
+numbers and encoding versioned; add instructions only when exercised by tests.

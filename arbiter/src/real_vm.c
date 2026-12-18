@@ -39,6 +39,7 @@ enum {
     RVM_OP_STL = 26,
     RVM_OP_LDR = 27,
     RVM_OP_STR = 28,
+    RVM_OP_BT = 29,
 };
 
 typedef struct {
@@ -513,7 +514,8 @@ static bool vm_step(VmMachine *m) {
             vm_set_value(&m->registers[a], value);
             lisp_release(&value);
         }
-    } else if (op == RVM_OP_JMP || (op >= RVM_OP_BEQ && op <= RVM_OP_BGE)) {
+    } else if (op == RVM_OP_JMP || op == RVM_OP_BT ||
+               (op >= RVM_OP_BEQ && op <= RVM_OP_BGE)) {
         if (m->ip >= m->word_count) {
             vm_set_error(m, "rvm: branch missing target word");
             ok = false;
@@ -524,7 +526,16 @@ static bool vm_step(VmMachine *m) {
                 ok = false;
             } else {
                 bool take = true;
-                if (op != RVM_OP_JMP) {
+                if (op == RVM_OP_BT) {
+                    if (a >= RVM_REGISTER_COUNT) {
+                        vm_set_error(m, "rvm: invalid register");
+                        ok = false;
+                    } else {
+                        lisp_value *value = m->registers[a];
+                        take = value && value->type != LISP_NIL &&
+                               !(value->type == LISP_BOOL && !value->data.boolean);
+                    }
+                } else if (op != RVM_OP_JMP) {
                     if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
                         vm_set_error(m, "rvm: invalid register");
                         ok = false;
