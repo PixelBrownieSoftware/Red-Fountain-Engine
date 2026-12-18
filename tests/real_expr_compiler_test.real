@@ -113,6 +113,9 @@
 (rxc-check '(cond ((< 5 3) 1) (else 3)))
 (rxc-check '(cond ((< 5 3) 1)))
 (rxc-check '(begin 1 2 3))
+(rxc-check '(let ((x 2) (y 3)) (+ x y)))
+(rxc-check '(let* ((x 2) (y (+ x 3))) (* x y)))
+(rxc-check '(let ((x 1)) (let ((x 2)) x)))
 
 (define conditional-program
   (rxc-compile-program
@@ -137,6 +140,37 @@
           (list 720 13 -1 0 1 11 33))
   "Conditional/recursive program produced wrong output")
 
+; Globals are visible inside functions; let/let* bindings shadow them.
+(define scope-program
+  (rxc-compile-program
+    '((define base 10)
+      (define (add-base x) (+ x base))
+      (define (bump)
+        (set! base (+ base 1))
+        base)
+      (define (parallel x)
+        (let ((x (+ x 1)) (y (+ x 10)))
+          (+ x y)))
+      (define (sequential x)
+        (let* ((x (+ x 1)) (y (+ x 10)))
+          (+ x y)))
+      (define (shadow y)
+        (let ((x 1) (y 2))
+          (let* ((z (+ x y))
+                 (x (+ z 10)))
+            (begin (set! z (+ z 1)) (+ x z)))))
+      (print (add-base 5))
+      (print (bump))
+      (print base)
+      (print (parallel 5))
+      (print (sequential 5))
+      (print (shadow 99))
+      (print (let ((a 2)) (set! a (+ a 3)) a)))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble scope-program))
+          (list 15 11 11 21 22 17 5))
+  "Global/let scope program produced wrong output")
+
 ; Short-circuit and/or skip unevaluated branches; cond bodies can be sequences.
 (define short-circuit-program
   (rxc-compile-program
@@ -160,6 +194,14 @@
 (let ((bad (try-eval '(rxc-compile-program ((not 1 2))))))
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Malformed not was accepted"))
+
+; Malformed or unbound lexical scopes must fail at compile time.
+(let ((bad (try-eval '(rxc-compile-program ((let ((x)) x))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Malformed let binding was accepted"))
+(let ((bad (try-eval '(rxc-compile-program ((let ((x 1)) y))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Unknown let body variable was accepted"))
 
 ; Bad function uses must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program ((define (f x) x) (f 1 2))))))

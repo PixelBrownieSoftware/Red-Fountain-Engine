@@ -353,7 +353,9 @@
     (list "cond classifier"
           "(define (classify n)\n  (cond ((< n 0) -1)\n        ((= n 0) 0)\n        (else 1)))\n(print (classify -5))\n(print (classify 0))\n(print (classify 9))")
     (list "Recursive factorial"
-          "(define (fact n)\n  (if (<= n 1)\n      1\n      (* n (fact (- n 1)))))\n(print (fact 6))")))
+          "(define (fact n)\n  (if (<= n 1)\n      1\n      (* n (fact (- n 1)))))\n(print (fact 6))")
+    (list "Globals and let bindings"
+          "(define base 10)\n(define (score x)\n  (let ((a (+ x base))\n        (b (* x 2)))\n    (let* ((sum (+ a b))\n           (next (+ sum 1)))\n      next)))\n(print (score 5))")))
 
 (define rve-compiler-default-sample 2)
 (define rve-compiler-rows 18)

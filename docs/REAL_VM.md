@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 1)
+  (version 2)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -57,6 +57,10 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 27 | `(ldr Rd Ra)` | `a=Rd`, `b=Ra` | load memory cell at address held in Ra |
 | 28 | `(str Rs Ra)` | `a=Rs`, `b=Ra` | store Rs into memory cell at address held in Ra |
 | 29 | `(bt Rs label)` | word + target word | branch if Rs is truthy (not `nil` or `#f`; `0` is truthy) |
+
+Bytecode version 2 added `bt`; version 1 binaries reject it cleanly as an
+unsupported version. After rebuilding the C VM, close and relaunch any running
+launcher/game process — hot reload replaces REAL files, not the running C VM.
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
@@ -188,7 +192,7 @@ are displayed top-first (`#0` is the top of the stack).
 
 - expressions: numbers, `#t`, `#f`, `nil`, variables, unary `-`, variadic
   `+ - * /`, comparisons `= < <= > >=`, `not`, `and`, `or`, `if`, `cond`,
-  `begin`, and function calls;
+  `begin`, `let`, `let*`, `set!`, and function calls;
 - program forms: `(define name expr)`, `(define (name args...) body...)`,
   `(set! name expr)`, `(print expr)` and expression statements.
 
@@ -209,8 +213,12 @@ result in `r0`, prints it and halts:
 ```
 
 `rxc-compile-program` supports sequential top-level variables, assignments and
-top-level functions. Top-level and function-local `define` variables live in
-frame local slots allocated with `enter`/`stl`/`ldl`/`leave`.
+top-level functions. Top-level variables are compiled as globals in VM memory
+cells `0..255` (`sta`/`ldm`) and are visible from every function. Parameters,
+function-local `define`s and `let`/`let*` bindings use frame local slots
+allocated with `enter`/`stl`/`ldl`/`leave` (up to 255 locals per frame).
+`let` evaluates its initializers in the outer scope; `let*` evaluates them
+sequentially. Inner bindings shadow outer locals and globals.
 
 ```lisp
 (rxc-compile-program
@@ -220,8 +228,13 @@ frame local slots allocated with `enter`/`stl`/`ldl`/`leave`.
       (cond ((< n 0) -1)
             ((= n 0) 0)
             (else 1)))
+    (define (offset n)
+      (let ((base 10)
+            (scaled (* n 2)))
+        (+ base scaled)))
     (print (fact 6))
-    (print (classify -5))))
+    (print (classify -5))
+    (print (offset 5))))
 ```
 
 Calling convention:
@@ -233,18 +246,18 @@ Calling convention:
   `(leave)` and `(ret)`.
 - Calls may appear before the function definition; all top-level functions are
   collected before code generation and emitted after the main `halt`.
-- Functions see their parameters and their own local `define`s. Top-level
-  variables are main-frame locals and are not visible inside functions unless
-  passed as arguments. Recursive functions work once they have a terminating
-  conditional branch.
+- Functions see their parameters, their own local `define`s and `let`
+  bindings, plus top-level globals. Recursive functions work once they have a
+  terminating conditional branch.
 - Compile-time errors cover duplicate/unknown functions, wrong argument
-  counts, duplicate parameters/locals, unknown variables, nested function
-  definitions and malformed conditionals/comparisons.
+  counts, duplicate parameters/locals/globals, unknown variables, nested
+  function definitions, malformed conditionals/comparisons and bad `let`
+  bindings.
 
 `tests/real_expr_compiler_test.real` differential-tests compiled expressions
 against C-interpreter evaluation and checks programs with variables,
-assignment, printing, locals, nested/forward/zero-argument calls, comparisons,
-booleans, conditionals and recursion.
+assignment, printing, globals, `let`/`let*`, locals, nested/forward/zero-argument
+calls, comparisons, booleans, conditionals and recursion.
 
 ## Scope and next steps
 
@@ -254,8 +267,8 @@ cells, indirect `ldr`/`str` addressing, `push`/`pop`, `call`/`ret`,
 frames/locals and debugger stepping. Values are existing REAL values (numbers
 use double precision; booleans are `#t`/`#f`).
 
-The compiler subset does not yet implement `let`/`let*` lexical scopes,
-top-level/global access inside functions, nested functions/lambdas/closures,
-non-numeric equality/comparisons, strings/lists, heap objects/GC integration,
-source-located compiler errors or optimized register allocation. Keep opcode
-numbers and encoding versioned; add instructions only when exercised by tests.
+The compiler subset does not yet implement nested functions/lambdas/closures,
+lexical capture/mutation across closures, non-numeric equality/comparisons,
+strings/lists, heap objects/GC integration, source-located compiler errors or
+optimized register allocation. Keep opcode numbers and encoding versioned; add
+instructions only when exercised by tests.

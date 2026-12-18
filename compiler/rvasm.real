@@ -10,7 +10,7 @@
 ;     (print r0)
 ;     (blt r0 r5 loop)  ; branch if r0 < r5
 ;     (halt))
-; Bytecode shape: (rvm-code (version 1) (words (...)) (consts (...)))
+; Bytecode shape: (rvm-code (version 2) (words (...)) (consts (...)))
 ; Instruction word: (opcode << 24) | (a << 16) | (b << 8) | c.
 ; Jumps and branches emit a second word containing the absolute target index.
 
@@ -405,7 +405,7 @@
          (total-words (nth 1 first))
          (encoded (rvasm-encode-all (cdr program) labels nil total-words)))
     (list 'rvm-code
-          (list 'version 1)
+          (list 'version 2)
           (list 'words (nth 0 encoded))
           (list 'consts (nth 1 encoded))
           (list 'lines (rvasm-build-line-map (cdr program) 0)))))

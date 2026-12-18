@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 1
+#define RVM_VERSION 2
 
 enum {
     RVM_OP_HALT = 0,

@@ -4,12 +4,13 @@
 ;
 ; Expressions: numbers, booleans, nil, variables, unary (- x), variadic
 ;              (+ - * /), comparisons (= < <= > >=), not, and, or, if, cond,
-;              begin, and function calls.
+;              begin, let, let*, set!, and function calls.
 ; Programs: (define name expr), (define (name args...) body...), (set! name expr),
 ;           (print expr), and expression statements.
-; Top-level variables and function locals use stack frame locals.
-; Booleans are real #t/#f values; if/cond/and/or/not use VM truthiness (only
-; nil and #f are false). Comparisons require numeric operands.
+; Top-level variables are globals in VM memory cells 0..255 (visible from
+; functions); parameters, local defines and let/let* bindings use stack frame
+; locals. Booleans are real #t/#f values; if/cond/and/or/not use VM truthiness
+; (only nil and #f are false). Comparisons require numeric operands.
 
 (define (rxc-error message)
   (error (string-append "RXC: " message)))
@@ -254,6 +255,96 @@
               (rxc-emit-or (cdr args) env functions)
               (list (list 'label end-label)))))))
 
+(define rxc-globals nil)
+(define rxc-slot-cursor 0)
+
+(define (rxc-alloc-slot)
+  (if (>= rxc-slot-cursor 255)
+      (rxc-error "too many local slots (max 255)")
+      (let ((slot rxc-slot-cursor))
+        (set! rxc-slot-cursor (+ slot 1))
+        slot)))
+
+(define (rxc-lookup name env)
+  (let ((slot (rxc-env-find name env)))
+    (if (not (null? slot))
+        (list 'local slot)
+        (let ((address (rxc-env-find name rxc-globals)))
+          (if (not (null? address))
+              (list 'global address)
+              nil)))))
+
+(define (rxc-collect-globals forms globals address)
+  (if (null? forms)
+      globals
+      (let ((form (car forms)))
+        (if (rxc-value-define? form)
+            (let ((name (nth 1 form)))
+              (if (not (null? (rxc-env-find name globals)))
+                  (rxc-error (string-append "duplicate variable: "
+                                            (write-to-string name))))
+              (if (>= address 256)
+                  (rxc-error "too many global variables (max 256)"))
+              (rxc-collect-globals (cdr forms)
+                (append globals (list (list name address)))
+                (+ address 1)))
+            (rxc-collect-globals (cdr forms) globals address)))))
+
+(define (rxc-emit-set! name value env functions)
+  (let ((binding (rxc-lookup name env)))
+    (if (null? binding)
+        (rxc-error (string-append "unknown variable: " (write-to-string name)))
+        (let ((code (rxc-emit-expr value env functions)))
+          (if (equal? (car binding) 'local)
+              (append code (list (list 'stl (nth 1 binding) 'r0)))
+              (append code (list (list 'sta 'r0 (nth 1 binding)))))))))
+
+(define (rxc-check-bindings bindings kind)
+  (if (null? bindings)
+      #t
+      (let ((binding (car bindings)))
+        (if (not (and (pair? binding) (= (length binding) 2)
+                      (symbol? (car binding))))
+            (rxc-error (string-append kind
+                                      " binding must be (name expression)"))
+            (rxc-check-bindings (cdr bindings) kind)))))
+
+(define (rxc-emit-let-parallel bindings outer env functions code)
+  (if (null? bindings)
+      (list code env)
+      (let* ((binding (car bindings))
+             (init-code (rxc-emit-expr (nth 1 binding) outer functions))
+             (slot (rxc-alloc-slot))
+             (env2 (cons (list (car binding) slot) env)))
+        (rxc-emit-let-parallel (cdr bindings) outer env2 functions
+          (append code init-code (list (list 'stl slot 'r0)))))))
+
+(define (rxc-emit-let-sequential bindings env functions code)
+  (if (null? bindings)
+      (list code env)
+      (let* ((binding (car bindings))
+             (init-code (rxc-emit-expr (nth 1 binding) env functions))
+             (slot (rxc-alloc-slot))
+             (env2 (cons (list (car binding) slot) env)))
+        (rxc-emit-let-sequential (cdr bindings) env2 functions
+          (append code init-code (list (list 'stl slot 'r0)))))))
+
+(define (rxc-emit-let expr env functions sequential?)
+  (if (< (length expr) 3)
+      (rxc-error (if sequential?
+                     "let* expects bindings and body"
+                     "let expects bindings and body")))
+  (let ((bindings (nth 1 expr))
+        (body (cdr (cdr expr))))
+    (if (not (or (null? bindings) (pair? bindings)))
+        (rxc-error "let bindings must be a list"))
+    (rxc-check-bindings bindings (if sequential? "let*" "let"))
+    (let ((compiled (if sequential?
+                        (rxc-emit-let-sequential bindings env functions nil)
+                        (rxc-emit-let-parallel bindings env env functions nil))))
+      (append (nth 0 compiled)
+              (rxc-emit-sequence body (nth 1 compiled) functions)))))
+
 (define (rxc-emit-expr expr env functions)
   (cond
     ((number? expr)
@@ -263,11 +354,13 @@
     ((equal? expr nil)
      (list (list 'lda 'r0 nil)))
     ((symbol? expr)
-     (let ((slot (rxc-env-find expr env)))
-       (if (null? slot)
+     (let ((binding (rxc-lookup expr env)))
+       (if (null? binding)
            (rxc-error (string-append "unknown variable: "
                                      (write-to-string expr)))
-           (list (list 'ldl 'r0 slot)))))
+           (if (equal? (car binding) 'local)
+               (list (list 'ldl 'r0 (nth 1 binding)))
+               (list (list 'ldm 'r0 (nth 1 binding)))))))
     ((and (pair? expr) (equal? (car expr) '-) (= (length expr) 2))
      (let ((operand (rxc-emit-expr (nth 1 expr) env functions)))
        (append operand
@@ -294,6 +387,14 @@
      (rxc-emit-or (cdr expr) env functions))
     ((and (pair? expr) (equal? (car expr) 'begin))
      (rxc-emit-sequence (cdr expr) env functions))
+    ((and (pair? expr) (equal? (car expr) 'let))
+     (rxc-emit-let expr env functions #f))
+    ((and (pair? expr) (equal? (car expr) 'let*))
+     (rxc-emit-let expr env functions #t))
+    ((and (pair? expr) (equal? (car expr) 'set!))
+     (if (not (and (= (length expr) 3) (symbol? (nth 1 expr))))
+         (rxc-error "set! expects (set! name expression)")
+         (rxc-emit-set! (nth 1 expr) (nth 2 expr) env functions)))
     ((and (pair? expr) (rxc-comparison? (car expr)))
      (rxc-emit-comparison (car expr) (cdr expr) env functions))
     ((and (pair? expr) (symbol? (car expr)))
@@ -302,13 +403,16 @@
      (rxc-error (string-append "unsupported expression: "
                                (write-to-string expr))))))
 
-(define (rxc-emit-into expr)
-  (rxc-emit-expr expr nil nil))
-
 (define (rxc-compile expr)
-  (let ((body (rxc-emit-into expr)))
+  (set! rxc-globals nil)
+  (set! rxc-slot-cursor 0)
+  (let* ((body (rxc-emit-expr expr nil nil))
+         (slots rxc-slot-cursor))
     (cons 'asm
-      (append body
+      (append
+        (if (> slots 0) (list (list 'enter slots)) nil)
+        body
+        (if (> slots 0) (list (list 'leave)) nil)
         (list (list 'print 'r0)
               (list 'halt))))))
 
@@ -322,61 +426,53 @@
        (pair? (cdr form))
        (symbol? (nth 1 form))))
 
-(define (rxc-count-defines forms)
+(define (rxc-emit-forms forms env functions top-level?)
   (if (null? forms)
-      0
-      (+ (if (rxc-value-define? (car forms)) 1 0)
-         (rxc-count-defines (cdr forms)))))
-
-(define (rxc-emit-forms forms env next-slot functions allow-functions)
-  (if (null? forms)
-      (list nil env next-slot)
+      nil
       (let ((form (car forms)))
         (cond
           ((rxc-function-definition? form)
-           (if (not allow-functions)
+           (if (not top-level?)
                (rxc-error "nested function definitions are not supported yet"))
-           (rxc-emit-forms (cdr forms) env next-slot functions allow-functions))
+           (rxc-emit-forms (cdr forms) env functions top-level?))
           ((rxc-value-define? form)
            (if (not (= (length form) 3))
                (rxc-error "define expects (define name expression)"))
            (let ((name (nth 1 form)))
-             (if (not (null? (rxc-env-find name env)))
-                 (rxc-error (string-append "duplicate variable: "
-                                           (write-to-string name))))
-             (let ((code (rxc-emit-expr (nth 2 form) env functions)))
-               (let* ((env2 (append env (list (list name next-slot))))
-                      (rest (rxc-emit-forms (cdr forms) env2 (+ next-slot 1)
-                                            functions allow-functions)))
-                 (list (append code (list (list 'stl next-slot 'r0))
-                               (nth 0 rest))
-                       (nth 1 rest) (nth 2 rest))))))
+             (if top-level?
+                 (let ((address (rxc-env-find name rxc-globals)))
+                   (if (null? address)
+                       (rxc-error (string-append "unknown global: "
+                                                 (write-to-string name)))
+                       (let ((code (rxc-emit-expr (nth 2 form) env functions)))
+                         (append code
+                           (list (list 'sta 'r0 address))
+                           (rxc-emit-forms (cdr forms) env functions top-level?)))))
+                 (begin
+                   (if (not (null? (rxc-env-find name env)))
+                       (rxc-error (string-append "duplicate variable: "
+                                                 (write-to-string name))))
+                   (let ((slot (rxc-alloc-slot))
+                         (code (rxc-emit-expr (nth 2 form) env functions)))
+                     (let ((env2 (cons (list name slot) env)))
+                       (append code
+                         (list (list 'stl slot 'r0))
+                         (rxc-emit-forms (cdr forms) env2 functions
+                                         top-level?))))))))
           ((rxc-statement? form 'set!)
            (if (not (and (= (length form) 3) (symbol? (nth 1 form))))
                (rxc-error "set! expects (set! name expression)"))
-           (let ((slot (rxc-env-find (nth 1 form) env)))
-             (if (null? slot)
-                 (rxc-error (string-append "unknown variable: "
-                                           (write-to-string (nth 1 form)))))
-             (let ((code (rxc-emit-expr (nth 2 form) env functions)))
-               (let ((rest (rxc-emit-forms (cdr forms) env next-slot
-                                           functions allow-functions)))
-                 (list (append code (list (list 'stl slot 'r0)) (nth 0 rest))
-                       (nth 1 rest) (nth 2 rest))))))
+           (append (rxc-emit-set! (nth 1 form) (nth 2 form) env functions)
+                   (rxc-emit-forms (cdr forms) env functions top-level?)))
           ((rxc-statement? form 'print)
            (if (not (= (length form) 2))
                (rxc-error "print expects (print expression)"))
-           (let ((code (rxc-emit-expr (nth 1 form) env functions)))
-             (let ((rest (rxc-emit-forms (cdr forms) env next-slot
-                                         functions allow-functions)))
-               (list (append code (list (list 'print 'r0)) (nth 0 rest))
-                     (nth 1 rest) (nth 2 rest)))))
+           (append (rxc-emit-expr (nth 1 form) env functions)
+                   (list (list 'print 'r0))
+                   (rxc-emit-forms (cdr forms) env functions top-level?)))
           (else
-           (let ((code (rxc-emit-expr form env functions)))
-             (let ((rest (rxc-emit-forms (cdr forms) env next-slot
-                                         functions allow-functions)))
-               (list (append code (nth 0 rest))
-                     (nth 1 rest) (nth 2 rest)))))))))
+           (append (rxc-emit-expr form env functions)
+                   (rxc-emit-forms (cdr forms) env functions top-level?)))))))
 
 (define (rxc-bind-params params index)
   (if (null? params) nil
@@ -395,33 +491,35 @@
          (params (nth 1 entry))
          (body (nth 2 entry))
          (arity (length params))
-         (slots (+ arity (rxc-count-defines body)))
-         (env (rxc-bind-params params 0))
-         (compiled (rxc-emit-forms body env arity functions #f))
-         (body-code (nth 0 compiled)))
-    (append
-      (list (list 'label name)
-            (list 'enter slots))
-      (rxc-store-params params 0 nil)
-      body-code
-      (list (list 'leave)
-            (list 'ret)))))
+         (env (rxc-bind-params params 0)))
+    (set! rxc-slot-cursor arity)
+    (let* ((body-code (rxc-emit-forms body env functions #f))
+           (slots rxc-slot-cursor))
+      (append
+        (list (list 'label name)
+              (list 'enter slots))
+        (rxc-store-params params 0 nil)
+        body-code
+        (list (list 'leave)
+              (list 'ret))))))
 
 (define (rxc-compile-program forms)
   (if (not (or (null? forms) (pair? forms)))
       (rxc-error "program must be a list of forms"))
   (let* ((functions (rxc-collect-functions forms nil))
-         (slots (rxc-count-defines forms))
-         (compiled (rxc-emit-forms forms nil 0 functions #t))
-         (main-body (nth 0 compiled))
-         (function-code (rxc-compile-functions functions functions nil)))
-    (cons 'asm
-      (append
-        (if (> slots 0) (list (list 'enter slots)) nil)
-        main-body
-        (if (> slots 0) (list (list 'leave)) nil)
-        (list (list 'halt))
-        function-code))))
+         (globals (rxc-collect-globals forms nil 0)))
+    (set! rxc-globals globals)
+    (set! rxc-slot-cursor 0)
+    (let* ((main-body (rxc-emit-forms forms nil functions #t))
+           (main-slots rxc-slot-cursor)
+           (function-code (rxc-compile-functions functions functions nil)))
+      (cons 'asm
+        (append
+          (if (> main-slots 0) (list (list 'enter main-slots)) nil)
+          main-body
+          (if (> main-slots 0) (list (list 'leave)) nil)
+          (list (list 'halt))
+          function-code)))))
 
 (define (rxc-compile-functions functions all-functions code)
   (if (null? functions)
