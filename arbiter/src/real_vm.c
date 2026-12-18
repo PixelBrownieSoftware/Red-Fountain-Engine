@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 4
+#define RVM_VERSION 5
 
 enum {
     RVM_OP_HALT = 0,
@@ -48,6 +48,20 @@ enum {
     RVM_OP_GETCAPTURE = 35,
     RVM_OP_EQ = 36,
     RVM_OP_EQUAL = 37,
+    RVM_OP_STRCAT = 38,
+    RVM_OP_STRLEN = 39,
+    RVM_OP_STRTAKE = 40,
+    RVM_OP_STRDROP = 41,
+    RVM_OP_CONS = 42,
+    RVM_OP_CAR = 43,
+    RVM_OP_CDR = 44,
+    RVM_OP_NULLP = 45,
+    RVM_OP_PAIRP = 46,
+    RVM_OP_LENGTH = 47,
+    RVM_OP_NTH = 48,
+    RVM_OP_APPEND = 49,
+    RVM_OP_REVERSE = 50,
+    RVM_OP_SPLITLINES = 51,
 };
 
 typedef struct {
@@ -484,6 +498,102 @@ static int32_t vm_current_line(const VmMachine *m) {
     return m->last_line;
 }
 
+static bool vm_proper_list_p(lisp_value *value) {
+    lisp_value *cursor = value;
+    while (cursor && cursor->type == LISP_CONS) cursor = cursor->data.cons.cdr;
+    return cursor && cursor->type == LISP_NIL;
+}
+
+static int vm_list_length(lisp_value *value) {
+    int length = 0;
+    lisp_value *cursor = value;
+    while (cursor && cursor->type == LISP_CONS) {
+        length++;
+        cursor = cursor->data.cons.cdr;
+    }
+    return (cursor && cursor->type == LISP_NIL) ? length : -1;
+}
+
+static lisp_value *vm_append_lists(lisp_value *left, lisp_value *right) {
+    if (!left || left->type == LISP_NIL) return lisp_retain(right ? right : lisp_nil());
+    lisp_value *tail = vm_append_lists(left->data.cons.cdr, right);
+    if (!tail) return NULL;
+    lisp_value *node = lisp_cons(left->data.cons.car, tail);
+    lisp_release(&tail);
+    return node;
+}
+
+static lisp_value *vm_reverse_list(lisp_value *list) {
+    lisp_value *result = lisp_nil();
+    lisp_value *cursor = list;
+    while (cursor && cursor->type == LISP_CONS) {
+        lisp_value *node = lisp_cons(cursor->data.cons.car, result);
+        lisp_release(&result);
+        result = node;
+        cursor = cursor->data.cons.cdr;
+    }
+    return result;
+}
+
+static lisp_value *vm_slice_string(lisp_value *value, lisp_value *count_value,
+                                   bool take) {
+    if (!value || value->type != LISP_STRING || !count_value ||
+        count_value->type != LISP_NUMBER || !isfinite(count_value->data.number)) {
+        return NULL;
+    }
+    const char *text = value->data.string;
+    size_t length = strlen(text);
+    double raw = count_value->data.number;
+    size_t count = (raw < 0 || raw > (double)length) ? length : (size_t)raw;
+    if (!take) {
+        if (count > length) count = length;
+        size_t out_length = length - count;
+        char *out = malloc(out_length + 1);
+        if (!out) return NULL;
+        memcpy(out, text + count, out_length);
+        out[out_length] = '\0';
+        lisp_value *result = lisp_string(out);
+        free(out);
+        return result;
+    }
+    char *out = malloc(count + 1);
+    if (!out) return NULL;
+    memcpy(out, text, count);
+    out[count] = '\0';
+    lisp_value *result = lisp_string(out);
+    free(out);
+    return result;
+}
+
+static lisp_value *vm_split_lines(lisp_value *value) {
+    if (!value || value->type != LISP_STRING) return NULL;
+    const char *text = value->data.string;
+    size_t length = strlen(text);
+    lisp_value *result = lisp_nil();
+    size_t start = 0;
+    for (size_t i = 0; i <= length; i++) {
+        if (i != length && text[i] != '\n') continue;
+        size_t segment = i - start;
+        char *part = malloc(segment + 1);
+        if (!part) {
+            lisp_release(&result);
+            return NULL;
+        }
+        memcpy(part, text + start, segment);
+        part[segment] = '\0';
+        lisp_value *line = lisp_string(part);
+        free(part);
+        lisp_value *node = lisp_cons(line, result);
+        lisp_release(&line);
+        lisp_release(&result);
+        result = node;
+        start = i + 1;
+    }
+    lisp_value *ordered = vm_reverse_list(result);
+    lisp_release(&result);
+    return ordered;
+}
+
 static bool vm_step(VmMachine *m) {
     if (!m || m->halted || m->error) return false;
     if (m->ip >= m->word_count) {
@@ -826,6 +936,185 @@ static bool vm_step(VmMachine *m) {
             lisp_value *result = lisp_bool(equal);
             vm_set_value(&m->registers[a], result);
             lisp_release(&result);
+        }
+    } else if (op == RVM_OP_STRCAT) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
+            c >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_STRING ||
+                   !m->registers[c] || m->registers[c]->type != LISP_STRING) {
+            vm_set_error(m, "rvm: strcat expects strings");
+            ok = false;
+        } else {
+            const char *left = m->registers[b]->data.string;
+            const char *right = m->registers[c]->data.string;
+            size_t left_len = strlen(left), right_len = strlen(right);
+            char *out = malloc(left_len + right_len + 1);
+            if (!out) {
+                vm_set_error(m, "rvm: out of memory concatenating strings");
+                ok = false;
+            } else {
+                memcpy(out, left, left_len);
+                memcpy(out + left_len, right, right_len + 1);
+                lisp_value *result = lisp_string(out);
+                free(out);
+                vm_set_value(&m->registers[a], result);
+                lisp_release(&result);
+            }
+        }
+    } else if (op == RVM_OP_STRLEN) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_STRING) {
+            vm_set_error(m, "rvm: strlen expects a string");
+            ok = false;
+        } else {
+            lisp_value *result = lisp_number((double)strlen(m->registers[b]->data.string));
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_STRTAKE || op == RVM_OP_STRDROP) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
+            c >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *result = vm_slice_string(m->registers[b], m->registers[c],
+                                                 op == RVM_OP_STRTAKE);
+            if (!result) {
+                vm_set_error(m, "rvm: invalid string slice arguments");
+                ok = false;
+            } else {
+                vm_set_value(&m->registers[a], result);
+                lisp_release(&result);
+            }
+        }
+    } else if (op == RVM_OP_CONS) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
+            c >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *result = lisp_cons(m->registers[b], m->registers[c]);
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_CAR || op == RVM_OP_CDR) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type == LISP_NIL) {
+            vm_set_value(&m->registers[a], lisp_nil());
+        } else if (m->registers[b]->type != LISP_CONS) {
+            vm_set_error(m, "rvm: car/cdr expects a list");
+            ok = false;
+        } else {
+            lisp_value *value = op == RVM_OP_CAR
+                                    ? m->registers[b]->data.cons.car
+                                    : m->registers[b]->data.cons.cdr;
+            vm_set_value(&m->registers[a], value);
+        }
+    } else if (op == RVM_OP_NULLP || op == RVM_OP_PAIRP) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *value = m->registers[b];
+            bool result_flag = op == RVM_OP_NULLP
+                                   ? (!value || value->type == LISP_NIL)
+                                   : (value && value->type == LISP_CONS);
+            lisp_value *result = lisp_bool(result_flag);
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_LENGTH) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            int length = vm_list_length(m->registers[b]);
+            if (length < 0) {
+                vm_set_error(m, "rvm: length expects a proper list");
+                ok = false;
+            } else {
+                lisp_value *result = lisp_number((double)length);
+                vm_set_value(&m->registers[a], result);
+                lisp_release(&result);
+            }
+        }
+    } else if (op == RVM_OP_NTH) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
+            c >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_NUMBER ||
+                   !isfinite(m->registers[b]->data.number) ||
+                   m->registers[b]->data.number < 0 ||
+                   floor(m->registers[b]->data.number) != m->registers[b]->data.number ||
+                   vm_list_length(m->registers[c]) < 0) {
+            vm_set_error(m, "rvm: nth expects a nonnegative integer and list");
+            ok = false;
+        } else {
+            size_t index = (size_t)m->registers[b]->data.number;
+            lisp_value *cursor = m->registers[c];
+            while (index > 0 && cursor && cursor->type == LISP_CONS) {
+                cursor = cursor->data.cons.cdr;
+                index--;
+            }
+            if (cursor && cursor->type == LISP_CONS)
+                vm_set_value(&m->registers[a], cursor->data.cons.car);
+            else
+                vm_set_value(&m->registers[a], lisp_nil());
+        }
+    } else if (op == RVM_OP_APPEND) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT ||
+            c >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!vm_proper_list_p(m->registers[b]) ||
+                   !vm_proper_list_p(m->registers[c])) {
+            vm_set_error(m, "rvm: append expects proper lists");
+            ok = false;
+        } else {
+            lisp_value *result = vm_append_lists(m->registers[b], m->registers[c]);
+            if (!result) {
+                vm_set_error(m, "rvm: out of memory appending lists");
+                ok = false;
+            } else {
+                vm_set_value(&m->registers[a], result);
+                lisp_release(&result);
+            }
+        }
+    } else if (op == RVM_OP_REVERSE) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!vm_proper_list_p(m->registers[b])) {
+            vm_set_error(m, "rvm: reverse expects a proper list");
+            ok = false;
+        } else {
+            lisp_value *result = vm_reverse_list(m->registers[b]);
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_SPLITLINES) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (!m->registers[b] || m->registers[b]->type != LISP_STRING) {
+            vm_set_error(m, "rvm: splitlines expects a string");
+            ok = false;
+        } else {
+            lisp_value *result = vm_split_lines(m->registers[b]);
+            if (!result) {
+                vm_set_error(m, "rvm: out of memory splitting lines");
+                ok = false;
+            } else {
+                vm_set_value(&m->registers[a], result);
+                lisp_release(&result);
+            }
         }
     } else if (op == RVM_OP_INC || op == RVM_OP_DEC) {
         if (a >= RVM_REGISTER_COUNT) {

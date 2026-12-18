@@ -392,7 +392,9 @@
     (list "Function values and letrec"
           "(define (square x) (* x x))\n(define f square)\n(print (f 7))\n(print (letrec ((even? (lambda (n) (if (= n 0) #t (odd? (- n 1)))))\n                (odd? (lambda (n) (if (= n 0) #f (even? (- n 1))))))\n         (even? 6)))")
     (list "Strings and equality"
-          "(define label \"same\")\n(print (= label \"same\"))\n(print (= #t #t))\n(print (equal? nil nil))\n(print (if (= \"x\" \"x\") 10 20))")))
+          "(define label \"same\")\n(print (= label \"same\"))\n(print (= #t #t))\n(print (equal? nil nil))\n(print (if (= \"x\" \"x\") 10 20))")
+    (list "Strings and lists"
+          "(define xs (list 1 2 3))\n(print (length xs))\n(print (reverse xs))\n(print (string-append \"a\" \"-\" \"b\"))\n(print (nth 3 (append xs (list 4))))")))
 
 (define rve-compiler-default-sample 2)
 (define rve-compiler-rows 18)

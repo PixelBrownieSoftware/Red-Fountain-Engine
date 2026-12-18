@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 4)
+  (version 5)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -65,12 +65,26 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 35 | `(getcapture Rd index)` | `a=Rd`, `b=index` | load captured cell index from the current closure call into Rd |
 | 36 | `(eq Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | scalar equality (number/bool/string/symbol; nil is false) |
 | 37 | `(equal Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | structural data equality (nil/bool/number/string/symbol/cons) |
+| 38 | `(strcat Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | concatenate strings Ra and Rb |
+| 39 | `(strlen Rd Ra)` | `a=Rd`, `b=Ra` | byte length of string Ra |
+| 40 | `(strtake Rd Rs Rn)` | `a=Rd`, `b=Rs`, `c=Rn` | take first n bytes of string Rs |
+| 41 | `(strdrop Rd Rs Rn)` | `a=Rd`, `b=Rs`, `c=Rn` | drop first n bytes of string Rs |
+| 42 | `(cons Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | construct pair `(Ra . Rb)` |
+| 43 | `(car Rd Ra)` | `a=Rd`, `b=Ra` | car of list Ra (nil for nil) |
+| 44 | `(cdr Rd Ra)` | `a=Rd`, `b=Ra` | cdr of list Ra (nil for nil) |
+| 45 | `(nullp Rd Ra)` | `a=Rd`, `b=Ra` | Rd = #t when Ra is nil |
+| 46 | `(pairp Rd Ra)` | `a=Rd`, `b=Ra` | Rd = #t when Ra is a cons |
+| 47 | `(length Rd Ra)` | `a=Rd`, `b=Ra` | length of proper list Ra |
+| 48 | `(nth Rd Ri Rl)` | `a=Rd`, `b=Ri`, `c=Rl` | nth element of list Rl (nil if out of range) |
+| 49 | `(append Rd Ra Rb)` | `a=Rd`, `b=Ra`, `c=Rb` | concatenate proper lists Ra and Rb |
+| 50 | `(reverse Rd Ra)` | `a=Rd`, `b=Ra` | reverse proper list Ra |
+| 51 | `(splitlines Rd Rs)` | `a=Rd`, `b=Rs` | split string Rs on newlines into a list |
 
 Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
-closure calls; version 4 added `eq`/`equal`. Older binaries reject new bytecode
-cleanly as an unsupported version. After rebuilding the C VM, close and relaunch
-any running launcher/game process — hot reload replaces REAL files, not the
-running C VM.
+closure calls; version 4 added `eq`/`equal`; version 5 added strings/lists
+operations. Older binaries reject new bytecode cleanly as an unsupported
+version. After rebuilding the C VM, close and relaunch any running
+launcher/game process — hot reload replaces REAL files, not the running C VM.
 
 Registers are `r0`..`r15`. `lda` also accepts `(mem addr)` as a synonym for
 loading a memory cell: `(lda r0 (mem 10))`. `(label name)` emits no word; jumps
@@ -203,8 +217,8 @@ are displayed top-first (`#0` is the top of the stack).
 - expressions: numbers, strings, `#t`, `#f`, `nil`, variables, unary `-`,
   variadic `+ - * /`, scalar `=`, structural `equal?`, numeric order
   comparisons `< <= > >=`, `not`, `and`, `or`, `if`, `cond`, `begin`, `let`,
-  `let*`, `letrec`, `set!`, `lambda`, and function calls (including calling
-  closures/higher-order values);
+  `let*`, `letrec`, `set!`, `lambda`, function calls (including calling
+  closures/higher-order values), and core string/list builtins;
 - program forms: `(define name expr)`, `(define (name args...) body...)`,
   top-level and local function definitions, `(set! name expr)`, `(print expr)`
   and expression statements.
@@ -218,6 +232,19 @@ comparisons `< <= > >=` compile to the VM's conditional branches and require
 numeric operands. `and`/`or` short-circuit and return the last evaluated
 value. `if` and `cond` compile to generated labels with the VM's `bt`
 truthiness branch.
+
+Core heap/GC-backed string and list operations are compiled directly to VM
+opcodes: `string-append`, `string-byte-length`, `string-byte-take`,
+`string-byte-drop`, `string-split-lines`, `list`, `cons`, `car`, `cdr`,
+`null?`, `pair?`, `length`, `nth`, `append` and `reverse`. Values are existing
+REAL GC-managed values (strings, cons lists, cells and closures).
+
+Compile errors raised while compiling forms parsed by `read-all` include source
+line and column information (`... at line N, column M`). Code generation also
+has simple-operand register fast paths: constants and local/global variable
+operands load straight into `r1` instead of spilling through the data stack,
+unary negation of numeric literals is folded, and binary/order/equality/
+string/list operations reuse the fast path where possible.
 
 `rxc-compile` handles a single expression into this assembly, uses `r0`/`r1`
 for expression values and the hybrid data stack for temporaries, leaves the
@@ -306,10 +333,13 @@ cells, indirect `ldr`/`str` addressing, `push`/`pop`, `call`/`ret`, mutable
 cells, closures/indirect calls, frames/locals and debugger stepping. Values
 are existing REAL values (numbers use double precision; booleans are `#t`/`#f`).
 
-The compiler subset supports lambdas, closures with shared captured cells,
-recursive local functions, higher-order calls, first-class top-level function
-values, `letrec` mutual recursion, strings and scalar/structural equality. It
-does not yet implement string/list operations beyond literals/equality,
-broader heap/GC-backed runtime objects, source-located compiler errors or
-optimized register allocation. Keep opcode numbers and encoding versioned; add
-instructions only when exercised by tests.
+The shortlist compiler items are now implemented: lambdas/closures with shared
+captured cells, recursive local functions, higher-order calls, first-class
+top-level function values, `letrec` mutual recursion, strings, scalar and
+structural equality, core string/list operations on GC-managed values,
+source-located compiler errors and simple-operand codegen fast paths. Larger
+remaining work is the self-hosting phase (compiling the compiler itself and
+checking a fixed point against the C interpreter), a richer standard library
+(`map`/`filter` and more string/list helpers), macro support in the compiler
+subset and a more ambitious register allocator/optimizer. Keep opcode numbers
+and encoding versioned; add instructions only when exercised by tests.

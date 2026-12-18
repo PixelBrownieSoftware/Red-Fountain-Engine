@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 4) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 5) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -252,6 +252,50 @@
           (list #t #f #f #t #t #f))
   "eq/equal opcodes produced wrong output")
 (rvasm-test-check (not (null? (rvasm-doc 'equal))) "equal opcode docs missing")
+
+; String/list runtime opcodes.
+(define string-list-program
+  (list 'asm
+    (list 'lda 'r0 "ab")
+    (list 'lda 'r1 "cd")
+    (list 'strcat 'r2 'r0 'r1)
+    (list 'print 'r2)
+    (list 'strlen 'r3 'r2)
+    (list 'print 'r3)
+    (list 'lda 'r4 2)
+    (list 'strtake 'r3 'r2 'r4)
+    (list 'print 'r3)
+    (list 'strdrop 'r3 'r2 'r4)
+    (list 'print 'r3)
+    (list 'lda 'r5 1)
+    (list 'lda 'r6 nil)
+    (list 'cons 'r7 'r5 'r6)
+    (list 'cons 'r8 'r0 'r7)
+    (list 'length 'r9 'r8)
+    (list 'print 'r9)
+    (list 'car 'r10 'r8)
+    (list 'print 'r10)
+    (list 'nth 'r10 'r5 'r8)
+    (list 'print 'r10)
+    (list 'append 'r11 'r8 'r8)
+    (list 'print 'r11)
+    (list 'reverse 'r12 'r8)
+    (list 'print 'r12)
+    (list 'nullp 'r13 'r6)
+    (list 'print 'r13)
+    (list 'pairp 'r13 'r8)
+    (list 'print 'r13)
+    (list 'lda 'r0 "a\nb")
+    (list 'splitlines 'r1 'r0)
+    (list 'print 'r1)
+    (list 'halt)))
+(rvasm-test-check
+  (equal? (rvm-run (rvasm-assemble string-list-program))
+          (list "abcd" 4 "ab" "cd" 2 "ab" 1
+                (list "ab" 1 "ab" 1) (list 1 "ab") #t #t (list "a" "b")))
+  "String/list opcodes produced wrong output")
+(rvasm-test-check (not (null? (rvasm-doc 'strcat))) "strcat opcode docs missing")
+(rvasm-test-check (not (null? (rvasm-doc 'cons))) "cons opcode docs missing")
 
 ; Unknown labels must fail at assembly time.
 (let ((bad-label

@@ -102,6 +102,25 @@
 (rxc-check '(equal? #t #f))
 (rxc-check '(equal? "same" "same"))
 (rxc-check '(equal? "a" "b"))
+(rxc-check '(string-append "a" "b" "c"))
+(rxc-check '(string-append "a"))
+(rxc-check '(string-append))
+(rxc-check '(string-byte-length "abc"))
+(rxc-check '(string-byte-take "abcdef" 3))
+(rxc-check '(string-byte-drop "abcdef" 3))
+(rxc-check '(string-split-lines "a\nb"))
+(rxc-check '(list 1 2 3))
+(rxc-check '(list))
+(rxc-check '(cons 1 (list 2 3)))
+(rxc-check '(car (list 1 2)))
+(rxc-check '(cdr (list 1 2)))
+(rxc-check '(null? nil))
+(rxc-check '(null? (list 1)))
+(rxc-check '(pair? (list 1)))
+(rxc-check '(length (list 1 2 3)))
+(rxc-check '(nth 1 (list 10 20 30)))
+(rxc-check '(append (list 1 2) (list 3 4)))
+(rxc-check '(reverse (list 1 2 3)))
 (rxc-check '(equal? (lambda (x) x) (lambda (x) x)))
 (rxc-check '(< 1 2))
 (rxc-check '(< 3 2))
@@ -262,6 +281,47 @@
           (list #t #f #t #f #t #f #t #t #f #t 10 30 "same"))
   "Equality/string program produced wrong output")
 
+; String/list program, source locations and optimized simple-operand codegen.
+(define string-list-program
+  (rxc-compile-program
+    '((define (sum xs)
+        (if (null? xs) 0 (+ (car xs) (sum (cdr xs)))))
+      (print (sum (list 1 2 3 4 5)))
+      (print (string-append "a" "-" "b"))
+      (print (reverse (append (list 1 2) (list 3)))))))
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble string-list-program))
+          (list 15 "a-b" (list 3 2 1)))
+  "String/list program produced wrong output")
+
+(define located-error
+  (try-eval
+    (list 'rxc-compile-program
+          (list 'quote (read-all "(define x 1)\n(print missing)")))))
+(rxc-test-check (equal? (nth 0 located-error) #f)
+                "Located compile error was accepted")
+(rxc-test-check
+  (equal? (nth 1 located-error)
+          "RXC: unknown variable: missing at line 2, column 8")
+  "Compile error did not include source location")
+
+(define optimized-program
+  (rxc-compile-program
+    '((define x 5)
+      (print (+ x 1))
+      (print (- 3))
+      (print (* x 2)))))
+(define optimized-thrashing
+  (filter (lambda (instr)
+            (and (pair? instr)
+                 (or (equal? (car instr) 'push) (equal? (car instr) 'pop))))
+          (cdr optimized-program)))
+(rxc-test-check (null? optimized-thrashing)
+                "Simple-operand optimization still spilled to the data stack")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble optimized-program)) (list 6 -3 10))
+  "Optimized program produced wrong output")
+
 ; Short-circuit and/or skip unevaluated branches; cond bodies can be sequences.
 (define short-circuit-program
   (rxc-compile-program
@@ -271,6 +331,15 @@
 (rxc-test-check
   (equal? (rvm-run (rvasm-assemble short-circuit-program)) (list #f #t 8))
   "Short-circuit or cond sequence produced wrong output")
+
+; Runtime type errors for string/list operations.
+(let ((bad (try-eval
+             (list 'rvm-run
+                   (list 'quote
+                     (rvasm-assemble
+                       (rxc-compile-program '((print (car 1))))))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Runtime car type error was accepted"))
 
 ; Bad conditionals/comparisons must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program ((print (= 1)))))))

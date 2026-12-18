@@ -18,8 +18,19 @@
 ; numbers/booleans/strings/symbols (nil is false, matching REAL) and equal?
 ; recursively compares data values (nil/bool/number/string/symbol/cons).
 
+(define rxc-current-form nil)
+
+(define (rxc-location-suffix)
+  (if (null? rxc-current-form)
+      ""
+      (let ((location (value-location rxc-current-form)))
+        (if (null? location)
+            ""
+            (string-append " at line " (write-to-string (car location))
+                           ", column " (write-to-string (nth 1 location)))))))
+
 (define (rxc-error message)
-  (error (string-append "RXC: " message)))
+  (error (string-append "RXC: " message (rxc-location-suffix))))
 
 (define (rxc-binary? op)
   (or (equal? op '+) (equal? op '-) (equal? op '*) (equal? op '/)))
@@ -96,18 +107,41 @@
           (car functions)
           (rxc-fn-find name (cdr functions)))))
 
+(define (rxc-simple-to-reg expr reg env functions)
+  (cond
+    ((number? expr) (list (list 'lda reg expr)))
+    ((string? expr) (list (list 'lda reg expr)))
+    ((rxc-boolean? expr) (list (list 'lda reg expr)))
+    ((equal? expr nil) (list (list 'lda reg nil)))
+    ((symbol? expr)
+     (let ((binding (rxc-lookup expr env)))
+       (if (null? binding)
+           nil
+           (if (equal? (car binding) 'local)
+               (list (list 'ldl reg (nth 1 binding))
+                     (list 'unbox reg reg))
+               (list (list 'ldm reg (nth 1 binding)))))))
+    (else nil)))
+
 (define (rxc-emit-chain mnemonic rest code env functions)
   (if (null? rest)
       code
-      (let ((right (rxc-emit-expr (car rest) env functions)))
-        (rxc-emit-chain mnemonic (cdr rest)
-          (append code
-            (list (list 'push 'r0))
-            right
-            (list (list 'mov 'r1 'r0)
-                  (list 'pop 'r0)
-                  (list mnemonic 'r0 'r0 'r1)))
-          env functions))))
+      (let* ((operand (car rest))
+             (simple (rxc-simple-to-reg operand 'r1 env functions)))
+        (if (not (null? simple))
+            (rxc-emit-chain mnemonic (cdr rest)
+              (append code simple
+                (list (list mnemonic 'r0 'r0 'r1)))
+              env functions)
+            (let ((right (rxc-emit-expr operand env functions)))
+              (rxc-emit-chain mnemonic (cdr rest)
+                (append code
+                  (list (list 'push 'r0))
+                  right
+                  (list (list 'mov 'r1 'r0)
+                        (list 'pop 'r0)
+                        (list mnemonic 'r0 'r0 'r1)))
+                env functions))))))
 
 (define (rxc-emit-args args env functions code)
   (if (null? args)
@@ -154,16 +188,19 @@
   (if (not (= (length args) 2))
       (rxc-error (string-append "comparison expects two operands: "
                                 (write-to-string op))))
-  (let ((true-label (gensym "rxc_cmp_true_"))
-        (end-label (gensym "rxc_cmp_end_"))
-        (left (rxc-emit-expr (car args) env functions))
-        (right (rxc-emit-expr (nth 1 args) env functions)))
-    (append left
-      (list (list 'push 'r0))
-      right
-      (list (list 'mov 'r1 'r0)
-            (list 'pop 'r0)
-            (list (rxc-comparison-branch op) 'r0 'r1 true-label)
+  (let* ((true-label (gensym "rxc_cmp_true_"))
+         (end-label (gensym "rxc_cmp_end_"))
+         (left (rxc-emit-expr (car args) env functions))
+         (simple (rxc-simple-to-reg (nth 1 args) 'r1 env functions))
+         (right-code (if (null? simple)
+                         (let ((right (rxc-emit-expr (nth 1 args) env functions)))
+                           (append (list (list 'push 'r0))
+                                   right
+                                   (list (list 'mov 'r1 'r0)
+                                         (list 'pop 'r0))))
+                         simple)))
+    (append left right-code
+      (list (list (rxc-comparison-branch op) 'r0 'r1 true-label)
             (list 'lda 'r0 #f)
             (list 'jmp end-label)
             (list 'label true-label)
@@ -189,30 +226,40 @@
 (define (rxc-emit-scalar-eq args env functions)
   (if (< (length args) 2)
       (rxc-error "= expects at least two operands"))
-  (let ((false-label (gensym "rxc_eq_false_"))
-        (end-label (gensym "rxc_eq_end_")))
-    (append
-      (rxc-emit-expr (car args) env functions)
-      (list (list 'push 'r0))
-      (rxc-emit-eq-steps (cdr args) env functions false-label nil)
-      (list (list 'pop 'r0)
-            (list 'lda 'r0 #t)
-            (list 'jmp end-label)
-            (list 'label false-label)
-            (list 'lda 'r0 #f)
-            (list 'label end-label)))))
+  (let ((simple (if (= (length args) 2)
+                    (rxc-simple-to-reg (nth 1 args) 'r1 env functions)
+                    nil)))
+    (if (not (null? simple))
+        (append (rxc-emit-expr (car args) env functions)
+                simple
+                (list (list 'eq 'r0 'r0 'r1)))
+        (let ((false-label (gensym "rxc_eq_false_"))
+              (end-label (gensym "rxc_eq_end_")))
+          (append
+            (rxc-emit-expr (car args) env functions)
+            (list (list 'push 'r0))
+            (rxc-emit-eq-steps (cdr args) env functions false-label nil)
+            (list (list 'pop 'r0)
+                  (list 'lda 'r0 #t)
+                  (list 'jmp end-label)
+                  (list 'label false-label)
+                  (list 'lda 'r0 #f)
+                  (list 'label end-label)))))))
 
 (define (rxc-emit-data-equal args env functions)
   (if (not (= (length args) 2))
       (rxc-error "equal? expects two operands"))
-  (let ((left (rxc-emit-expr (car args) env functions))
-        (right (rxc-emit-expr (nth 1 args) env functions)))
-    (append left
-      (list (list 'push 'r0))
-      right
-      (list (list 'mov 'r1 'r0)
-            (list 'pop 'r0)
-            (list 'equal 'r0 'r0 'r1)))))
+  (let* ((left (rxc-emit-expr (car args) env functions))
+         (simple (rxc-simple-to-reg (nth 1 args) 'r1 env functions))
+         (right-code (if (null? simple)
+                         (let ((right (rxc-emit-expr (nth 1 args) env functions)))
+                           (append (list (list 'push 'r0))
+                                   right
+                                   (list (list 'mov 'r1 'r0)
+                                         (list 'pop 'r0))))
+                         simple)))
+    (append left right-code
+      (list (list 'equal 'r0 'r0 'r1)))))
 
 (define (rxc-emit-sequence forms env functions)
   (if (null? forms)
@@ -528,8 +575,11 @@
               (rxc-emit-call head args env functions)
               (if (not (null? (rxc-env-find head rxc-globals)))
                   (rxc-emit-indirect-call head args env functions)
-                  (rxc-error (string-append "unknown function: "
-                                            (write-to-string head))))))
+                  (let ((builtin (rxc-emit-builtin head args env functions)))
+                    (if (not (null? builtin))
+                        builtin
+                        (rxc-error (string-append "unknown function: "
+                                                  (write-to-string head))))))))
       (rxc-emit-indirect-call head args env functions)))
 
 (define (rxc-append-lambda-code lists code)
@@ -538,7 +588,86 @@
       (rxc-append-lambda-code (cdr lists)
                               (append code (car lists)))))
 
+(define (rxc-emit-unary-builtin mnemonic args env functions)
+  (if (not (= (length args) 1))
+      (rxc-error (string-append (write-to-string mnemonic)
+                                " expects one operand")))
+  (append (rxc-emit-expr (car args) env functions)
+          (list (list mnemonic 'r0 'r0))))
+
+(define (rxc-emit-binary-builtin mnemonic args env functions)
+  (if (not (= (length args) 2))
+      (rxc-error (string-append (write-to-string mnemonic)
+                                " expects two operands")))
+  (let* ((left (rxc-emit-expr (car args) env functions))
+         (simple (rxc-simple-to-reg (nth 1 args) 'r1 env functions))
+         (right-code (if (null? simple)
+                         (let ((right (rxc-emit-expr (nth 1 args) env functions)))
+                           (append (list (list 'push 'r0))
+                                   right
+                                   (list (list 'mov 'r1 'r0)
+                                         (list 'pop 'r0))))
+                         simple)))
+    (append left right-code
+            (list (list mnemonic 'r0 'r0 'r1)))))
+
+(define (rxc-emit-pop-cons count code)
+  (if (= count 0)
+      code
+      (rxc-emit-pop-cons (- count 1)
+        (append code (list (list 'pop 'r1)
+                           (list 'cons 'r0 'r1 'r0))))))
+
+(define (rxc-emit-list args env functions)
+  (rxc-emit-pop-cons (length args)
+    (append (rxc-emit-args args env functions nil)
+            (list (list 'lda 'r0 nil)))))
+
+(define (rxc-emit-variadic-builtin mnemonic identity args env functions)
+  (if (null? args)
+      (list (list 'lda 'r0 identity))
+      (if (null? (cdr args))
+          (rxc-emit-expr (car args) env functions)
+          (rxc-emit-chain mnemonic (cdr args)
+                          (rxc-emit-expr (car args) env functions)
+                          env functions))))
+
+(define (rxc-emit-builtin name args env functions)
+  (cond
+    ((equal? name 'string-append)
+     (rxc-emit-variadic-builtin 'strcat "" args env functions))
+    ((equal? name 'append)
+     (rxc-emit-variadic-builtin 'append nil args env functions))
+    ((equal? name 'list)
+     (rxc-emit-list args env functions))
+    ((equal? name 'string-byte-length)
+     (rxc-emit-unary-builtin 'strlen args env functions))
+    ((equal? name 'string-split-lines)
+     (rxc-emit-unary-builtin 'splitlines args env functions))
+    ((equal? name 'car)
+     (rxc-emit-unary-builtin 'car args env functions))
+    ((equal? name 'cdr)
+     (rxc-emit-unary-builtin 'cdr args env functions))
+    ((equal? name 'null?)
+     (rxc-emit-unary-builtin 'nullp args env functions))
+    ((equal? name 'pair?)
+     (rxc-emit-unary-builtin 'pairp args env functions))
+    ((equal? name 'length)
+     (rxc-emit-unary-builtin 'length args env functions))
+    ((equal? name 'reverse)
+     (rxc-emit-unary-builtin 'reverse args env functions))
+    ((equal? name 'cons)
+     (rxc-emit-binary-builtin 'cons args env functions))
+    ((equal? name 'string-byte-take)
+     (rxc-emit-binary-builtin 'strtake args env functions))
+    ((equal? name 'string-byte-drop)
+     (rxc-emit-binary-builtin 'strdrop args env functions))
+    ((equal? name 'nth)
+     (rxc-emit-binary-builtin 'nth args env functions))
+    (else nil)))
+
 (define (rxc-emit-expr expr env functions)
+  (set! rxc-current-form expr)
   (cond
     ((number? expr)
      (list (list 'lda 'r0 expr)))
@@ -560,12 +689,20 @@
                (rxc-error (string-append "unknown variable: "
                                          (write-to-string expr)))))))
     ((and (pair? expr) (equal? (car expr) '-) (= (length expr) 2))
-     (let ((operand (rxc-emit-expr (nth 1 expr) env functions)))
-       (append operand
-         (list (list 'push 'r0)
-               (list 'lda 'r1 0)
-               (list 'pop 'r0)
-               (list 'sub 'r0 'r1 'r0)))))
+     (let ((operand (nth 1 expr)))
+       (if (number? operand)
+           (list (list 'lda 'r0 (- 0 operand)))
+           (let ((simple (rxc-simple-to-reg operand 'r1 env functions)))
+             (if (not (null? simple))
+                 (append (list (list 'lda 'r0 0))
+                         simple
+                         (list (list 'sub 'r0 'r0 'r1)))
+                 (let ((operand-code (rxc-emit-expr operand env functions)))
+                   (append operand-code
+                     (list (list 'push 'r0)
+                           (list 'lda 'r1 0)
+                           (list 'pop 'r0)
+                           (list 'sub 'r0 'r1 'r0)))))))))
     ((and (pair? expr) (rxc-binary? (car expr)) (>= (length expr) 3))
      (rxc-emit-chain (rxc-op-mnemonic (car expr))
                      (cdr (cdr expr))
@@ -614,6 +751,7 @@
   (set! rxc-globals nil)
   (set! rxc-slot-cursor 0)
   (set! rxc-lambda-code nil)
+  (set! rxc-current-form nil)
   (let* ((body (rxc-emit-expr expr nil nil))
          (slots rxc-slot-cursor)
          (lambda-code (rxc-append-lambda-code rxc-lambda-code nil)))
@@ -640,6 +778,7 @@
   (if (null? forms)
       nil
       (let ((form (car forms)))
+        (set! rxc-current-form form)
         (cond
           ((rxc-function-definition? form)
            (if top-level?
@@ -752,6 +891,7 @@
     (set! rxc-globals globals)
     (set! rxc-slot-cursor 0)
     (set! rxc-lambda-code nil)
+    (set! rxc-current-form nil)
     (let* ((main-body (rxc-emit-forms forms nil functions #t))
            (main-slots rxc-slot-cursor)
            (function-code (rxc-compile-functions functions functions nil))
