@@ -81,6 +81,8 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/v2/core.real` — spans-preserving core AST lowering for v2
   (`literal`, `quote`, `var`, `define`, `define-persistent`, `lambda`, `if`,
   `begin`, `set!`, `call`) with structured reader/core errors
+- `compiler/v2/resolve.real` — v2 binding resolver mapping variables/set! to
+  lexical `(depth index)` addresses, global slots or external runtime names
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

@@ -1,0 +1,131 @@
+; REAL compiler v2 resolver tests.
+(load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/core.real")
+(load-file "compiler/v2/resolve.real")
+
+(define (v2-resolve-check condition message)
+  (if condition #t (error message)))
+
+(define (resolve-source text)
+  (let ((front (v2-frontend-result text)))
+    (v2-resolve-check (nth 0 front) "core frontend failed in resolver test")
+    (v2-resolve-program-result (nth 1 front) "")))
+
+(define basic (resolve-source
+  "(define x 1)\n(define (add x y) (+ x y))\n(print (add x 2))"))
+(v2-resolve-check (nth 0 basic) "resolver rejected basic program")
+(v2-resolve-check
+  (equal? (v2-resolve-dump-list (nth 1 basic))
+          '((define 0 x (literal 1))
+            (define 1 add
+              (lambda (x y)
+                (call (var (external +))
+                      (var (local x 0 0))
+                      (var (local y 0 1)))))
+            (call (var (external print))
+                  (call (var (global add 1))
+                        (var (global x 0))
+                        (literal 2)))))
+  "basic resolver dump mismatch")
+
+(define nested (resolve-source
+  "(define (outer x) (lambda (y) (+ x y)))"))
+(v2-resolve-check (nth 0 nested) "resolver rejected nested lambda")
+(v2-resolve-check
+  (equal? (v2-resolve-dump-list (nth 1 nested))
+          '((define 0 outer
+              (lambda (x)
+                (lambda (y)
+                  (call (var (external +))
+                        (var (local x 1 0))
+                        (var (local y 0 0))))))))
+  "lexical depth/index resolution mismatch")
+
+(define mutated (resolve-source
+  "(define count 0)\n(define (bump) (set! count (+ count 1)) count)"))
+(v2-resolve-check (nth 0 mutated) "resolver rejected global set!")
+(v2-resolve-check
+  (equal? (v2-resolve-dump-list (nth 1 mutated))
+          '((define 0 count (literal 0))
+            (define 1 bump
+              (lambda ()
+                (begin
+                  (set! (global count 0)
+                        (call (var (external +))
+                              (var (global count 0))
+                              (literal 1)))
+                  (var (global count 0)))))))
+  "global set! resolution mismatch")
+
+(define local-set (resolve-source
+  "(define (f x) (set! x (+ x 1)) x)"))
+(v2-resolve-check (nth 0 local-set) "resolver rejected local set!")
+(v2-resolve-check
+  (equal? (v2-resolve-dump-list (nth 1 local-set))
+          '((define 0 f
+              (lambda (x)
+                (begin
+                  (set! (local x 0 0)
+                        (call (var (external +))
+                              (var (local x 0 0))
+                              (literal 1)))
+                  (var (local x 0 0)))))))
+  "local set! resolution mismatch")
+
+(define shadow (resolve-source
+  "(define (shadow x y) ((lambda (x) (+ x y)) x))"))
+(v2-resolve-check (nth 0 shadow) "resolver rejected shadowing test")
+(v2-resolve-check
+  (equal? (v2-resolve-dump-list (nth 1 shadow))
+          '((define 0 shadow
+              (lambda (x y)
+                (call
+                  (lambda (x)
+                    (call (var (external +))
+                          (var (local x 0 0))
+                          (var (local y 1 1))))
+                  (var (local x 0 0)))))))
+  "shadowing depth resolution mismatch")
+
+(define forward (resolve-source
+  "(define (f) x)\n(define x 7)"))
+(v2-resolve-check (nth 0 forward) "resolver failed forward global reference")
+(v2-resolve-check
+  (equal? (v2-resolve-dump-list (nth 1 forward))
+          '((define 0 f (lambda () (var (global x 1))))
+            (define 1 x (literal 7))))
+  "forward global resolution mismatch")
+
+(define persistent (resolve-source
+  "(define-persistent state 3)"))
+(v2-resolve-check (nth 0 persistent)
+                  "resolver rejected define-persistent")
+(v2-resolve-check
+  (equal? (v2-resolve-dump-list (nth 1 persistent))
+          '((define-persistent 0 state (literal 3))))
+  "define-persistent resolution mismatch")
+
+; Resolver errors preserve source file/kind/line metadata.
+(define duplicate
+  (v2-resolve-program-result
+    (nth 1 (v2-frontend-result "(define x 1)\n(define x 2)"))
+    "dup.real"))
+(v2-resolve-check (not (nth 0 duplicate))
+                  "duplicate global was accepted")
+(v2-resolve-check (equal? (nth 2 duplicate) "resolve")
+                  "duplicate global error kind was wrong")
+(v2-resolve-check (equal? (nth 3 duplicate) "dup.real")
+                  "resolver error file was wrong")
+(v2-resolve-check (= (nth 4 duplicate) 2)
+                  "duplicate global error line was wrong")
+
+(define unbound-set
+  (v2-resolve-program-result
+    (nth 1 (v2-frontend-result "(set! missing 1)"))
+    ""))
+(v2-resolve-check (not (nth 0 unbound-set))
+                  "set! on unbound variable was accepted")
+(v2-resolve-check (equal? (nth 2 unbound-set) "resolve")
+                  "unbound set! error kind was wrong")
+
+(define (update) nil)
