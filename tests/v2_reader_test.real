@@ -125,6 +125,75 @@
         (v2r-run-cases (cdr items)))))
 (v2r-run-cases reader-cases)
 
+; Single-expression reader parity with C read-data.
+(define (v2r-diff-one-case text)
+  (let ((c (try-eval (list 'read-data text)))
+        (v (v2r-read-one-result text)))
+    (if (nth 0 c)
+        (begin
+          (v2r-test-check (nth 0 v)
+                          (string-append "REAL read-one rejected valid input: "
+                                         (write-to-string text)))
+          (v2r-test-check
+            (equal? (write-data (nth 1 c))
+                    (write-data (v2->datum (nth 1 v))))
+            (string-append "REAL read-one datum mismatch for: "
+                           (write-to-string text)
+                           " C=" (write-data (nth 1 c))
+                           " V=" (write-data (v2->datum (nth 1 v)))))
+          (if (not (null? (nth 1 c)))
+              (v2r-test-check
+                (equal? (value-location (nth 1 c))
+                        (v2-node-location (nth 1 v)))
+                (string-append "REAL read-one location mismatch for: "
+                               (write-to-string text)))))
+        (begin
+          (v2r-test-check (not (nth 0 v))
+                          (string-append "REAL read-one accepted invalid input: "
+                                         (write-to-string text)))
+          (v2r-test-check (equal? (nth 1 c) (nth 1 v))
+                          (string-append "read-one error message mismatch for: "
+                                         (write-to-string text)
+                                         " C=" (nth 1 c) " V=" (nth 1 v)))
+          (v2r-test-check (equal? (nth 2 c) (nth 2 v))
+                          "read-one error kind mismatch")
+          (v2r-test-check (equal? (nth 3 c) (nth 3 v))
+                          "read-one error file mismatch")
+          (v2r-test-check (equal? (nth 4 c) (nth 4 v))
+                          (string-append "read-one error line mismatch for: "
+                                         (write-to-string text)))
+          (v2r-test-check (equal? (nth 5 c) (nth 5 v))
+                          (string-append "read-one error column mismatch for: "
+                                         (write-to-string text)))))))
+
+(define one-cases
+  (list
+    ""
+    "   \n\t ; comment\n  "
+    "  (+ 1 2)  "
+    "(+ 1 2) (+ 3 4)"
+    "(+ 1)\n  (print 2)"
+    "(+ 1) ; trailing comment\n"
+    "42"
+    "nil"
+    "(a . b)"
+    "\"a\\n\""
+    "("
+    ")"
+    "\"unterminated"
+    "1abc"))
+
+(define (v2r-run-one-cases items)
+  (if (null? items)
+      #t
+      (begin
+        (v2r-diff-one-case (car items))
+        (v2r-run-one-cases (cdr items)))))
+(v2r-run-one-cases one-cases)
+(v2r-test-check
+  (equal? (write-data (v2r-read-one-data "(+ 1 2)")) "(+ 1 2)")
+  "v2r-read-one-data did not return the parsed datum")
+
 (define (v2r-diff-file path)
   (let ((text (file-read path))
         (v (v2r-read-file-result path)))
