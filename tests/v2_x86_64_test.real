@@ -1,0 +1,215 @@
+; REAL compiler v2 x86-64 assembly backend tests.
+(load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/expand.real")
+(load-file "compiler/v2/core.real")
+(load-file "compiler/v2/resolve.real")
+(load-file "compiler/v2/ir.real")
+(load-file "compiler/v2/optimize.real")
+(load-file "compiler/v2/closure.real")
+(load-file "compiler/v2/x86_64.real")
+
+(define (v2-x86-test-check condition message)
+  (if condition #t (error message)))
+
+(define (v2-x86-test-closure-ir text)
+  (let ((expanded (v2-expand-result text)))
+    (v2-x86-test-check (nth 0 expanded) "expand failed in x86 test")
+    (let ((core (v2-lower-syntax-list-result (nth 1 expanded) "")))
+      (v2-x86-test-check (nth 0 core) "core lowering failed in x86 test")
+      (let ((resolved (v2-resolve-program-result (nth 1 core) "")))
+        (v2-x86-test-check (nth 0 resolved) "resolver failed in x86 test")
+        (let ((anf (v2-anf-lower-result (nth 1 resolved) "")))
+          (v2-x86-test-check (nth 0 anf) (nth 1 anf))
+          (let* ((optimized (v2-optimize (nth 1 anf)))
+                 (closure (v2-closure-convert-result optimized "")))
+            (v2-x86-test-check (nth 0 closure) (nth 1 closure))
+            (nth 1 closure)))))))
+
+(define (v2-x86-test-compile text file)
+  (v2-x86-compile-program-result (v2-x86-test-closure-ir text) file))
+
+(define (v2-x86-test-asm text)
+  (let ((result (v2-x86-test-compile text "x86_test.real")))
+    (v2-x86-test-check (nth 0 result)
+                       (string-append "x86 compile failed for " text))
+    (nth 1 result)))
+
+(define (v2-x86-test-line? asm target)
+  (let ((lines (string-split-lines asm)))
+    (v2-x86-test-line-list? lines target)))
+
+(define (v2-x86-test-line-list? lines target)
+  (cond
+    ((null? lines) #f)
+    ((equal? (car lines) target) #t)
+    (else (v2-x86-test-line-list? (cdr lines) target))))
+
+; Simple function: closure creation, global store, indirect call, runtime add/print.
+(define simple-asm
+  (v2-x86-test-asm
+    "(define (add x y) (+ x y)) (print (add 20 22))"))
+(v2-x86-test-check (v2-x86-test-line? simple-asm ".intel_syntax noprefix")
+                   "missing intel syntax directive")
+(v2-x86-test-check (v2-x86-test-line? simple-asm ".globl _start")
+                   "missing _start export")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "_start:")
+                   "missing _start label")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "v2_fn_1:")
+                   "missing compiled function label")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "mov rdi, 32")
+                   "closure allocation size mismatch")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "call v2_rt_alloc")
+                   "missing closure allocator call")
+(v2-x86-test-check (v2-x86-test-line? simple-asm
+                   "mov [rip + v2_global_0], rax")
+                   "missing global definition store")
+(v2-x86-test-check (v2-x86-test-line? simple-asm
+                   "mov rax, [rip + v2_global_0]")
+                   "missing global reference load")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "call v2_rt_add")
+                   "missing runtime add call")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "call v2_rt_print")
+                   "missing runtime print call")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "call rcx")
+                   "missing indirect closure call")
+(v2-x86-test-check (v2-x86-test-line? simple-asm
+                   "v2_global_0: .quad 3")
+                   "missing static global slot")
+(v2-x86-test-check (v2-x86-test-line? simple-asm
+                   "v2_heap_base: .skip 4194304")
+                   "missing heap reservation")
+(v2-x86-test-check
+  (equal? (string-byte-code simple-asm (- (string-byte-length simple-asm) 1))
+          10)
+  "assembly output does not end with newline")
+
+; Enclosed closure captures a boxed parameter and loads it via env.
+(define capture-asm
+  (v2-x86-test-asm "(define (f x) (lambda (y) (+ x y)))"))
+(v2-x86-test-check (v2-x86-test-line? capture-asm "v2_fn_1:")
+                   "missing outer function label")
+(v2-x86-test-check (v2-x86-test-line? capture-asm "v2_fn_2:")
+                   "missing inner function label")
+(v2-x86-test-check (v2-x86-test-line? capture-asm "mov rdi, 40")
+                   "env closure allocation size mismatch")
+(v2-x86-test-check (v2-x86-test-line? capture-asm
+                   "mov qword ptr [rcx + 0], 1")
+                   "missing closure type header store")
+(v2-x86-test-check (v2-x86-test-line? capture-asm
+                   "mov [rcx + 32], rax")
+                   "missing captured env slot store")
+(v2-x86-test-check (v2-x86-test-line? capture-asm
+                   "mov rax, [rcx + 32]")
+                   "missing env slot load")
+(v2-x86-test-check (v2-x86-test-line? capture-asm
+                   "mov qword ptr [rax], 2")
+                   "missing box type header store")
+(v2-x86-test-check (v2-x86-test-line? capture-asm
+                   "mov [rax + 8], rcx")
+                   "missing box value store")
+
+; Boxed captured mutation emits box-set! path.
+(define counter-asm
+  (v2-x86-test-asm
+    "(define (make-counter)
+       (let ((n 0))
+         (lambda () (set! n (+ n 1)) n)))
+     (define c (make-counter))
+     (print (c))
+     (print (c))"))
+(v2-x86-test-check (v2-x86-test-line? counter-asm "mov qword ptr [rax], 2")
+                   "missing counter box allocation")
+(v2-x86-test-check (v2-x86-test-line? counter-asm "sub rax, 4")
+                   "missing tagged box pointer untagging")
+(v2-x86-test-check (v2-x86-test-line? counter-asm
+                   "mov [rax + 8], rcx")
+                   "missing box mutation store")
+
+; Condition truthiness: #f (1) and nil (3) are false.
+(define branch-asm
+  (v2-x86-test-asm "(define (f x) (if x 1 2))"))
+(v2-x86-test-check (v2-x86-test-line? branch-asm "cmp rax, 1")
+                   "missing #f truthiness check")
+(v2-x86-test-check (v2-x86-test-line? branch-asm "cmp rax, 3")
+                   "missing nil truthiness check")
+(v2-x86-test-check (v2-x86-test-line? branch-asm "je v2_L_1")
+                   "missing false branch jump")
+(v2-x86-test-check (v2-x86-test-line? branch-asm "jmp v2_L_2")
+                   "missing branch end jump")
+(v2-x86-test-check (v2-x86-test-line? branch-asm "v2_L_1:")
+                   "missing false branch label")
+(v2-x86-test-check (v2-x86-test-line? branch-asm "v2_L_2:")
+                   "missing branch end label")
+
+; Literal encoding: fixnum 42 -> 336; booleans and nil use ABI tags.
+(define literal-asm
+  (v2-x86-test-asm "(print 42) (print #t) (print #f) (print nil)"))
+(v2-x86-test-check (v2-x86-test-line? literal-asm "mov rax, 336")
+                   "fixnum literal encoding mismatch")
+(v2-x86-test-check (v2-x86-test-line? literal-asm "mov rax, 2")
+                   "true literal encoding mismatch")
+(v2-x86-test-check (v2-x86-test-line? literal-asm "mov rax, 1")
+                   "false literal encoding mismatch")
+(v2-x86-test-check (v2-x86-test-line? literal-asm "mov rax, 3")
+                   "nil literal encoding mismatch")
+
+; Top-level let temp gets a frame slot.
+(define temp-asm
+  (v2-x86-test-asm "(+ (print 1) 2)"))
+(v2-x86-test-check (v2-x86-test-line? temp-asm "sub rsp, 8")
+                   "missing top-level frame slot allocation")
+(v2-x86-test-check (v2-x86-test-line? temp-asm "mov [rbp - 8], rax")
+                   "missing temp/frame store")
+(v2-x86-test-check (v2-x86-test-line? temp-asm "mov rax, [rbp - 8]")
+                   "missing temp/frame load")
+
+; Deterministic compilation names/contents.
+(define det1
+  (v2-x86-test-asm
+    "(define (f x) (lambda (y) (+ x y))) (print ((f 1) 2))"))
+(define det2
+  (v2-x86-test-asm
+    "(define (f x) (lambda (y) (+ x y))) (print ((f 1) 2))"))
+(v2-x86-test-check (equal? det1 det2)
+                   "x86 output was not deterministic")
+
+; Unsupported external function yields a structured x86 error.
+(define unknown-result
+  (v2-x86-test-compile
+    "(print (unknown-fn 1))" "x86_test.real"))
+(v2-x86-test-check (not (nth 0 unknown-result))
+                   "unknown external was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 unknown-result)
+          "unsupported external function in x86-64 backend: unknown-fn")
+  "unknown external error message mismatch")
+(v2-x86-test-check (equal? (nth 2 unknown-result) "x86")
+                   "x86 error kind mismatch")
+(v2-x86-test-check (equal? (nth 3 unknown-result) "x86_test.real")
+                   "x86 error file mismatch")
+
+; Unsupported float literal yields a structured x86 error.
+(define float-result
+  (v2-x86-test-compile "(print 1.5)" "x86_float.real"))
+(v2-x86-test-check (not (nth 0 float-result))
+                   "float literal was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 float-result)
+          "floating-point literals are not supported by the first x86-64 backend yet")
+  "float literal error message mismatch")
+(v2-x86-test-check (equal? (nth 2 float-result) "x86")
+                   "float error kind mismatch")
+(v2-x86-test-check (equal? (nth 3 float-result) "x86_float.real")
+                   "float error file mismatch")
+
+; Bad external arity is rejected at compile time.
+(define arity-result
+  (v2-x86-test-compile "(print (/ 4))" "x86_arity.real"))
+(v2-x86-test-check (not (nth 0 arity-result))
+                   "bad external arity was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 arity-result)
+          "external / requires 2 arguments in x86-64 backend")
+  "external arity error message mismatch")
+
+(define (update) nil)

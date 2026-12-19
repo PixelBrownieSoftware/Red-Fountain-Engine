@@ -1,0 +1,42 @@
+; REAL compiler v2 native ABI tests.
+(load-file "compiler/v2/abi.real")
+
+(define (v2-abi-check condition message)
+  (if condition #t (error message)))
+
+(v2-abi-check (equal? v2-abi-tag-mask 7) "tag mask mismatch")
+(v2-abi-check (equal? v2-abi-tag-fixnum 0) "fixnum tag mismatch")
+(v2-abi-check (equal? v2-abi-tag-false 1) "false tag mismatch")
+(v2-abi-check (equal? v2-abi-tag-true 2) "true tag mismatch")
+(v2-abi-check (equal? v2-abi-tag-nil 3) "nil tag mismatch")
+(v2-abi-check (equal? v2-abi-tag-heap 4) "heap tag mismatch")
+
+(v2-abi-check (equal? v2-abi-false 1) "false value mismatch")
+(v2-abi-check (equal? v2-abi-true 2) "true value mismatch")
+(v2-abi-check (equal? v2-abi-nil 3) "nil value mismatch")
+
+(v2-abi-check (= (v2-abi-fixnum-encode 0) 0)
+              "fixnum zero encoding mismatch")
+(v2-abi-check (= (v2-abi-fixnum-encode 5) 40)
+              "positive fixnum encoding mismatch")
+(v2-abi-check (= (v2-abi-fixnum-encode -3) -24)
+              "negative fixnum encoding mismatch")
+
+(v2-abi-check (equal? (v2-abi-closure-size 0) 32)
+              "zero-env closure size mismatch")
+(v2-abi-check (equal? (v2-abi-closure-size 3) 56)
+              "three-env closure size mismatch")
+(v2-abi-check (equal? (v2-abi-box-size) 16)
+              "box size mismatch")
+(v2-abi-check (equal? (v2-abi-pair-size) 24)
+              "pair size mismatch")
+
+(v2-abi-check (equal? v2-abi-obj-closure 1) "closure type mismatch")
+(v2-abi-check (equal? v2-abi-obj-box 2) "box type mismatch")
+(v2-abi-check (equal? v2-abi-obj-pair 3) "pair type mismatch")
+(v2-abi-check (equal? v2-abi-closure-env-base 32)
+              "closure env base mismatch")
+(v2-abi-check (equal? v2-abi-box-value-offset 8)
+              "box value offset mismatch")
+
+(define (update) nil)

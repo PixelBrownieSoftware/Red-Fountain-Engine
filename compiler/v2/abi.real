@@ -1,0 +1,75 @@
+; REAL compiler v2 native runtime ABI.
+;
+; Portable 64-bit value and object layout shared by native backends.  This is
+; the first backend ABI (x86-64/Linux) and is intentionally small; it will be
+; extended with strings, symbols, pairs/lists, floats and GC safepoints.
+;
+; Value representation (64 bits, low 3 bits are the tag):
+;   000  fixnum       signed integer shifted left 3: value = n * 8
+;   001  #f           constant 1
+;   010  #t           constant 2
+;   011  nil          constant 3
+;   100  heap pointer raw pointer + 4 (heap objects are 16-byte aligned)
+;   101..111 reserved
+;
+; Heap object layout (raw pointer, 8-byte words):
+;   header word at offset 0 holds the object type id.
+;   closure: [0] type=1, [8] code pointer, [16] arity, [24] env count,
+;            [32 + 8*i] captured environment slots (tagged values; boxes for
+;            captured mutable locals).
+;   box:     [0] type=2, [8] tagged value.
+;   pair:    [0] type=3, [8] tagged car, [16] tagged cdr.  (reserved; backend
+;            pair/quote support lands with runtime list primitives)
+;
+; Function calling convention (closure entry):
+;   rdi = tagged closure value (self)
+;   rsi = pointer to array of tagged arguments (arg0 at [rsi], ...)
+;   rdx = argument count (raw integer)
+;   result in rax (tagged value)
+; Generated code uses rbp-relative stack slots for parameters/let temporaries.
+; Runtime helper convention:
+;   rsi = pointer to tagged argument array
+;   rdx = raw argument count
+;   result in rax (tagged value)
+; No libc ABI is assumed; runtime helpers and syscalls are leaf/internal code.
+
+(define v2-abi-tag-mask 7)
+
+(define v2-abi-tag-fixnum 0)
+(define v2-abi-tag-false 1)
+(define v2-abi-tag-true 2)
+(define v2-abi-tag-nil 3)
+(define v2-abi-tag-heap 4)
+
+(define v2-abi-false 1)
+(define v2-abi-true 2)
+(define v2-abi-nil 3)
+
+(define v2-abi-fixnum-scale 8)
+
+(define v2-abi-obj-closure 1)
+(define v2-abi-obj-box 2)
+(define v2-abi-obj-pair 3)
+
+(define v2-abi-closure-type-offset 0)
+(define v2-abi-closure-code-offset 8)
+(define v2-abi-closure-arity-offset 16)
+(define v2-abi-closure-env-count-offset 24)
+(define v2-abi-closure-env-base 32)
+
+(define v2-abi-box-type-offset 0)
+(define v2-abi-box-value-offset 8)
+
+(define v2-abi-pair-type-offset 0)
+(define v2-abi-pair-car-offset 8)
+(define v2-abi-pair-cdr-offset 16)
+
+(define (v2-abi-fixnum-encode value)
+  (* value v2-abi-fixnum-scale))
+
+(define (v2-abi-closure-size env-count)
+  (+ v2-abi-closure-env-base (* 8 env-count)))
+
+(define (v2-abi-box-size) 16)
+
+(define (v2-abi-pair-size) 24)

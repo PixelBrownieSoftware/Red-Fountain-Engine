@@ -1,0 +1,854 @@
+; REAL compiler v2 x86-64/Linux backend (assembly stage).
+;
+; Lowers closure-converted IR to GNU as (Intel syntax) assembly text using
+; the native runtime ABI in compiler/v2/abi.real.  The generated program is a
+; freestanding Linux x86-64 executable entry (_start) using direct syscalls for
+; write/exit and a simple bump allocator over a static .bss heap; no libc or C
+; runtime is required.
+;
+; Supported IR subset for this first backend slice:
+;   - literals: integers (fixnum tagged), booleans, nil
+;   - top-level define / define-persistent -> static global slots
+;   - external calls: + - * / = < > <= >= not print
+;   - closure creation/calls, global calls, param/env/box/box-ref/box-set!,
+;     set! on params/globals, let/if/temp/global atoms
+; Unsupported constructs (floats, strings, pairs/quote lists, unknown externals,
+; tail-call optimization, GC) produce structured x86 errors for now.
+
+(load-file "compiler/v2/abi.real")
+
+(define v2-x86-current-file "")
+(define v2-x86-pending-functions nil)
+(define v2-x86-seen-functions nil)
+(define v2-x86-label-counter 0)
+
+(define (v2-x86-fail message source)
+  (throw 'v2-x86-error
+         (list message
+               (v2-ir-line source)
+               (v2-ir-column source)
+               (v2-ir-start source)
+               v2-x86-current-file)))
+
+(define (v2-x86-reset file)
+  (set! v2-x86-current-file (if (string? file) file ""))
+  (set! v2-x86-pending-functions nil)
+  (set! v2-x86-seen-functions nil)
+  (set! v2-x86-label-counter 0))
+
+(define (v2-x86-fresh-label)
+  (set! v2-x86-label-counter (+ v2-x86-label-counter 1))
+  (string-append "v2_L_" (write-to-string v2-x86-label-counter)))
+
+(define (v2-x86-symbol-name symbol)
+  (write-to-string symbol))
+
+(define (v2-x86-member? item items)
+  (cond
+    ((null? items) #f)
+    ((equal? item (car items)) #t)
+    (else (v2-x86-member? item (cdr items)))))
+
+(define (v2-x86-slot offset)
+  (string-append "[rbp - " (write-to-string offset) "]"))
+
+(define (v2-x86-global-label index)
+  (string-append "v2_global_" (write-to-string index)))
+
+; --------------------------------------------------------------- line helpers
+
+(define (v2-x86-join-loop lines acc)
+  (if (null? lines)
+      acc
+      (v2-x86-join-loop
+        (cdr lines)
+        (if (equal? acc "")
+            (car lines)
+            (string-append acc "\n" (car lines))))))
+
+(define (v2-x86-join lines)
+  (v2-x86-join-loop lines ""))
+
+; -------------------------------------------------------------------- frames
+
+(define (v2-x86-add-temp temp acc)
+  (if (v2-x86-member? temp acc)
+      acc
+      (append acc (list temp))))
+
+(define (v2-x86-collect-temps-list irs acc)
+  (if (null? irs)
+      acc
+      (v2-x86-collect-temps-list
+        (cdr irs) (v2-x86-collect-temps-expr (car irs) acc))))
+
+(define (v2-x86-collect-temps-expr ir acc)
+  (if (not (v2-ir? ir))
+      acc
+      (let ((kind (v2-ir-kind ir))
+            (data (v2-ir-data ir)))
+        (cond
+          ((equal? kind 'let)
+           (let ((acc-rhs (v2-x86-collect-temps-expr (nth 1 data) acc)))
+             (v2-x86-collect-temps-expr
+               (nth 2 data)
+               (v2-x86-add-temp (nth 0 data) acc-rhs))))
+          ((equal? kind 'if)
+           (let ((acc-test (v2-x86-collect-temps-expr (nth 0 data) acc)))
+             (let ((acc-then (v2-x86-collect-temps-expr (nth 1 data) acc-test)))
+               (v2-x86-collect-temps-expr (nth 2 data) acc-then))))
+          ((or (equal? kind 'define)
+               (equal? kind 'define-persistent))
+           (v2-x86-collect-temps-expr (nth 2 data) acc))
+          (else acc)))))
+
+(define (v2-x86-build-temp-entries temps base index acc)
+  (if (null? temps)
+      (reverse acc)
+      (v2-x86-build-temp-entries
+        (cdr temps) base (+ index 1)
+        (cons (list (car temps) (+ base (* 8 (+ index 1)))) acc))))
+
+; Frame shape: (closure-offset param-start param-count temp-entries frame-size)
+; Slots hold positive byte distances below rbp; 0 means no slot.
+(define (v2-x86-make-frame params has-closure exprs)
+  (let* ((temps (v2-x86-collect-temps-list exprs nil))
+         (param-count (length params))
+         (closure-offset (if has-closure 8 0))
+         (param-start (+ closure-offset 8))
+         (temps-base (+ closure-offset (* 8 param-count)))
+         (temp-entries
+           (v2-x86-build-temp-entries temps temps-base 0 nil))
+         (total (+ temps-base (* 8 (length temps)))))
+    (list closure-offset param-start param-count temp-entries total)))
+
+(define (v2-x86-frame-closure-offset frame) (nth 0 frame))
+(define (v2-x86-frame-param-start frame) (nth 1 frame))
+(define (v2-x86-frame-param-count frame) (nth 2 frame))
+(define (v2-x86-frame-temp-entries frame) (nth 3 frame))
+(define (v2-x86-frame-size frame) (nth 4 frame))
+
+(define (v2-x86-param-offset frame index source)
+  (if (or (< index 0)
+          (>= index (v2-x86-frame-param-count frame)))
+      (v2-x86-fail "parameter index out of range in x86-64 backend" source)
+      (+ (v2-x86-frame-param-start frame) (* 8 index))))
+
+(define (v2-x86-temp-lookup name entries)
+  (cond
+    ((null? entries) #f)
+    ((equal? name (nth 0 (car entries))) (nth 1 (car entries)))
+    (else (v2-x86-temp-lookup name (cdr entries)))))
+
+(define (v2-x86-temp-offset name frame source)
+  (let ((offset (v2-x86-temp-lookup name (v2-x86-frame-temp-entries frame))))
+    (if (not offset)
+        (v2-x86-fail
+          (string-append "missing frame slot for temp: "
+                         (v2-x86-symbol-name name))
+          source)
+        offset)))
+
+; ---------------------------------------------------------- atom predicates
+
+(define (v2-x86-atom? ir)
+  (and (v2-ir? ir)
+       (let ((kind (v2-ir-kind ir)))
+         (or (equal? kind 'literal) (equal? kind 'quote)
+             (equal? kind 'global) (equal? kind 'external)
+             (equal? kind 'temp) (equal? kind 'param)
+             (equal? kind 'env) (equal? kind 'box-ref)
+             (equal? kind 'lambda)))))
+
+(define (v2-x86-datum-value value source)
+  (cond
+    ((null? value) v2-abi-nil)
+    ((equal? value #t) v2-abi-true)
+    ((equal? value #f) v2-abi-false)
+    ((number? value)
+     (if (integer? value)
+         (v2-abi-fixnum-encode value)
+         (v2-x86-fail
+           "floating-point literals are not supported by the first x86-64 backend yet"
+           source)))
+    (else
+     (v2-x86-fail
+       "unsupported literal datum in x86-64 backend" source))))
+
+; ------------------------------------------------------- external primitives
+
+(define (v2-x86-external-helper name)
+  (cond
+    ((equal? name '+) "v2_rt_add")
+    ((equal? name '-) "v2_rt_sub")
+    ((equal? name '*) "v2_rt_mul")
+    ((equal? name '/) "v2_rt_div")
+    ((equal? name '=) "v2_rt_eq")
+    ((equal? name '<) "v2_rt_lt")
+    ((equal? name '>) "v2_rt_gt")
+    ((equal? name '<=) "v2_rt_le")
+    ((equal? name '>=) "v2_rt_ge")
+    ((equal? name 'not) "v2_rt_not")
+    ((equal? name 'print) "v2_rt_print")
+    (else #f)))
+
+(define (v2-x86-validate-external name argc source)
+  (cond
+    ((or (equal? name '/) (equal? name '=)
+         (equal? name '<) (equal? name '>)
+         (equal? name '<=) (equal? name '>=))
+     (if (not (= argc 2))
+         (v2-x86-fail
+           (string-append "external " (v2-x86-symbol-name name)
+                          " requires 2 arguments in x86-64 backend")
+           source)))
+    ((or (equal? name 'not) (equal? name 'print))
+     (if (not (= argc 1))
+         (v2-x86-fail
+           (string-append "external " (v2-x86-symbol-name name)
+                          " requires 1 argument in x86-64 backend")
+           source)))
+    ((equal? name '-)
+     (if (< argc 1)
+         (v2-x86-fail
+           "external - requires at least 1 argument in x86-64 backend"
+           source)))
+    (else #t)))
+
+; ------------------------------------------------------------- lambda queue
+
+(define (v2-x86-queue-function label params body)
+  (if (not (v2-x86-member? label v2-x86-seen-functions))
+      (begin
+        (set! v2-x86-seen-functions
+              (cons label v2-x86-seen-functions))
+        (set! v2-x86-pending-functions
+              (append v2-x86-pending-functions
+                      (list (list label params body)))))))
+
+; ------------------------------------------------------------ atom codegen
+
+(define (v2-x86-compile-atom atom frame)
+  (let ((kind (v2-ir-kind atom))
+        (data (v2-ir-data atom)))
+    (cond
+      ((or (equal? kind 'literal) (equal? kind 'quote))
+       (list
+         (string-append "mov rax, "
+                        (write-to-string (v2-x86-datum-value data atom)))))
+      ((equal? kind 'temp)
+       (let ((offset (v2-x86-temp-offset data frame atom)))
+         (list (string-append "mov rax, " (v2-x86-slot offset)))))
+      ((equal? kind 'param)
+       (let ((index (nth 0 data)))
+         (list
+           (string-append "mov rax, "
+                          (v2-x86-slot (v2-x86-param-offset frame index atom))))))
+      ((equal? kind 'env)
+       (let ((closure-offset (v2-x86-frame-closure-offset frame))
+             (index (nth 0 data)))
+         (if (= closure-offset 0)
+             (v2-x86-fail "env reference outside a closure in x86-64 backend" atom)
+             (list
+               (string-append "mov rcx, " (v2-x86-slot closure-offset))
+               (string-append "mov rax, [rcx + "
+                              (write-to-string
+                                (+ v2-abi-closure-env-base (* 8 index)))
+                              "]")))))
+      ((equal? kind 'global)
+       (let ((index (nth 2 data)))
+         (list
+           (string-append "mov rax, [rip + "
+                          (v2-x86-global-label index) "]"))))
+      ((equal? kind 'box-ref)
+       (append
+         (v2-x86-compile-atom data frame)
+         (list
+           "sub rax, 4"
+           "mov rax, [rax + 8]")))
+      ((equal? kind 'lambda)
+       (let* ((label (nth 0 data))
+              (params (nth 1 data))
+              (captures (nth 2 data))
+              (body (nth 3 data))
+              (env-count (length captures)))
+         (v2-x86-queue-function label params body)
+         (append
+           (list
+             (string-append "mov rdi, "
+                            (write-to-string
+                              (v2-abi-closure-size env-count)))
+             "call v2_rt_alloc"
+             "push rax"
+             "mov rcx, [rsp]"
+             (string-append "mov qword ptr [rcx + "
+                            (write-to-string v2-abi-closure-type-offset)
+                            "], " (write-to-string v2-abi-obj-closure))
+             (string-append "lea rdx, [rip + "
+                            (v2-x86-symbol-name label) "]")
+             (string-append "mov [rcx + "
+                            (write-to-string v2-abi-closure-code-offset)
+                            "], rdx")
+             (string-append "mov qword ptr [rcx + "
+                            (write-to-string v2-abi-closure-arity-offset)
+                            "], " (write-to-string (length params)))
+             (string-append "mov qword ptr [rcx + "
+                            (write-to-string v2-abi-closure-env-count-offset)
+                            "], " (write-to-string env-count)))
+           (v2-x86-store-captures captures frame 0)
+           (list
+             "mov rax, [rsp]"
+             "add rax, 4"
+             "add rsp, 8"))))
+      ((equal? kind 'external)
+       (v2-x86-fail "external function used as a value in x86-64 backend" atom))
+      (else
+       (v2-x86-fail "unknown atom during x86-64 codegen" atom)))))
+
+(define (v2-x86-store-captures captures frame index)
+  (if (null? captures)
+      nil
+      (append
+        (v2-x86-compile-atom (car captures) frame)
+        (list
+          "mov rcx, [rsp]"
+          (string-append "mov [rcx + "
+                         (write-to-string
+                           (+ v2-abi-closure-env-base (* 8 index)))
+                         "], rax"))
+        (v2-x86-store-captures (cdr captures) frame (+ index 1)))))
+
+; ------------------------------------------------------------ expr codegen
+
+(define (v2-x86-compile-arg-list args frame index)
+  (if (null? args)
+      nil
+      (append
+        (v2-x86-compile-atom (car args) frame)
+        (list
+          (string-append "mov [rsp + "
+                         (write-to-string (* 8 index))
+                         "], rax"))
+        (v2-x86-compile-arg-list (cdr args) frame (+ index 1)))))
+
+(define (v2-x86-compile-external-call ir op args frame)
+  (let* ((name (nth 1 (v2-ir-data op)))
+         (argc (length args))
+         (helper (v2-x86-external-helper name)))
+    (if (not helper)
+        (v2-x86-fail
+          (string-append "unsupported external function in x86-64 backend: "
+                         (v2-x86-symbol-name name))
+          ir)
+        (begin
+          (v2-x86-validate-external name argc ir)
+          (append
+            (list
+              (string-append "sub rsp, " (write-to-string (* 8 argc))))
+            (v2-x86-compile-arg-list args frame 0)
+            (list
+              "mov rsi, rsp"
+              (string-append "mov rdx, " (write-to-string argc))
+              (string-append "call " helper)
+              (string-append "add rsp, " (write-to-string (* 8 argc)))))))))
+
+(define (v2-x86-compile-closure-call ir op args frame)
+  (let* ((argc (length args))
+         (slots (+ argc 1))
+         (bytes (* 8 slots)))
+    (append
+      (list (string-append "sub rsp, " (write-to-string bytes)))
+      (v2-x86-compile-atom op frame)
+      (list
+        (string-append "mov [rsp + "
+                       (write-to-string (* 8 argc))
+                       "], rax"))
+      (v2-x86-compile-arg-list args frame 0)
+      (list
+        (string-append "mov rdi, [rsp + "
+                       (write-to-string (* 8 argc))
+                       "]")
+        "mov rsi, rsp"
+        (string-append "mov rdx, " (write-to-string argc))
+        "mov rcx, rdi"
+        "sub rcx, 4"
+        "mov rcx, [rcx + 8]"
+        "call rcx"
+        (string-append "add rsp, " (write-to-string bytes))))))
+
+(define (v2-x86-compile-call ir frame)
+  (let* ((data (v2-ir-data ir))
+         (op (car data))
+         (args (cdr data)))
+    (if (and (v2-ir? op)
+             (equal? (v2-ir-kind op) 'external))
+        (v2-x86-compile-external-call ir op args frame)
+        (v2-x86-compile-closure-call ir op args frame))))
+
+(define (v2-x86-compile-set! ir frame)
+  (let* ((data (v2-ir-data ir))
+         (target (nth 0 data))
+         (value (nth 1 data))
+         (value-lines (v2-x86-compile-atom value frame)))
+    (cond
+      ((equal? (car target) 'param)
+       (let ((index (nth 1 target)))
+         (append
+           value-lines
+           (list
+             (string-append "mov "
+                            (v2-x86-slot
+                              (v2-x86-param-offset frame index ir))
+                            ", rax")))))
+      ((equal? (car target) 'global)
+       (let ((index (nth 2 target)))
+         (append
+           value-lines
+           (list
+             (string-append "mov [rip + "
+                            (v2-x86-global-label index)
+                            "], rax")))))
+      (else
+       (v2-x86-fail "unsupported set! target in x86-64 backend" ir)))))
+
+(define (v2-x86-compile-expr ir frame)
+  (if (not (v2-ir? ir))
+      (v2-x86-fail "invalid IR node in x86-64 backend" ir)
+      (if (v2-x86-atom? ir)
+          (v2-x86-compile-atom ir frame)
+          (let ((kind (v2-ir-kind ir))
+                (data (v2-ir-data ir)))
+            (cond
+              ((equal? kind 'let)
+               (let* ((temp (nth 0 data))
+                      (rhs (nth 1 data))
+                      (body (nth 2 data))
+                      (offset (v2-x86-temp-offset temp frame ir)))
+                 (append
+                   (v2-x86-compile-expr rhs frame)
+                   (list
+                     (string-append "mov " (v2-x86-slot offset) ", rax"))
+                   (v2-x86-compile-expr body frame))))
+              ((equal? kind 'if)
+               (let* ((test (nth 0 data))
+                      (then-expr (nth 1 data))
+                      (else-expr (nth 2 data))
+                      (false-label (v2-x86-fresh-label))
+                      (end-label (v2-x86-fresh-label)))
+                 (append
+                   (v2-x86-compile-atom test frame)
+                   (list
+                     "cmp rax, 1"
+                     (string-append "je " false-label)
+                     "cmp rax, 3"
+                     (string-append "je " false-label))
+                   (v2-x86-compile-expr then-expr frame)
+                   (list
+                     (string-append "jmp " end-label)
+                     (string-append false-label ":"))
+                   (v2-x86-compile-expr else-expr frame)
+                   (list (string-append end-label ":")))))
+              ((equal? kind 'call)
+               (v2-x86-compile-call ir frame))
+              ((equal? kind 'set!)
+               (v2-x86-compile-set! ir frame))
+              ((equal? kind 'box)
+               (append
+                 (v2-x86-compile-atom data frame)
+                 (list
+                   "push rax"
+                   (string-append "mov rdi, "
+                                  (write-to-string (v2-abi-box-size)))
+                   "call v2_rt_alloc"
+                   "mov qword ptr [rax], 2"
+                   "pop rcx"
+                   "mov [rax + 8], rcx"
+                   "add rax, 4")))
+              ((equal? kind 'box-set!)
+               (let ((location (nth 0 data))
+                     (value (nth 1 data)))
+                 (append
+                   (v2-x86-compile-atom value frame)
+                   (list "push rax")
+                   (v2-x86-compile-atom location frame)
+                   (list
+                     "sub rax, 4"
+                     "pop rcx"
+                     "mov [rax + 8], rcx"
+                     "mov rax, 3"))))
+              ((or (equal? kind 'define)
+                   (equal? kind 'define-persistent))
+               (v2-x86-fail "define is only valid at top level in x86-64 backend" ir))
+              (else
+               (v2-x86-fail "unknown expression kind during x86-64 codegen" ir)))))))
+
+; --------------------------------------------------------- program codegen
+
+(define (v2-x86-count-globals irs)
+  (if (null? irs)
+      0
+      (let ((ir (car irs)))
+        (if (and (v2-ir? ir)
+                 (or (equal? (v2-ir-kind ir) 'define)
+                     (equal? (v2-ir-kind ir) 'define-persistent)))
+            (+ 1 (v2-x86-count-globals (cdr irs)))
+            (v2-x86-count-globals (cdr irs))))))
+
+(define (v2-x86-compile-top irs frame)
+  (if (null? irs)
+      nil
+      (let* ((ir (car irs))
+             (kind (if (v2-ir? ir) (v2-ir-kind ir) 'invalid))
+             (data (if (v2-ir? ir) (v2-ir-data ir) nil))
+             (code
+               (if (or (equal? kind 'define)
+                       (equal? kind 'define-persistent))
+                   (append
+                     (v2-x86-compile-expr (nth 2 data) frame)
+                     (list
+                       (string-append "mov [rip + "
+                                      (v2-x86-global-label (nth 0 data))
+                                      "], rax")))
+                   (v2-x86-compile-expr ir frame))))
+        (append code (v2-x86-compile-top (cdr irs) frame)))))
+
+(define (v2-x86-prologue-lines frame)
+  (list
+    "push rbp"
+    "mov rbp, rsp"
+    (string-append "sub rsp, "
+                   (write-to-string (v2-x86-frame-size frame)))))
+
+(define (v2-x86-copy-params-loop count index frame lines)
+  (if (>= index count)
+      lines
+      (let ((offset (+ (v2-x86-frame-param-start frame) (* 8 index))))
+        (v2-x86-copy-params-loop
+          count (+ index 1) frame
+          (append lines
+                  (list
+                    (string-append "mov rax, [rsi + "
+                                   (write-to-string (* 8 index))
+                                   "]")
+                    (string-append "mov " (v2-x86-slot offset) ", rax")))))))
+
+(define (v2-x86-compile-function fn)
+  (let* ((label (nth 0 fn))
+         (params (nth 1 fn))
+         (body (nth 2 fn))
+         (frame (v2-x86-make-frame params #t (list body)))
+         (closure-offset (v2-x86-frame-closure-offset frame))
+         (header
+           (append
+             (list
+               (string-append (v2-x86-symbol-name label) ":"))
+             (v2-x86-prologue-lines frame)
+             (list
+               "mov rax, rdi"
+               "sub rax, 4"
+               (string-append "mov "
+                              (v2-x86-slot closure-offset)
+                              ", rax"))))
+         (params-lines
+           (v2-x86-copy-params-loop
+             (length params) 0 frame nil)))
+    (append
+      header
+      params-lines
+      (v2-x86-compile-expr body frame)
+      (list "leave" "ret"))))
+
+(define (v2-x86-drain-functions)
+  (if (null? v2-x86-pending-functions)
+      nil
+      (let* ((fn (car v2-x86-pending-functions)))
+        (set! v2-x86-pending-functions
+              (cdr v2-x86-pending-functions))
+        (let ((fn-lines (v2-x86-compile-function fn)))
+          (append fn-lines (v2-x86-drain-functions))))))
+
+; --------------------------------------------------------- static runtime
+
+(define (v2-x86-runtime-lines)
+  (list
+    "v2_rt_alloc:"
+    "add rdi, 15"
+    "and rdi, -16"
+    "mov rax, [rip + v2_heap_ptr]"
+    "lea rcx, [rax + rdi]"
+    "mov [rip + v2_heap_ptr], rcx"
+    "ret"
+
+    "v2_rt_add:"
+    "xor rax, rax"
+    "xor rcx, rcx"
+    "v2_rt_add_loop:"
+    "cmp rcx, rdx"
+    "jge v2_rt_add_done"
+    "mov r8, [rsi + rcx*8]"
+    "add rax, r8"
+    "inc rcx"
+    "jmp v2_rt_add_loop"
+    "v2_rt_add_done:"
+    "ret"
+
+    "v2_rt_sub:"
+    "cmp rdx, 1"
+    "je v2_rt_sub_neg"
+    "cmp rdx, 0"
+    "je v2_rt_sub_zero"
+    "mov rax, [rsi]"
+    "mov rcx, 1"
+    "v2_rt_sub_loop:"
+    "cmp rcx, rdx"
+    "jge v2_rt_sub_done"
+    "mov r8, [rsi + rcx*8]"
+    "sub rax, r8"
+    "inc rcx"
+    "jmp v2_rt_sub_loop"
+    "v2_rt_sub_done:"
+    "ret"
+    "v2_rt_sub_neg:"
+    "mov rax, [rsi]"
+    "neg rax"
+    "ret"
+    "v2_rt_sub_zero:"
+    "xor rax, rax"
+    "ret"
+
+    "v2_rt_mul:"
+    "mov rax, 8"
+    "xor rcx, rcx"
+    "v2_rt_mul_loop:"
+    "cmp rcx, rdx"
+    "jge v2_rt_mul_done"
+    "mov r8, [rsi + rcx*8]"
+    "imul rax, r8"
+    "sar rax, 3"
+    "inc rcx"
+    "jmp v2_rt_mul_loop"
+    "v2_rt_mul_done:"
+    "ret"
+
+    "v2_rt_div:"
+    "mov rax, [rsi]"
+    "sar rax, 3"
+    "mov rcx, [rsi + 8]"
+    "sar rcx, 3"
+    "test rcx, rcx"
+    "je v2_rt_div_zero"
+    "cqo"
+    "idiv rcx"
+    "shl rax, 3"
+    "ret"
+    "v2_rt_div_zero:"
+    "mov rax, 3"
+    "ret"
+
+    "v2_rt_eq:"
+    "mov rax, [rsi]"
+    "cmp rax, [rsi + 8]"
+    "je v2_rt_eq_true"
+    "mov rax, 1"
+    "ret"
+    "v2_rt_eq_true:"
+    "mov rax, 2"
+    "ret"
+
+    "v2_rt_lt:"
+    "mov rax, [rsi]"
+    "cmp rax, [rsi + 8]"
+    "jl v2_rt_lt_true"
+    "mov rax, 1"
+    "ret"
+    "v2_rt_lt_true:"
+    "mov rax, 2"
+    "ret"
+
+    "v2_rt_gt:"
+    "mov rax, [rsi]"
+    "cmp rax, [rsi + 8]"
+    "jg v2_rt_gt_true"
+    "mov rax, 1"
+    "ret"
+    "v2_rt_gt_true:"
+    "mov rax, 2"
+    "ret"
+
+    "v2_rt_le:"
+    "mov rax, [rsi]"
+    "cmp rax, [rsi + 8]"
+    "jle v2_rt_le_true"
+    "mov rax, 1"
+    "ret"
+    "v2_rt_le_true:"
+    "mov rax, 2"
+    "ret"
+
+    "v2_rt_ge:"
+    "mov rax, [rsi]"
+    "cmp rax, [rsi + 8]"
+    "jge v2_rt_ge_true"
+    "mov rax, 1"
+    "ret"
+    "v2_rt_ge_true:"
+    "mov rax, 2"
+    "ret"
+
+    "v2_rt_not:"
+    "mov rax, [rsi]"
+    "cmp rax, 1"
+    "je v2_rt_not_true"
+    "cmp rax, 3"
+    "je v2_rt_not_true"
+    "mov rax, 1"
+    "ret"
+    "v2_rt_not_true:"
+    "mov rax, 2"
+    "ret"
+
+    "v2_rt_print:"
+    "mov rax, [rsi]"
+    "cmp rax, 1"
+    "je v2_rt_print_false"
+    "cmp rax, 2"
+    "je v2_rt_print_true"
+    "cmp rax, 3"
+    "je v2_rt_print_nil"
+    "sar rax, 3"
+    "lea rdi, [rip + v2_print_buf + 32]"
+    "sub rdi, 1"
+    "mov byte ptr [rdi], 10"
+    "xor r8d, r8d"
+    "test rax, rax"
+    "jge v2_rt_print_pos"
+    "mov r8d, 1"
+    "neg rax"
+    "v2_rt_print_pos:"
+    "mov r9, 10"
+    "test rax, rax"
+    "jne v2_rt_print_digits"
+    "sub rdi, 1"
+    "mov byte ptr [rdi], 48"
+    "jmp v2_rt_print_sign"
+    "v2_rt_print_digits:"
+    "test rax, rax"
+    "je v2_rt_print_sign"
+    "xor rdx, rdx"
+    "div r9"
+    "add dl, 48"
+    "sub rdi, 1"
+    "mov byte ptr [rdi], dl"
+    "jmp v2_rt_print_digits"
+    "v2_rt_print_sign:"
+    "test r8d, r8d"
+    "je v2_rt_print_write"
+    "sub rdi, 1"
+    "mov byte ptr [rdi], 45"
+    "v2_rt_print_write:"
+    "lea rdx, [rip + v2_print_buf + 32]"
+    "sub rdx, rdi"
+    "mov rsi, rdi"
+    "mov rax, 1"
+    "mov rdi, 1"
+    "syscall"
+    "mov rax, 3"
+    "ret"
+    "v2_rt_print_true:"
+    "lea rsi, [rip + v2_str_true]"
+    "mov rdx, 3"
+    "jmp v2_rt_print_syscall"
+    "v2_rt_print_false:"
+    "lea rsi, [rip + v2_str_false]"
+    "mov rdx, 3"
+    "jmp v2_rt_print_syscall"
+    "v2_rt_print_nil:"
+    "lea rsi, [rip + v2_str_nil]"
+    "mov rdx, 4"
+    "jmp v2_rt_print_syscall"
+    "v2_rt_print_syscall:"
+    "mov rax, 1"
+    "mov rdi, 1"
+    "syscall"
+    "mov rax, 3"
+    "ret"))
+
+(define (v2-x86-global-lines count)
+  (append
+    (list ".data" ".align 8" "v2_heap_ptr: .quad 0")
+    (v2-x86-global-lines-loop count 0)))
+
+(define (v2-x86-global-lines-loop count index)
+  (if (>= index count)
+      nil
+      (cons
+        (string-append (v2-x86-global-label index) ": .quad 3")
+        (v2-x86-global-lines-loop count (+ index 1)))))
+
+(define (v2-x86-rodata-lines)
+  (list
+    ".section .rodata"
+    "v2_str_true: .byte 35, 116, 10"
+    "v2_str_false: .byte 35, 102, 10"
+    "v2_str_nil: .byte 110, 105, 108, 10"))
+
+(define (v2-x86-bss-lines)
+  (list
+    ".section .bss"
+    ".align 16"
+    "v2_heap_base: .skip 4194304"
+    ".align 8"
+    "v2_print_buf: .skip 32"))
+
+(define (v2-x86-compile-program irs file)
+  (v2-x86-reset file)
+  (let* ((global-count (v2-x86-count-globals irs))
+         (frame (v2-x86-make-frame nil #f irs))
+         (top-lines
+           (append
+             (list
+               ".intel_syntax noprefix"
+               ".text"
+               ".globl _start"
+               "_start:")
+             (v2-x86-prologue-lines frame)
+             (list
+               "lea rax, [rip + v2_heap_base]"
+               "mov [rip + v2_heap_ptr], rax")
+             (v2-x86-compile-top irs frame)
+             (list
+               "mov rax, 60"
+               "xor rdi, rdi"
+               "syscall")))
+         (function-lines (v2-x86-drain-functions))
+         (all-lines
+           (append
+             top-lines
+             function-lines
+             (v2-x86-runtime-lines)
+             (v2-x86-global-lines global-count)
+             (v2-x86-rodata-lines)
+             (v2-x86-bss-lines))))
+    (string-append (v2-x86-join all-lines) "\n")))
+
+(define (v2-x86-compile-program-result irs file)
+  (let ((caught
+          (catch-result 'v2-x86-error
+            (lambda ()
+              (v2-x86-compile-program irs file)))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (let ((info (nth 1 caught)))
+          (list #f
+                (nth 0 info)
+                "x86"
+                (nth 4 info)
+                (nth 1 info)
+                (nth 2 info)
+                (nth 3 info))))))
+
+(define (v2-x86-compile irs file)
+  (let ((result (v2-x86-compile-program-result irs file)))
+    (if (nth 0 result)
+        (nth 1 result)
+        (error (nth 1 result)))))
