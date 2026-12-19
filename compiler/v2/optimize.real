@@ -1,0 +1,175 @@
+; REAL compiler v2 ANF IR optimization pass.
+;
+; Conservative, semantic-preserving rewrites over resolved ANF IR:
+;   - constant-if folding for literal/nil/#f tests
+;   - dead pure let elimination (literal/quote/lambda RHS unused in body)
+;   - single-use pure temp substitution (literal/quote/lambda RHS)
+;   - recursive optimization of lambda bodies and top-level definitions
+; Source spans are preserved through every rewrite.
+
+(define (v2-opt-pure-value? ir)
+  (and (v2-ir? ir)
+       (let ((kind (v2-ir-kind ir)))
+         (or (equal? kind 'literal) (equal? kind 'quote)
+             (equal? kind 'lambda)))))
+
+(define (v2-opt-constant-truth atom)
+  (if (not (v2-ir? atom))
+      'unknown
+      (let ((kind (v2-ir-kind atom)))
+        (if (or (equal? kind 'literal) (equal? kind 'quote))
+            (let ((value (v2-ir-data atom)))
+              (if (or (equal? value nil) (equal? value #f))
+                  'false
+                  'true))
+            'unknown))))
+
+(define (v2-opt-count-temp ir temp)
+  (if (not (v2-ir? ir))
+      0
+      (let ((kind (v2-ir-kind ir))
+            (data (v2-ir-data ir)))
+        (cond
+          ((equal? kind 'temp)
+           (if (equal? data temp) 1 0))
+          ((equal? kind 'lambda)
+           (v2-opt-count-temp (nth 1 data) temp))
+          ((equal? kind 'let)
+           (+ (v2-opt-count-temp (nth 1 data) temp)
+              (v2-opt-count-temp (nth 2 data) temp)))
+          ((equal? kind 'if)
+           (+ (v2-opt-count-temp (nth 0 data) temp)
+              (v2-opt-count-temp (nth 1 data) temp)
+              (v2-opt-count-temp (nth 2 data) temp)))
+          ((equal? kind 'call)
+           (v2-opt-count-temp-list (cons (car data) (cdr data)) temp))
+          ((equal? kind 'set!)
+           (v2-opt-count-temp (nth 1 data) temp))
+          ((or (equal? kind 'define) (equal? kind 'define-persistent))
+           (v2-opt-count-temp (nth 2 data) temp))
+          (else 0)))))
+
+(define (v2-opt-count-temp-list items temp)
+  (if (null? items)
+      0
+      (+ (v2-opt-count-temp (car items) temp)
+         (v2-opt-count-temp-list (cdr items) temp))))
+
+(define (v2-opt-substitute ir temp replacement)
+  (if (not (v2-ir? ir))
+      ir
+      (let ((kind (v2-ir-kind ir))
+            (data (v2-ir-data ir)))
+        (cond
+          ((equal? kind 'temp)
+           (if (equal? data temp) replacement ir))
+          ((equal? kind 'lambda)
+           (v2-ir 'lambda
+                  (list (nth 0 data)
+                        (v2-opt-substitute (nth 1 data) temp replacement))
+                  ir))
+          ((equal? kind 'let)
+           (v2-ir 'let
+                  (list (nth 0 data)
+                        (v2-opt-substitute (nth 1 data) temp replacement)
+                        (v2-opt-substitute (nth 2 data) temp replacement))
+                  ir))
+          ((equal? kind 'if)
+           (v2-ir 'if
+                  (list (v2-opt-substitute (nth 0 data) temp replacement)
+                        (v2-opt-substitute (nth 1 data) temp replacement)
+                        (v2-opt-substitute (nth 2 data) temp replacement))
+                  ir))
+          ((equal? kind 'call)
+           (v2-ir 'call
+                  (cons (v2-opt-substitute (car data) temp replacement)
+                        (v2-opt-substitute-list (cdr data) temp replacement))
+                  ir))
+          ((equal? kind 'set!)
+           (v2-ir 'set!
+                  (list (nth 0 data)
+                        (v2-opt-substitute (nth 1 data) temp replacement))
+                  ir))
+          ((or (equal? kind 'define) (equal? kind 'define-persistent))
+           (v2-ir kind
+                  (list (nth 0 data)
+                        (nth 1 data)
+                        (v2-opt-substitute (nth 2 data) temp replacement))
+                  ir))
+          (else ir)))))
+
+(define (v2-opt-substitute-list items temp replacement)
+  (if (null? items)
+      nil
+      (cons (v2-opt-substitute (car items) temp replacement)
+            (v2-opt-substitute-list (cdr items) temp replacement))))
+
+(define (v2-opt-atom atom)
+  (if (and (v2-ir? atom) (equal? (v2-ir-kind atom) 'lambda))
+      (let ((data (v2-ir-data atom)))
+        (v2-ir 'lambda
+               (list (nth 0 data) (v2-opt-expr (nth 1 data)))
+               atom))
+      atom))
+
+(define (v2-opt-expr ir)
+  (if (not (v2-ir? ir))
+      ir
+      (let ((kind (v2-ir-kind ir))
+            (data (v2-ir-data ir)))
+        (cond
+          ((v2-ir-atom? ir)
+           (v2-opt-atom ir))
+          ((equal? kind 'let)
+           (let* ((temp (nth 0 data))
+                  (rhs (v2-opt-expr (nth 1 data)))
+                  (body (v2-opt-expr (nth 2 data)))
+                  (uses (v2-opt-count-temp body temp)))
+             (cond
+               ((and (= uses 0) (v2-opt-pure-value? rhs))
+                body)
+               ((and (= uses 1) (v2-opt-pure-value? rhs))
+                (v2-opt-substitute body temp rhs))
+               (else
+                (v2-ir 'let (list temp rhs body) ir)))))
+          ((equal? kind 'if)
+           (let* ((test (v2-opt-atom (nth 0 data)))
+                  (then (v2-opt-expr (nth 1 data)))
+                  (otherwise (v2-opt-expr (nth 2 data)))
+                  (truth (v2-opt-constant-truth test)))
+             (cond
+               ((equal? truth 'true) then)
+               ((equal? truth 'false) otherwise)
+               (else
+                (v2-ir 'if (list test then otherwise) ir)))))
+          ((equal? kind 'call)
+           (let* ((operator (v2-opt-atom (car data)))
+                  (args (v2-opt-atom-list (cdr data))))
+             (v2-ir 'call (cons operator args) ir)))
+          ((equal? kind 'set!)
+           (v2-ir 'set!
+                  (list (nth 0 data)
+                        (v2-opt-atom (nth 1 data)))
+                  ir))
+          ((or (equal? kind 'define) (equal? kind 'define-persistent))
+           (v2-ir kind
+                  (list (nth 0 data)
+                        (nth 1 data)
+                        (v2-opt-expr (nth 2 data)))
+                  ir))
+          (else ir)))))
+
+(define (v2-opt-atom-list atoms)
+  (if (null? atoms)
+      nil
+      (cons (v2-opt-atom (car atoms))
+            (v2-opt-atom-list (cdr atoms)))))
+
+(define (v2-optimize irs)
+  (if (null? irs)
+      nil
+      (cons (v2-opt-expr (car irs))
+            (v2-optimize (cdr irs)))))
+
+(define (v2-optimize-dump-list irs)
+  (v2-anf-dump-list (v2-optimize irs)))

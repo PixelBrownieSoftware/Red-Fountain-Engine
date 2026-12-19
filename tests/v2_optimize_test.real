@@ -1,0 +1,106 @@
+; REAL compiler v2 ANF optimization tests.
+(load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/expand.real")
+(load-file "compiler/v2/core.real")
+(load-file "compiler/v2/resolve.real")
+(load-file "compiler/v2/ir.real")
+(load-file "compiler/v2/optimize.real")
+
+(define (v2-opt-check condition message)
+  (if condition #t (error message)))
+
+(define (v2-opt-from-source text)
+  (let ((expanded (v2-expand-result text)))
+    (v2-opt-check (nth 0 expanded) "expand failed in optimize test")
+    (let ((core (v2-lower-syntax-list-result (nth 1 expanded) "")))
+      (v2-opt-check (nth 0 core) "core lowering failed in optimize test")
+      (let ((resolved (v2-resolve-program-result (nth 1 core) "")))
+        (v2-opt-check (nth 0 resolved) "resolver failed in optimize test")
+        (let ((anf (v2-anf-lower-result (nth 1 resolved) "")))
+          (v2-opt-check (nth 0 anf) (nth 1 anf))
+          (v2-optimize (nth 1 anf)))))))
+
+(define (v2-opt-dump-text text)
+  (v2-anf-dump-list (v2-opt-from-source text)))
+
+; Constant-if folding: true/#t, nil and #f branches.
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f) (if #t (g) (h)))")
+          '((define 0 f (lambda nil (call (external g))))))
+  "constant #t if folding mismatch")
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f) (if nil 1 2))")
+          '((define 0 f (lambda nil (literal 2)))))
+  "constant nil if folding mismatch")
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f) (if #f (g) (h)))")
+          '((define 0 f (lambda nil (call (external h))))))
+  "constant #f if folding mismatch")
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f) (if 0 1 2))")
+          '((define 0 f (lambda nil (literal 1)))))
+  "constant truthy if folding mismatch")
+
+; Non-constant if is preserved.
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f x) (if x 1 2))")
+          '((define 0 f
+              (lambda (x)
+                (if (local x 0 0) (literal 1) (literal 2))))))
+  "non-constant if was unexpectedly folded")
+
+; Single-use pure temp substitution after folding.
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f x) (+ (if #t 1 2) x))")
+          '((define 0 f
+              (lambda (x)
+                (call (external +)
+                      (literal 1)
+                      (local x 0 0))))))
+  "single-use pure temp substitution mismatch")
+
+; Dead pure let elimination when the bound temp is unused after folding.
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f x) (begin (if #t 1 2) x))")
+          '((define 0 f (lambda (x) (local x 0 0)))))
+  "dead pure let elimination mismatch")
+
+; Effectful let must not be eliminated or substituted.
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f) (if (g) 1 2))")
+          '((define 0 f
+              (lambda nil
+                (let v2_tmp_1
+                  (call (external g))
+                  (if (temp v2_tmp_1) (literal 1) (literal 2)))))))
+  "effectful let was incorrectly optimized away")
+
+; Lambda bodies are optimized recursively while spans are preserved.
+(define opt-prog
+  (v2-opt-from-source "(define (f) (if #t (g) (h)))"))
+(define opt-def (car opt-prog))
+(define opt-lambda (nth 2 (v2-ir-data opt-def)))
+(v2-opt-check (equal? (v2-ir-kind opt-lambda) 'lambda)
+              "optimized definition body is not a lambda")
+(v2-opt-check
+  (equal? (v2-ir-line (nth 1 (v2-ir-data opt-lambda)))
+          (v2-ir-line opt-def))
+  "optimized body span line was not preserved")
+(v2-opt-check
+  (and (> (v2-ir-start (nth 1 (v2-ir-data opt-lambda)))
+          (v2-ir-start opt-def))
+       (< (v2-ir-start (nth 1 (v2-ir-data opt-lambda)))
+          (v2-ir-end (nth 1 (v2-ir-data opt-lambda)))))
+  "optimized body span offset was not preserved")
+
+; Optimizer is idempotent on already-optimized IR.
+(define once (v2-opt-from-source "(define (f x) (+ (if #t 1 2) x))"))
+(define twice (v2-optimize once))
+(v2-opt-check (equal? (v2-anf-dump-list once) (v2-anf-dump-list twice))
+              "optimizer was not idempotent")
+
+; Optimizing an empty program yields an empty list.
+(v2-opt-check (null? (v2-optimize nil))
+              "optimizer did not handle empty program")
+
+(define (update) nil)
