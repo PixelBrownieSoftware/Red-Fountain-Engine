@@ -201,12 +201,16 @@
     ((= code 92) "\\")
     (else raw)))
 
-(define (v2r-join-chunks chunks)
+(define (v2r-join-chunks-loop chunks acc)
   (cond
-    ((null? chunks) "")
-    ((null? (cdr chunks)) (car chunks))
+    ((null? chunks) acc)
+    ((null? (cdr chunks)) (string-append acc (car chunks)))
     (else
-     (string-append (car chunks) (v2r-join-chunks (cdr chunks))))))
+     (v2r-join-chunks-loop (cdr chunks)
+                           (string-append acc (car chunks))))))
+
+(define (v2r-join-chunks chunks)
+  (v2r-join-chunks-loop chunks ""))
 
 (define (v2r-read-string-loop start start-line start-column
                              chunk-start chunks count)
