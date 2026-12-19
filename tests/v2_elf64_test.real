@@ -122,8 +122,9 @@
                         (< elf-entry (+ 4194304 (length elf-bytes))))
                    "ELF entry point out of range")
 (define entry-offset (- elf-entry 4194304))
-(v2-elf-test-check (= (nth entry-offset elf-bytes) 85)
-                   "ELF entry does not point at _start prologue (push rbp)")
+(v2-elf-test-check (and (= (nth entry-offset elf-bytes) 72)
+                        (= (nth (+ entry-offset 1) elf-bytes) 139))
+                   "ELF entry does not point at _start code (REX.W mov)")
 
 ; Direct binary file writing through the platform primitive.
 (define elf-path "/tmp/opencode/v2-elf64-test.elf")

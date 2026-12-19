@@ -238,6 +238,74 @@
                    "v2_err_heap: .byte 72, 101, 97, 112, 32, 101, 120, 104, 97, 117, 115, 116, 101, 100, 10")
                    "missing heap exhaustion error string")
 
+; Freestanding syscall externals and _start argc/argv capture wiring.
+(define syscall-asm
+  (v2-x86-test-asm
+    "(file-write \"out\" (file-read \"in\"))
+     (print (file-exists? \"in\"))
+     (print (arg-count))
+     (print (args))
+     (exit 0)"))
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "mov rax, [rsp]")
+                   "missing _start argc capture")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "lea rcx, [rsp + 8]")
+                   "missing _start argv capture")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm
+                   "mov [rip + v2_argc], rax")
+                   "missing argc .bss store")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm
+                   "mov [rip + v2_argv], rcx")
+                   "missing argv .bss store")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "v2_argc: .skip 8")
+                   "missing argc .bss slot")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "v2_argv: .skip 8")
+                   "missing argv .bss slot")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm
+                   "v2_stat_buf: .skip 144")
+                   "missing stat scratch .bss slot")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "v2_rt_file_read:")
+                   "missing runtime file-read helper")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "v2_rt_file_write:")
+                   "missing runtime file-write helper")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "v2_rt_file_exists:")
+                   "missing runtime file-exists? helper")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "v2_rt_exit:")
+                   "missing runtime exit helper")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "v2_rt_arg_count:")
+                   "missing runtime arg-count helper")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "v2_rt_args:")
+                   "missing runtime args helper")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "call v2_rt_file_read")
+                   "missing file-read call")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "call v2_rt_file_write")
+                   "missing file-write call")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "call v2_rt_file_exists")
+                   "missing file-exists? call")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "call v2_rt_exit")
+                   "missing exit call")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "call v2_rt_arg_count")
+                   "missing arg-count call")
+(v2-x86-test-check (v2-x86-test-line? syscall-asm "call v2_rt_args")
+                   "missing args call")
+
+; Zero-argument syscall accessor arity validation.
+(define arg-count-arity
+  (v2-x86-test-compile "(print (arg-count 1))" "x86_syscalls.real"))
+(v2-x86-test-check (not (nth 0 arg-count-arity))
+                   "arg-count with args was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 arg-count-arity)
+          "external arg-count requires 0 arguments in x86-64 backend")
+  "arg-count arity error mismatch")
+(define file-write-arity
+  (v2-x86-test-compile "(file-write \"x\")" "x86_syscalls.real"))
+(v2-x86-test-check (not (nth 0 file-write-arity))
+                   "file-write with one arg was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 file-write-arity)
+          "external file-write requires 2 arguments in x86-64 backend")
+  "file-write arity error mismatch")
+
 ; Deterministic compilation names/contents.
 (define det1
   (v2-x86-test-asm

@@ -36,6 +36,17 @@
 ;   rdx = raw argument count
 ;   result in rax (tagged value)
 ; No libc ABI is assumed; runtime helpers and syscalls are leaf/internal code.
+;
+; Linux x86-64 syscall ABI used directly by the native runtime:
+;   rax = syscall number, args rdi/rsi/rdx/r10/r8/r9; result in rax (negative
+;   errno on failure).  The x86-64 backend captures raw argc/argv from the
+;   process initial stack at _start into .bss globals (v2_argc/v2_argv).
+;   (args) returns a list of heap strings including argv[0], capped at
+;   v2-abi-max-argv entries; (arg-count) returns raw argc.  (file-read) reads
+;   at most v2-abi-max-file-size bytes and returns nil on errors/missing/
+;   too-large files or insufficient heap; (file-write) returns #t/#f;
+;   (file-exists?) uses access(F_OK).  The bump heap remains
+;   v2-abi-heap-size bytes.
 
 (define v2-abi-tag-mask 7)
 
@@ -93,3 +104,27 @@
 
 (define (v2-abi-symbol-size byte-length)
   (+ v2-abi-symbol-bytes-offset byte-length 1))
+
+; Native runtime limits / Linux x86-64 syscall constants.
+(define v2-abi-heap-size 4194304)
+(define v2-abi-max-argv 256)
+(define v2-abi-max-file-size 1048576)
+
+(define v2-abi-sys-read 0)
+(define v2-abi-sys-write 1)
+(define v2-abi-sys-close 3)
+(define v2-abi-sys-fstat 5)
+(define v2-abi-sys-access 21)
+(define v2-abi-sys-exit 60)
+(define v2-abi-sys-openat 257)
+
+(define v2-abi-at-fdcwd -100)
+(define v2-abi-o-rdonly 0)
+(define v2-abi-o-wronly 1)
+(define v2-abi-o-creat 64)
+(define v2-abi-o-trunc 512)
+(define v2-abi-file-write-flags
+  (+ v2-abi-o-wronly v2-abi-o-creat v2-abi-o-trunc))
+(define v2-abi-file-mode 420) ; 0644 octal
+(define v2-abi-stat-size 144)
+(define v2-abi-stat-size-offset 48)

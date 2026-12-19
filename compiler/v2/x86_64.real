@@ -14,6 +14,8 @@
 ;     string? symbol? number? integer? string-byte-length string-byte-code
 ;     string-byte-take string-byte-drop string-byte-slice string-append
 ;     string->symbol eq?
+;   - freestanding Linux syscall externals: file-read file-write file-exists?
+;     exit arg-count args (raw argc/argv captured at _start; no libc)
 ;   - literal strings and quoted symbols/lists (symbols interned at runtime;
 ;     pair/list data constructed with runtime cons allocations)
 ;   - closure creation/calls, global calls, param/env/box/box-ref/box-set!,
@@ -354,6 +356,12 @@
     ((equal? name 'string-append) "v2_rt_strappend")
     ((equal? name 'string->symbol) "v2_rt_str_to_sym")
     ((equal? name 'eq?) "v2_rt_eqp")
+    ((equal? name 'file-read) "v2_rt_file_read")
+    ((equal? name 'file-write) "v2_rt_file_write")
+    ((equal? name 'file-exists?) "v2_rt_file_exists")
+    ((equal? name 'exit) "v2_rt_exit")
+    ((equal? name 'arg-count) "v2_rt_arg_count")
+    ((equal? name 'args) "v2_rt_args")
     (else #f)))
 
 (define (v2-x86-validate-external name argc source)
@@ -373,7 +381,9 @@
          (equal? name 'string?) (equal? name 'symbol?)
          (equal? name 'number?) (equal? name 'integer?)
          (equal? name 'string-byte-length)
-         (equal? name 'string->symbol))
+         (equal? name 'string->symbol)
+         (equal? name 'file-read) (equal? name 'file-exists?)
+         (equal? name 'exit))
      (if (not (= argc 1))
          (v2-x86-fail
            (string-append "external " (v2-x86-symbol-name name)
@@ -383,7 +393,8 @@
          (equal? name 'string-byte-code)
          (equal? name 'string-byte-take)
          (equal? name 'string-byte-drop)
-         (equal? name 'eq?))
+         (equal? name 'eq?)
+         (equal? name 'file-write))
      (if (not (= argc 2))
          (v2-x86-fail
            (string-append "external " (v2-x86-symbol-name name)
@@ -395,6 +406,12 @@
            "external string-byte-slice requires 3 arguments in x86-64 backend"
            source)))
     ((or (equal? name 'list) (equal? name 'string-append)) #t)
+    ((or (equal? name 'arg-count) (equal? name 'args))
+     (if (not (= argc 0))
+         (v2-x86-fail
+           (string-append "external " (v2-x86-symbol-name name)
+                          " requires 0 arguments in x86-64 backend")
+           source)))
     ((equal? name '-)
      (if (< argc 1)
          (v2-x86-fail
@@ -1503,6 +1520,211 @@
     "add rax, 4"
     "ret"
 
+    ; freestanding Linux file/CLI syscall helpers
+    "v2_rt_file_read:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "lea rsi, [rax + 16]"
+    "mov rax, 257"
+    "mov rdi, -100"
+    "xor rdx, rdx"
+    "xor r10, r10"
+    "syscall"
+    "test rax, rax"
+    "jl v2_rt_file_read_nil"
+    "mov r12, rax"
+    "mov rax, 5"
+    "mov rdi, r12"
+    "lea rsi, [rip + v2_stat_buf]"
+    "syscall"
+    "test rax, rax"
+    "jl v2_rt_file_read_close_nil"
+    "mov r13, [rip + v2_stat_buf + 48]"
+    "test r13, r13"
+    "jl v2_rt_file_read_close_nil"
+    "cmp r13, 1048576"
+    "jg v2_rt_file_read_close_nil"
+    "mov rdi, r13"
+    "add rdi, 17"
+    "add rdi, 15"
+    "and rdi, -16"
+    "mov rax, [rip + v2_heap_ptr]"
+    "add rax, rdi"
+    "lea rcx, [rip + v2_heap_base]"
+    "add rcx, 4194304"
+    "cmp rax, rcx"
+    "ja v2_rt_file_read_close_nil"
+    "call v2_rt_alloc"
+    "mov r14, rax"
+    "mov qword ptr [r14], 4"
+    "mov [r14 + 8], r13"
+    "xor r15, r15"
+    "v2_rt_file_read_loop:"
+    "cmp r15, r13"
+    "jge v2_rt_file_read_done"
+    "mov rdx, r13"
+    "sub rdx, r15"
+    "mov rax, 0"
+    "mov rdi, r12"
+    "lea rsi, [r14 + r15 + 16]"
+    "syscall"
+    "test rax, rax"
+    "jle v2_rt_file_read_close_nil"
+    "add r15, rax"
+    "jmp v2_rt_file_read_loop"
+    "v2_rt_file_read_done:"
+    "mov byte ptr [r14 + r15 + 16], 0"
+    "mov rax, 3"
+    "mov rdi, r12"
+    "syscall"
+    "lea rax, [r14 + 4]"
+    "ret"
+    "v2_rt_file_read_close_nil:"
+    "mov rax, 3"
+    "mov rdi, r12"
+    "syscall"
+    "v2_rt_file_read_nil:"
+    "mov rax, 3"
+    "ret"
+
+    "v2_rt_file_write:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "lea r8, [rax + 16]"
+    "mov rax, [rsi + 8]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov r9, rax"
+    "mov rax, 257"
+    "mov rdi, -100"
+    "mov rsi, r8"
+    "mov rdx, 577"
+    "mov r10, 420"
+    "syscall"
+    "test rax, rax"
+    "jl v2_rt_file_write_false"
+    "mov r12, rax"
+    "mov r13, [r9 + 8]"
+    "lea r14, [r9 + 16]"
+    "mov r15, r13"
+    "v2_rt_file_write_loop:"
+    "test r15, r15"
+    "jle v2_rt_file_write_done"
+    "mov rax, 1"
+    "mov rdi, r12"
+    "mov rsi, r14"
+    "mov rdx, r15"
+    "syscall"
+    "test rax, rax"
+    "jle v2_rt_file_write_close_false"
+    "add r14, rax"
+    "sub r15, rax"
+    "jmp v2_rt_file_write_loop"
+    "v2_rt_file_write_done:"
+    "mov rax, 3"
+    "mov rdi, r12"
+    "syscall"
+    "test rax, rax"
+    "jl v2_rt_file_write_false"
+    "mov rax, 2"
+    "ret"
+    "v2_rt_file_write_close_false:"
+    "mov rax, 3"
+    "mov rdi, r12"
+    "syscall"
+    "v2_rt_file_write_false:"
+    "mov rax, 1"
+    "ret"
+
+    "v2_rt_file_exists:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "lea rdi, [rax + 16]"
+    "mov rax, 21"
+    "xor rsi, rsi"
+    "syscall"
+    "test rax, rax"
+    "jl v2_rt_file_exists_false"
+    "mov rax, 2"
+    "ret"
+    "v2_rt_file_exists_false:"
+    "mov rax, 1"
+    "ret"
+
+    "v2_rt_exit:"
+    "mov rax, [rsi]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "sar rax, 3"
+    "mov rdi, rax"
+    "mov rax, 60"
+    "syscall"
+    "mov rax, 3"
+    "ret"
+
+    "v2_rt_arg_count:"
+    "mov rax, [rip + v2_argc]"
+    "shl rax, 3"
+    "ret"
+
+    "v2_rt_args:"
+    "mov r12, [rip + v2_argv]"
+    "mov r13, [rip + v2_argc]"
+    "cmp r13, 256"
+    "jle v2_rt_args_count_ok"
+    "mov r13, 256"
+    "v2_rt_args_count_ok:"
+    "mov r15, 3"
+    "v2_rt_args_loop:"
+    "test r13, r13"
+    "jle v2_rt_args_done"
+    "dec r13"
+    "mov rdi, [r12 + r13*8]"
+    "xor rsi, rsi"
+    "test rdi, rdi"
+    "je v2_rt_args_strlen_done"
+    "v2_rt_args_strlen:"
+    "cmp byte ptr [rdi + rsi], 0"
+    "je v2_rt_args_strlen_done"
+    "inc rsi"
+    "jmp v2_rt_args_strlen"
+    "v2_rt_args_strlen_done:"
+    "call v2_rt_string_from_bytes"
+    "mov r10, rax"
+    "mov rdi, 24"
+    "call v2_rt_alloc"
+    "mov qword ptr [rax], 3"
+    "mov [rax + 8], r10"
+    "mov [rax + 16], r15"
+    "lea r15, [rax + 4]"
+    "jmp v2_rt_args_loop"
+    "v2_rt_args_done:"
+    "mov rax, r15"
+    "ret"
+
     "v2_rt_print:"
     "mov rax, [rsi]"
     "cmp rax, 1"
@@ -1620,6 +1842,16 @@
     "v2_err_type: .byte 82, 117, 110, 116, 105, 109, 101, 32, 116, 121, 112, 101, 32, 101, 114, 114, 111, 114, 10"
     "v2_err_heap: .byte 72, 101, 97, 112, 32, 101, 120, 104, 97, 117, 115, 116, 101, 100, 10"))
 
+; .bss buffers and limits:
+;   v2_heap_base     4 MiB bump heap (v2-abi-heap-size)
+;   v2_print_buf     32-byte decimal scratch for print
+;   v2_symbol_count  8-byte symbol intern table count
+;   v2_symbol_table  131072 bytes = 16384 interned symbol pointers
+;   v2_tail_args     8192 bytes = 1024 staged tail-call arguments
+;   v2_argc/v2_argv  8-byte raw argc/argv captured at _start
+;   v2_stat_buf      144-byte Linux x86-64 struct stat scratch for file-read
+;                    (st_size at offset 48); file-read accepts <= 1 MiB files
+;                    and materializes at most 256 argv strings in (args)
 (define (v2-x86-bss-lines)
   (list
     ".section .bss"
@@ -1632,7 +1864,13 @@
     ".align 8"
     "v2_symbol_table: .skip 131072"
     ".align 8"
-    "v2_tail_args: .skip 8192"))
+    "v2_tail_args: .skip 8192"
+    ".align 8"
+    "v2_argc: .skip 8"
+    ".align 8"
+    "v2_argv: .skip 8"
+    ".align 8"
+    "v2_stat_buf: .skip 144"))
 
 (define (v2-x86-compile-program irs file)
   (v2-x86-reset file)
@@ -1644,7 +1882,11 @@
                ".intel_syntax noprefix"
                ".text"
                ".globl _start"
-               "_start:")
+               "_start:"
+               "mov rax, [rsp]"
+               "lea rcx, [rsp + 8]"
+               "mov [rip + v2_argc], rax"
+               "mov [rip + v2_argv], rcx")
              (v2-x86-prologue-lines frame)
              (list
                "lea rax, [rip + v2_heap_base]"
