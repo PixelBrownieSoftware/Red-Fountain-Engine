@@ -436,33 +436,6 @@
                 (nth 3 info)
                 (nth 1 info))))))
 
-(define (v2r-read-one-result-named text file)
-  (v2r-reset text file)
-  (let ((caught
-          (catch-result 'read-error
-            (lambda ()
-              (v2r-skip-ws)
-              (if (>= v2r-pos v2r-len)
-                  (v2r-fail "Expected exactly one valid REAL expression")
-                  (let ((node (v2r-read-one)))
-                    (v2r-skip-ws)
-                    (if (< v2r-pos v2r-len)
-                        (v2r-fail "Expected exactly one valid REAL expression")
-                        node)))))))
-    (if (nth 0 caught)
-        (list #t (nth 1 caught))
-        (let ((info (nth 1 caught)))
-          (list #f
-                (nth 0 info)
-                "syntax"
-                (nth 4 info)
-                (nth 2 info)
-                (nth 3 info)
-                (nth 1 info))))))
-
-(define (v2r-read-one-result text)
-  (v2r-read-one-result-named text ""))
-
 (define (v2r-read-all-result text)
   (v2r-read-all-result-named text ""))
 

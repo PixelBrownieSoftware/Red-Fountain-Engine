@@ -178,10 +178,8 @@ lisp_value *lisp_string(const char *value) {
     v->ref_count = 1;
     v->line = 0;
     v->column = 0;
-    size_t length = strlen(value);
-    v->string_length = length;
-    v->data.string = malloc(length + 1);
-    memcpy(v->data.string, value, length + 1);
+    v->data.string = malloc(strlen(value) + 1);
+    strcpy(v->data.string, value);
     return v;
 }
 

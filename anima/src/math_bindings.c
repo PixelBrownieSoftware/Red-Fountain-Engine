@@ -124,21 +124,13 @@ static lisp_value *builtin_write_to_string(lisp_env *env, lisp_value *args) {
 }
 
 static lisp_value *builtin_read_data_file(lisp_env *env, lisp_value *args) {
+    (void)env;
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
         args->data.cons.cdr->type != LISP_NIL) {
         lisp_transaction_error("read-data-file expects exactly one string path");
         return lisp_nil();
     }
-    const char *path = args->data.cons.car->data.string;
-    if (lisp_real_reader_available(env)) {
-        char *content = lisp_read_file(path);
-        if (!content) return lisp_nil();
-        lisp_value *value = lisp_parse_one_source(env, content, "");
-        free(content);
-        if (!value) return lisp_nil();
-        return value;
-    }
-    lisp_value *value = lisp_read_data_file(path);
+    lisp_value *value = lisp_read_data_file(args->data.cons.car->data.string);
     if (!value) return lisp_nil();
     return value;
 }
@@ -147,13 +139,38 @@ lisp_value *lisp_load_file_into_env(lisp_env *env, const char *path) {
     if (!env) { lisp_transaction_error("load-file: no environment"); return lisp_nil(); }
     char *content = lisp_read_file(path);
     if (!content) return lisp_nil();
-    lisp_value *spans = NULL;
-    lisp_value *expressions = lisp_parse_all_source(env, content, path, &spans);
-    if (!expressions) {
+    lisp_lexer *lexer = lisp_lexer_create(content);
+    if (!lexer) {
         free(content);
         return lisp_nil();
     }
-    if (!spans) spans = lisp_nil();
+
+    lisp_value *expressions = lisp_nil();
+    lisp_value *tail = NULL;
+    lisp_value *expression;
+    while ((expression = lisp_read_next(lexer)) != NULL) {
+        lisp_value *cell = lisp_cons(expression, lisp_nil());
+        lisp_release(&expression);
+        if (!tail) expressions = cell;
+        else tail->data.cons.cdr = cell;
+        tail = cell;
+    }
+    if (lexer->error) {
+        int line = 1, column = 1;
+        lisp_lexer_location(lexer, &line, &column);
+        lisp_transaction_error_at("syntax", "Invalid REAL syntax", path, line, column);
+        free(content);
+        lisp_lexer_release(&lexer);
+        lisp_release(&expressions);
+        return lisp_nil();
+    }
+    lisp_lexer_release(&lexer);
+    lisp_value *spans = lisp_source_forms(content);
+    if (!spans) {
+        free(content);
+        lisp_release(&expressions);
+        return lisp_nil();
+    }
 
     lisp_value *result = lisp_nil();
     lisp_value *span_cursor = spans;

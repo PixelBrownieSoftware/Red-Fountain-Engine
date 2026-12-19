@@ -27,7 +27,6 @@ struct lisp_value {
     int ref_count;
     int line;
     int column;
-    size_t string_length;
     
     union {
         bool boolean;
@@ -179,14 +178,6 @@ lisp_gc_census lisp_gc_census_snapshot(void);
 lisp_value *lisp_read(const char *text);
 lisp_value *lisp_read_all(const char *text);
 lisp_value *lisp_read_next(lisp_lexer *lexer);
-
-/* Runtime parser bridge: use the REAL v2 reader when loaded in env, otherwise
- * fall back to the bootstrap C lexer. Returned data carries source locations. */
-bool lisp_real_reader_available(lisp_env *env);
-lisp_value *lisp_parse_one_source(lisp_env *env, const char *text,
-                                  const char *file);
-lisp_value *lisp_parse_all_source(lisp_env *env, const char *text,
-                                  const char *file, lisp_value **spans_out);
 char *lisp_write(lisp_value *value);
 
 /* Deterministic, round-trippable data serializer. Returns a heap string (free

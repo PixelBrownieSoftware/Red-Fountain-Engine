@@ -2,12 +2,6 @@
 ; The C host loads this file first, then the selected project. Keep engine-wide
 ; startup policy, action-key bindings, and global REAL services here.
 
-; Optional runtime cutover to the REAL-native v2 reader for loader/read APIs.
-; Off by default while the interpreter-hosted reader is being optimized.
-(if (equal? (getenv "REDEN_REAL_READER") "1")
-    (load-file "compiler/v2/reader.real")
-    nil)
-
 (load-file "examples/config/keybindings.real")
 
 (load-file "examples/lib/global_command.real")

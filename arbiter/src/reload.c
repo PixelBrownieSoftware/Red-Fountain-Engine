@@ -72,49 +72,39 @@ lisp_value *lisp_read_data_file(const char *path) {
 static bool reload_one_file(lisp_env *env, const char *path, lisp_value **out) {
     char *content = lisp_read_file(path);
     if (!content) return false;
-    lisp_value *expressions = NULL;
-    lisp_value *spans = NULL;
-    if (lisp_real_reader_available(env)) {
-        expressions = lisp_parse_all_source(env, content, path, &spans);
-        if (!expressions) {
-            free(content);
-            return false;
-        }
-        if (!spans) spans = lisp_nil();
-    } else {
-        lisp_lexer *lexer = lisp_lexer_create(content);
-        if (!lexer) {
-            free(content);
-            fprintf(stderr, "[RELOAD] Could not create parser\n");
-            return false;
-        }
-        expressions = lisp_nil();
-        lisp_value *tail = NULL;
-        lisp_value *expression;
-        while ((expression = lisp_read_next(lexer)) != NULL) {
-            lisp_value *cell = lisp_cons(expression, lisp_nil());
-            lisp_release(&expression);
-            if (!tail) expressions = cell;
-            else tail->data.cons.cdr = cell;
-            tail = cell;
-        }
-        if (lexer->error) {
-            int line = 1, column = 1;
-            lisp_lexer_location(lexer, &line, &column);
-            fprintf(stderr, "[RELOAD] Invalid REAL syntax in %s at line %d, column %d (byte %zu)\n",
-                    path, line, column, lexer->pos);
-            free(content);
-            lisp_lexer_release(&lexer);
-            lisp_release(&expressions);
-            return false;
-        }
+    lisp_lexer *lexer = lisp_lexer_create(content);
+    if (!lexer) {
+        free(content);
+        fprintf(stderr, "[RELOAD] Could not create parser\n");
+        return false;
+    }
+
+    lisp_value *expressions = lisp_nil();
+    lisp_value *tail = NULL;
+    lisp_value *expression;
+    while ((expression = lisp_read_next(lexer)) != NULL) {
+        lisp_value *cell = lisp_cons(expression, lisp_nil());
+        lisp_release(&expression);
+        if (!tail) expressions = cell;
+        else tail->data.cons.cdr = cell;
+        tail = cell;
+    }
+    if (lexer->error) {
+        int line = 1, column = 1;
+        lisp_lexer_location(lexer, &line, &column);
+        fprintf(stderr, "[RELOAD] Invalid REAL syntax in %s at line %d, column %d (byte %zu)\n",
+                path, line, column, lexer->pos);
+        free(content);
         lisp_lexer_release(&lexer);
-        spans = lisp_source_forms(content);
-        if (!spans) {
-            free(content);
-            lisp_release(&expressions);
-            return false;
-        }
+        lisp_release(&expressions);
+        return false;
+    }
+    lisp_lexer_release(&lexer);
+    lisp_value *spans = lisp_source_forms(content);
+    if (!spans) {
+        free(content);
+        lisp_release(&expressions);
+        return false;
     }
 
     lisp_value *result = lisp_nil();

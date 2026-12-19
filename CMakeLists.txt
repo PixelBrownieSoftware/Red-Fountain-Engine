@@ -164,8 +164,6 @@ reden_add_real_test(RealExpressionCompilerTest tests/real_expr_compiler_test.rea
 reden_add_real_test(RealBuildProjectTest tests/real_build_test.real)
 reden_add_real_test(RealReaderV2Test tests/v2_reader_test.real)
 set_tests_properties(RealReaderV2Test PROPERTIES TIMEOUT 90)
-reden_add_real_test(RealV2LoaderTest tests/v2_loader_test.real)
-set_tests_properties(RealV2LoaderTest PROPERTIES TIMEOUT 60)
 reden_add_real_test(EngineSourceViewerTest tests/engine_source_viewer_test.real)
 add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)
 set_tests_properties(RealSelfHostTest PROPERTIES
