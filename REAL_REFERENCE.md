@@ -321,8 +321,10 @@ interpreter-global functions.
   assuming it reloads into a fresh environment. Paths are relative to the
   process working directory.
 - `(file-read path)`, `(file-read-lines path)`, `(file-write path text)`,
-  `(file-exists? path)`, `(file-directory? path)`, `(file-delete path)` and
-  `(dir-list path)` come from the file-I/O module. Check results. In
+  `(file-write-bytes path bytes)` (writes a proper list of integer bytes 0..255
+  as raw binary), `(file-exists? path)`, `(file-directory? path)`,
+  `(file-delete path)` and `(dir-list path)` come from the file-I/O module.
+  Check results. In
   particular, `file-read-lines` and `dir-list` can return `nil` for either
   failure or an empty result.
 - `(read-data-file path)` parses one passive REAL expression without

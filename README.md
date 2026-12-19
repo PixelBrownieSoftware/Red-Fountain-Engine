@@ -107,6 +107,13 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   comparison/print, syscalls, pair/list and string/symbol primitives, interned
   symbols, runtime type checks) and constant-stack tail-call optimization for
   closure calls in tail position
+- `compiler/v2/x86_asm.real` — v2 internal x86-64 machine-code assembler:
+  encodes the backend/runtime instruction subset, section directives, labels,
+  rel32/rip32 fixups, `.byte`/`.quad`/`.align`/`.skip` into section byte images
+  without a host assembler
+- `compiler/v2/elf64.real` — v2 ELF64 executable writer: lays out text/data/
+  rodata/bss into a freestanding static x86-64 ET_EXEC with one PT_LOAD,
+  resolves fixups and emits raw executable bytes (plus optional hex/file-write)
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

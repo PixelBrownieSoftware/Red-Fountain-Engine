@@ -182,6 +182,8 @@ reden_add_real_test(RealAbiV2Test tests/v2_abi_test.real)
 set_tests_properties(RealAbiV2Test PROPERTIES TIMEOUT 30)
 reden_add_real_test(RealX86_64V2Test tests/v2_x86_64_test.real)
 set_tests_properties(RealX86_64V2Test PROPERTIES TIMEOUT 30)
+reden_add_real_test(RealElf64V2Test tests/v2_elf64_test.real)
+set_tests_properties(RealElf64V2Test PROPERTIES TIMEOUT 90)
 reden_add_real_test(EngineSourceViewerTest tests/engine_source_viewer_test.real)
 add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)
 set_tests_properties(RealSelfHostTest PROPERTIES

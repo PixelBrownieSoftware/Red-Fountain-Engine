@@ -1,0 +1,162 @@
+; REAL compiler v2 x86-64 assembler/ELF64 writer tests.
+(load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/expand.real")
+(load-file "compiler/v2/core.real")
+(load-file "compiler/v2/resolve.real")
+(load-file "compiler/v2/ir.real")
+(load-file "compiler/v2/optimize.real")
+(load-file "compiler/v2/closure.real")
+(load-file "compiler/v2/x86_64.real")
+(load-file "compiler/v2/elf64.real")
+
+(define (v2-elf-test-check condition message)
+  (if condition #t (error message)))
+
+(define (v2-elf-test-u16 bytes offset)
+  (+ (nth offset bytes) (* 256 (nth (+ offset 1) bytes))))
+
+(define (v2-elf-test-u32 bytes offset)
+  (+ (nth offset bytes)
+     (* 256 (nth (+ offset 1) bytes))
+     (* 65536 (nth (+ offset 2) bytes))
+     (* 16777216 (nth (+ offset 3) bytes))))
+
+(define (v2-elf-test-u64 bytes offset)
+  (+ (nth offset bytes)
+     (* 256 (nth (+ offset 1) bytes))
+     (* 65536 (nth (+ offset 2) bytes))
+     (* 16777216 (nth (+ offset 3) bytes))
+     (* 4294967296 (nth (+ offset 4) bytes))
+     (* 1099511627776 (nth (+ offset 5) bytes))
+     (* 281474976710656 (nth (+ offset 6) bytes))
+     (* 72057594037927936 (nth (+ offset 7) bytes))))
+
+(define (v2-elf-test-section-bytes image name)
+  (let ((sections (nth 0 image)))
+    (v2-elf-test-find-section sections name)))
+
+(define (v2-elf-test-find-section sections name)
+  (cond
+    ((null? sections) nil)
+    ((equal? (nth 0 (car sections)) name) (nth 1 (car sections)))
+    (else (v2-elf-test-find-section (cdr sections) name))))
+
+; Direct instruction encoding smoke test.
+(define tiny-image-result
+  (v2-asm-assemble-result
+    ".intel_syntax noprefix\n.text\n.globl _start\n_start:\n mov rax, 42\n syscall\n ret\n"
+    "tiny.s"))
+(v2-elf-test-check (nth 0 tiny-image-result)
+                   "tiny assembly failed")
+(define tiny-image (nth 1 tiny-image-result))
+(v2-elf-test-check
+  (equal? (v2-elf-test-section-bytes tiny-image "text")
+          (list 72 184 42 0 0 0 0 0 0 0 15 5 195))
+  "tiny assembler encoding mismatch")
+(v2-elf-test-check
+  (equal? (nth 2 tiny-image) nil)
+  "tiny assembly unexpectedly emitted fixups")
+
+; End-to-end REAL source -> closure IR -> x86 asm -> ELF64 bytes.
+(define (v2-elf-test-closure-ir text)
+  (let ((expanded (v2-expand-result text)))
+    (v2-elf-test-check (nth 0 expanded) "expand failed in elf test")
+    (let ((core (v2-lower-syntax-list-result (nth 1 expanded) "")))
+      (v2-elf-test-check (nth 0 core) "core failed in elf test")
+      (let ((resolved (v2-resolve-program-result (nth 1 core) "")))
+        (v2-elf-test-check (nth 0 resolved) "resolve failed in elf test")
+        (let ((anf (v2-anf-lower-result (nth 1 resolved) "")))
+          (v2-elf-test-check (nth 0 anf) (nth 1 anf))
+          (let ((closure (v2-closure-convert-result
+                           (v2-optimize (nth 1 anf)) "")))
+            (v2-elf-test-check (nth 0 closure) (nth 1 closure))
+            (nth 1 closure)))))))
+
+(define elf-result
+  (v2-x86-compile-elf-result
+    (v2-elf-test-closure-ir "(print 42)") "elf_test.real"))
+(v2-elf-test-check (nth 0 elf-result)
+                   "ELF compile failed")
+(define elf-bytes (nth 1 elf-result))
+(v2-elf-test-check (> (length elf-bytes) 128)
+                   "ELF output is too small")
+(v2-elf-test-check (and (= (nth 0 elf-bytes) 127)
+                        (= (nth 1 elf-bytes) 69)
+                        (= (nth 2 elf-bytes) 76)
+                        (= (nth 3 elf-bytes) 70))
+                   "ELF magic mismatch")
+(v2-elf-test-check (and (= (nth 4 elf-bytes) 2)
+                        (= (nth 5 elf-bytes) 1)
+                        (= (nth 6 elf-bytes) 1))
+                   "ELF class/data/version mismatch")
+(v2-elf-test-check (= (v2-elf-test-u16 elf-bytes 16) 2)
+                   "ELF e_type is not ET_EXEC")
+(v2-elf-test-check (= (v2-elf-test-u16 elf-bytes 18) 62)
+                   "ELF e_machine is not x86-64")
+(v2-elf-test-check (= (v2-elf-test-u32 elf-bytes 20) 1)
+                   "ELF e_version mismatch")
+(v2-elf-test-check (= (v2-elf-test-u64 elf-bytes 32) 64)
+                   "ELF e_phoff mismatch")
+(v2-elf-test-check (= (v2-elf-test-u16 elf-bytes 52) 64)
+                   "ELF e_ehsize mismatch")
+(v2-elf-test-check (= (v2-elf-test-u16 elf-bytes 54) 56)
+                   "ELF e_phentsize mismatch")
+(v2-elf-test-check (= (v2-elf-test-u16 elf-bytes 56) 1)
+                   "ELF e_phnum mismatch")
+(v2-elf-test-check (= (v2-elf-test-u32 elf-bytes 64) 1)
+                   "ELF p_type is not PT_LOAD")
+(v2-elf-test-check (= (v2-elf-test-u32 elf-bytes 68) 7)
+                   "ELF p_flags mismatch")
+(v2-elf-test-check (= (v2-elf-test-u64 elf-bytes 72) 0)
+                   "ELF p_offset mismatch")
+(v2-elf-test-check (= (v2-elf-test-u64 elf-bytes 80) 4194304)
+                   "ELF p_vaddr mismatch")
+(v2-elf-test-check (= (v2-elf-test-u64 elf-bytes 96) (length elf-bytes))
+                   "ELF p_filesz mismatch")
+(v2-elf-test-check (> (v2-elf-test-u64 elf-bytes 104) (length elf-bytes))
+                   "ELF p_memsz should include bss")
+(v2-elf-test-check (= (v2-elf-test-u64 elf-bytes 112) 4096)
+                   "ELF p_align mismatch")
+(define elf-entry (v2-elf-test-u64 elf-bytes 24))
+(v2-elf-test-check (and (>= elf-entry 4194304)
+                        (< elf-entry (+ 4194304 (length elf-bytes))))
+                   "ELF entry point out of range")
+(define entry-offset (- elf-entry 4194304))
+(v2-elf-test-check (= (nth entry-offset elf-bytes) 85)
+                   "ELF entry does not point at _start prologue (push rbp)")
+
+; Direct binary file writing through the platform primitive.
+(define elf-path "/tmp/opencode/v2-elf64-test.elf")
+(if (file-exists? elf-path) (file-delete elf-path) nil)
+(v2-elf-test-check (v2-elf64-write-file elf-path elf-bytes)
+                   "v2-elf64-write-file failed")
+(v2-elf-test-check (file-exists? elf-path)
+                   "ELF output file was not created")
+(file-delete elf-path)
+
+; Undefined label in fixup yields a structured ELF error.
+(define unresolved-image-result
+  (v2-asm-assemble-result
+    ".text\n_start:\n jmp missing_symbol\n" "unresolved.s"))
+(v2-elf-test-check (nth 0 unresolved-image-result)
+                   "unresolved assembly failed prematurely")
+(define unresolved-elf
+  (v2-elf64-emit-image-result (nth 1 unresolved-image-result)))
+(v2-elf-test-check (not (nth 0 unresolved-elf))
+                   "unresolved label was accepted")
+(v2-elf-test-check (equal? (nth 1 unresolved-elf)
+                           "undefined label: missing_symbol")
+                   "undefined label error message mismatch")
+(v2-elf-test-check (equal? (nth 2 unresolved-elf) "elf")
+                   "undefined label error kind mismatch")
+
+; Unsupported source external propagates structured x86 error.
+(define bad-source
+  (v2-x86-compile-elf-result
+    (v2-elf-test-closure-ir "(print (unknown-fn 1))") "elf_bad.real"))
+(v2-elf-test-check (not (nth 0 bad-source))
+                   "unknown external accepted by ELF pipeline")
+(v2-elf-test-check (equal? (nth 2 bad-source) "x86")
+                   "ELF pipeline error kind mismatch")
+
+(define (update) nil)

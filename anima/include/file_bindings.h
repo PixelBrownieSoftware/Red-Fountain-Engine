@@ -24,6 +24,9 @@ lisp_value *file_bind_file_read_lines(lisp_env *env, lisp_value *args);
 /* (file-write path data) -> bool */
 lisp_value *file_bind_file_write(lisp_env *env, lisp_value *args);
 
+/* (file-write-bytes path bytes-list) -> bool */
+lisp_value *file_bind_file_write_bytes(lisp_env *env, lisp_value *args);
+
 /* (file-delete path) -> bool */
 lisp_value *file_bind_file_delete(lisp_env *env, lisp_value *args);
 

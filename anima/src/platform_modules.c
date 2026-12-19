@@ -49,6 +49,8 @@ static void fileio_register_bindings(void *backend, struct lisp_env *env) {
     lisp_env_define(env, "file-read-lines",
                     lisp_builtin(file_bind_file_read_lines, "file-read-lines"));
     lisp_env_define(env, "file-write", lisp_builtin(file_bind_file_write, "file-write"));
+    lisp_env_define(env, "file-write-bytes",
+                    lisp_builtin(file_bind_file_write_bytes, "file-write-bytes"));
     lisp_env_define(env, "file-exists?", lisp_builtin(file_bind_file_exists, "file-exists?"));
     lisp_env_define(env, "file-directory?",
                     lisp_builtin(file_bind_file_is_directory, "file-directory?"));

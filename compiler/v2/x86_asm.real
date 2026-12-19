@@ -1,0 +1,985 @@
+; REAL compiler v2 x86-64 machine-code assembler.
+;
+; Assembles the regular subset of GNU as Intel-syntax text emitted by
+; compiler/v2/x86_64.real into section byte lists, labels and fixups.  This is
+; an internal assembler for our generated output, not a general gas clone:
+;   - .intel_syntax noprefix, .text, .data, .section .rodata/.bss
+;   - .globl, .align, .quad, .byte, .skip
+;   - labels (standalone or with inline directive)
+;   - the x86-64 instruction forms used by the v2 backend and runtime helpers
+;   - RIP-relative label fixups and rel32 call/jmp/jcc fixups
+; All instruction encodings use fixed choices (e.g. mod=10 disp32 memory,
+; movabs for 64-bit immediates) so label addresses resolve with fixed widths.
+;
+; Assembler result image shape:
+;   (sections labels fixups)
+; sections: list of (name bytes length) for text/data/rodata/bss (bss bytes nil)
+; labels:   list of (name section offset)
+; fixups:   list of (kind section patch-offset next-offset label addend)
+
+(define (v2-asm-fail message line)
+  (throw 'v2-asm-error (list message line)))
+
+(define v2-asm-current-line 0)
+(define v2-asm-section "text")
+(define v2-asm-text-rev nil)
+(define v2-asm-text-len 0)
+(define v2-asm-data-rev nil)
+(define v2-asm-data-len 0)
+(define v2-asm-rodata-rev nil)
+(define v2-asm-rodata-len 0)
+(define v2-asm-bss-len 0)
+(define v2-asm-labels nil)
+(define v2-asm-fixups nil)
+
+(define (v2-asm-reset)
+  (set! v2-asm-current-line 0)
+  (set! v2-asm-section "text")
+  (set! v2-asm-text-rev nil)
+  (set! v2-asm-text-len 0)
+  (set! v2-asm-data-rev nil)
+  (set! v2-asm-data-len 0)
+  (set! v2-asm-rodata-rev nil)
+  (set! v2-asm-rodata-len 0)
+  (set! v2-asm-bss-len 0)
+  (set! v2-asm-labels nil)
+  (set! v2-asm-fixups nil))
+
+(define (v2-asm-next-line!)
+  (set! v2-asm-current-line (+ v2-asm-current-line 1)))
+
+; ----------------------------------------------------------------- strings
+
+(define (v2-asm-whitespace-byte? code)
+  (or (= code 32) (= code 9) (= code 10) (= code 13)))
+
+(define (v2-asm-trim-start text start end)
+  (if (and (< start end)
+           (v2-asm-whitespace-byte? (string-byte-code text start)))
+      (v2-asm-trim-start text (+ start 1) end)
+      start))
+
+(define (v2-asm-trim-end text start end)
+  (if (and (< start end)
+           (v2-asm-whitespace-byte? (string-byte-code text (- end 1))))
+      (v2-asm-trim-end text start (- end 1))
+      end))
+
+(define (v2-asm-trim text)
+  (let* ((length (string-byte-length text))
+         (start (v2-asm-trim-start text 0 length))
+         (end (v2-asm-trim-end text start length)))
+    (string-byte-slice text start end)))
+
+(define (v2-asm-find-byte text code start end)
+  (if (>= start end)
+      #f
+      (if (= (string-byte-code text start) code)
+          start
+          (v2-asm-find-byte text code (+ start 1) end))))
+
+(define (v2-asm-split-whitespace-loop text index end current-start acc)
+  (cond
+    ((>= index end)
+     (let ((last (string-byte-slice text current-start end)))
+       (if (= current-start end) (reverse acc) (reverse (cons last acc)))))
+    ((v2-asm-whitespace-byte? (string-byte-code text index))
+     (if (= current-start index)
+         (v2-asm-split-whitespace-loop text (+ index 1) end (+ index 1) acc)
+         (v2-asm-split-whitespace-loop
+           text (+ index 1) end (+ index 1)
+           (cons (string-byte-slice text current-start index) acc))))
+    (else
+     (v2-asm-split-whitespace-loop text (+ index 1) end current-start acc))))
+
+(define (v2-asm-split-whitespace text)
+  (v2-asm-split-whitespace-loop text 0 (string-byte-length text) 0 nil))
+
+; Split on commas at bracket depth 0.
+(define (v2-asm-split-operands-loop text index end depth current-start acc)
+  (cond
+    ((>= index end)
+     (reverse (cons (v2-asm-trim (string-byte-slice text current-start end)) acc)))
+    (else
+     (let ((code (string-byte-code text index)))
+       (cond
+         ((= code 91)
+          (v2-asm-split-operands-loop text (+ index 1) end (+ depth 1) current-start acc))
+         ((= code 93)
+          (if (> depth 0)
+              (v2-asm-split-operands-loop text (+ index 1) end (- depth 1) current-start acc)
+              (v2-asm-fail "unmatched ] in operand" v2-asm-current-line)))
+         ((and (= code 44) (= depth 0))
+          (v2-asm-split-operands-loop
+            text (+ index 1) end depth (+ index 1)
+            (cons (v2-asm-trim (string-byte-slice text current-start index)) acc)))
+         (else
+          (v2-asm-split-operands-loop text (+ index 1) end depth current-start acc)))))))
+
+(define (v2-asm-split-operands text)
+  (v2-asm-split-operands-loop text 0 (string-byte-length text) 0 0 nil))
+
+(define (v2-asm-split-commas text)
+  (v2-asm-split-commas-loop text 0 (string-byte-length text) 0 nil))
+
+(define (v2-asm-split-commas-loop text index end start acc)
+  (if (>= index end)
+      (reverse (cons (v2-asm-trim (string-byte-slice text start end)) acc))
+      (if (= (string-byte-code text index) 44)
+          (v2-asm-split-commas-loop
+            text (+ index 1) end (+ index 1)
+            (cons (v2-asm-trim (string-byte-slice text start index)) acc))
+          (v2-asm-split-commas-loop text (+ index 1) end start acc))))
+
+(define (v2-asm-prefix? text prefix)
+  (let ((plen (string-byte-length prefix)))
+    (and (>= (string-byte-length text) plen)
+         (equal? (string-byte-slice text 0 plen) prefix))))
+
+(define (v2-asm-strip-prefix text prefix)
+  (if (v2-asm-prefix? text prefix)
+      (string-byte-slice text (string-byte-length prefix) (string-byte-length text))
+      text))
+
+; ------------------------------------------------------------- byte helpers
+
+(define (v2-asm-mod n d)
+  (- n (* d (floor (/ n d)))))
+
+(define (v2-asm-le-bytes-loop n count acc)
+  (if (= count 0)
+      (reverse acc)
+      (let ((byte (v2-asm-mod n 256)))
+        (v2-asm-le-bytes-loop
+          (floor (/ n 256)) (- count 1)
+          (cons byte acc)))))
+
+(define (v2-asm-le-bytes n count)
+  (v2-asm-le-bytes-loop n count nil))
+
+(define (v2-asm-zero-list count)
+  (if (<= count 0)
+      nil
+      (cons 0 (v2-asm-zero-list (- count 1)))))
+
+(define (v2-asm-low3 code)
+  (if (>= code 8) (- code 8) code))
+
+(define (v2-asm-ext code)
+  (>= code 8))
+
+; ---------------------------------------------------------- section state
+
+(define (v2-asm-current-length)
+  (cond
+    ((equal? v2-asm-section "text") v2-asm-text-len)
+    ((equal? v2-asm-section "data") v2-asm-data-len)
+    ((equal? v2-asm-section "rodata") v2-asm-rodata-len)
+    ((equal? v2-asm-section "bss") v2-asm-bss-len)
+    (else (v2-asm-fail "unknown assembler section" v2-asm-current-line))))
+
+(define (v2-asm-emit-bytes bytes)
+  (let ((count (length bytes))
+        (reversed (reverse bytes)))
+    (cond
+      ((equal? v2-asm-section "text")
+       (set! v2-asm-text-rev (append reversed v2-asm-text-rev))
+       (set! v2-asm-text-len (+ v2-asm-text-len count)))
+      ((equal? v2-asm-section "data")
+       (set! v2-asm-data-rev (append reversed v2-asm-data-rev))
+       (set! v2-asm-data-len (+ v2-asm-data-len count)))
+      ((equal? v2-asm-section "rodata")
+       (set! v2-asm-rodata-rev (append reversed v2-asm-rodata-rev))
+       (set! v2-asm-rodata-len (+ v2-asm-rodata-len count)))
+      ((equal? v2-asm-section "bss")
+       (v2-asm-fail "cannot emit bytes into bss" v2-asm-current-line))
+      (else (v2-asm-fail "unknown assembler section" v2-asm-current-line)))))
+
+(define (v2-asm-emit-u8 value)
+  (v2-asm-emit-bytes (list (v2-asm-mod value 256))))
+
+(define (v2-asm-emit-u32 value)
+  (v2-asm-emit-bytes (v2-asm-le-bytes value 4)))
+
+(define (v2-asm-emit-u64 value)
+  (v2-asm-emit-bytes (v2-asm-le-bytes value 8)))
+
+(define (v2-asm-add-label name)
+  (if (not (null? (v2-asm-label-find name)))
+      (v2-asm-fail (string-append "duplicate label: " name)
+                   v2-asm-current-line)
+      (set! v2-asm-labels
+            (append v2-asm-labels
+                    (list (list name v2-asm-section
+                                (v2-asm-current-length)))))))
+
+(define (v2-asm-label-find name)
+  (v2-asm-label-find-loop name v2-asm-labels))
+
+(define (v2-asm-label-find-loop name labels)
+  (cond
+    ((null? labels) nil)
+    ((equal? name (nth 0 (car labels))) (car labels))
+    (else (v2-asm-label-find-loop name (cdr labels)))))
+
+(define (v2-asm-add-fixup kind section patch next label addend)
+  (set! v2-asm-fixups
+        (cons (list kind section patch next label addend)
+              v2-asm-fixups)))
+
+(define (v2-asm-emit-rel32 label)
+  (let* ((section v2-asm-section)
+         (patch (v2-asm-current-length)))
+    (v2-asm-emit-bytes (list 0 0 0 0))
+    (v2-asm-add-fixup "rel32" section patch (+ patch 4) label 0)))
+
+(define (v2-asm-emit-rip32 label addend)
+  (let* ((section v2-asm-section)
+         (patch (v2-asm-current-length)))
+    (v2-asm-emit-bytes (list 0 0 0 0))
+    (v2-asm-add-fixup "rip32" section patch (+ patch 4) label addend)))
+
+(define (v2-asm-align amount)
+  (let* ((offset (v2-asm-current-length))
+         (remainder (v2-asm-mod offset amount))
+         (pad (if (= remainder 0) 0 (- amount remainder))))
+    (if (> pad 0)
+        (if (equal? v2-asm-section "bss")
+            (set! v2-asm-bss-len (+ v2-asm-bss-len pad))
+            (v2-asm-emit-bytes (v2-asm-zero-list pad))))))
+
+(define (v2-asm-skip amount)
+  (if (equal? v2-asm-section "bss")
+      (set! v2-asm-bss-len (+ v2-asm-bss-len amount))
+      (v2-asm-emit-bytes (v2-asm-zero-list amount))))
+
+; ------------------------------------------------------------- registers
+
+(define v2-asm-register-table
+  (list
+    (list "rax" 64 0) (list "rcx" 64 1) (list "rdx" 64 2) (list "rbx" 64 3)
+    (list "rsp" 64 4) (list "rbp" 64 5) (list "rsi" 64 6) (list "rdi" 64 7)
+    (list "r8" 64 8) (list "r9" 64 9) (list "r10" 64 10) (list "r11" 64 11)
+    (list "r12" 64 12) (list "r13" 64 13) (list "r14" 64 14) (list "r15" 64 15)
+    (list "eax" 32 0) (list "ecx" 32 1) (list "edx" 32 2) (list "ebx" 32 3)
+    (list "esp" 32 4) (list "ebp" 32 5) (list "esi" 32 6) (list "edi" 32 7)
+    (list "r8d" 32 8) (list "r9d" 32 9) (list "r10d" 32 10) (list "r11d" 32 11)
+    (list "r12d" 32 12) (list "r13d" 32 13) (list "r14d" 32 14) (list "r15d" 32 15)
+    (list "al" 8 0) (list "cl" 8 1) (list "dl" 8 2) (list "bl" 8 3)
+    (list "spl" 8 4) (list "bpl" 8 5) (list "sil" 8 6) (list "dil" 8 7)
+    (list "r8b" 8 8) (list "r9b" 8 9) (list "r10b" 8 10) (list "r11b" 8 11)
+    (list "r12b" 8 12) (list "r13b" 8 13) (list "r14b" 8 14) (list "r15b" 8 15)))
+
+(define (v2-asm-register-lookup name)
+  (v2-asm-register-lookup-loop name v2-asm-register-table))
+
+(define (v2-asm-register-lookup-loop name table)
+  (cond
+    ((null? table) #f)
+    ((equal? name (nth 0 (car table)))
+     (list 'reg (nth 1 (car table)) (nth 2 (car table)) name))
+    (else (v2-asm-register-lookup-loop name (cdr table)))))
+
+; ------------------------------------------------------------- operands
+
+(define (v2-asm-operand-kind operand) (car operand))
+
+(define (v2-asm-parse-operand text)
+  (let ((s (v2-asm-trim text)))
+    (cond
+      ((v2-asm-prefix? s "byte ptr ")
+       (v2-asm-parse-memory-operand
+         (v2-asm-trim (v2-asm-strip-prefix s "byte ptr ")) "byte"))
+      ((v2-asm-prefix? s "qword ptr ")
+       (v2-asm-parse-memory-operand
+         (v2-asm-trim (v2-asm-strip-prefix s "qword ptr ")) "qword"))
+      ((and (> (string-byte-length s) 1)
+            (= (string-byte-code s 0) 91)
+            (= (string-byte-code s (- (string-byte-length s) 1)) 93))
+       (v2-asm-parse-memory-operand s #f))
+      (else
+       (let ((reg (v2-asm-register-lookup s)))
+         (if reg
+             reg
+             (let ((number (string->number s)))
+               (if number
+                   (list 'imm number)
+                   (list 'label s)))))))))
+
+(define (v2-asm-parse-memory-operand bracket-text size)
+  (if (or (= (string-byte-length bracket-text) 0)
+          (not (= (string-byte-code bracket-text 0) 91))
+          (not (= (string-byte-code bracket-text
+                                     (- (string-byte-length bracket-text) 1))
+                  93)))
+      (v2-asm-fail
+        (string-append "malformed memory operand: " bracket-text)
+        v2-asm-current-line)
+      (let ((interior
+              (v2-asm-trim
+                (string-byte-slice
+                  bracket-text 1 (- (string-byte-length bracket-text) 1)))))
+        (v2-asm-parse-memory-terms
+          (v2-asm-split-whitespace interior)
+          size #f #f 1 0 #f #f))))
+
+(define (v2-asm-parse-memory-terms tokens size base index scale disp rip label)
+  (if (null? tokens)
+      (list 'mem size base index scale disp rip label)
+      (let ((token (car tokens))
+            (rest (cdr tokens)))
+        (cond
+          ((equal? token "+")
+           (v2-asm-parse-memory-terms rest size base index scale disp rip label))
+          ((equal? token "-")
+           (if (null? rest)
+               (v2-asm-fail "dangling - in memory operand" v2-asm-current-line)
+               (let ((number (string->number (car rest))))
+                 (if number
+                     (v2-asm-parse-memory-terms
+                       (cdr rest) size base index scale
+                       (- disp number) rip label)
+                     (v2-asm-fail "unsupported negative memory term"
+                                  v2-asm-current-line)))))
+          (else
+           (let* ((star (v2-asm-find-byte token 42 0 (string-byte-length token))))
+             (if star
+                 (let* ((left (v2-asm-trim (string-byte-slice token 0 star)))
+                        (right (v2-asm-trim
+                                 (string-byte-slice token (+ star 1)
+                                                    (string-byte-length token))))
+                        (reg (v2-asm-register-lookup left))
+                        (scale-value (string->number right)))
+                   (if (or (not reg) (not scale-value) index)
+                       (v2-asm-fail
+                         (string-append "bad scaled index: " token)
+                         v2-asm-current-line)
+                       (v2-asm-parse-memory-terms
+                         rest size base (nth 2 reg) scale-value disp rip label)))
+                 (let ((reg (v2-asm-register-lookup token)))
+                   (cond
+                     (reg
+                      (if (not (= (nth 1 reg) 64))
+                          (v2-asm-fail "memory base/index must be 64-bit register"
+                                       v2-asm-current-line)
+                          (if (not base)
+                              (v2-asm-parse-memory-terms
+                                rest size (nth 2 reg) index scale disp rip label)
+                              (if (not index)
+                                  (v2-asm-parse-memory-terms
+                                    rest size base (nth 2 reg) 1 disp rip label)
+                                  (v2-asm-fail "too many registers in memory operand"
+                                               v2-asm-current-line)))))
+                     ((equal? token "rip")
+                      (if rip
+                          (v2-asm-fail "duplicate rip in memory operand"
+                                       v2-asm-current-line)
+                          (v2-asm-parse-memory-terms
+                            rest size base index scale disp #t label)))
+                     (else
+                      (let ((number (string->number token)))
+                        (if number
+                            (v2-asm-parse-memory-terms
+                              rest size base index scale (+ disp number) rip label)
+                            (if label
+                                (v2-asm-fail "multiple labels in memory operand"
+                                             v2-asm-current-line)
+                                (v2-asm-parse-memory-terms
+                                  rest size base index scale disp rip token))))))))))))))
+
+; ------------------------------------------------------- instruction emit
+
+(define (v2-asm-byte-reg-special? size regfield rm)
+  (and (= size 8)
+       (or (and (>= regfield 4) (< regfield 8))
+           (and (>= rm 4) (< rm 8)))))
+
+(define (v2-asm-emit-rex w r x b force)
+  (let ((bits (+ (if w 8 0) (if r 4 0) (if x 2 0) (if b 1 0))))
+    (if (or (> bits 0) force)
+        (v2-asm-emit-u8 (+ 64 bits)))))
+
+(define (v2-asm-emit-modrm-reg regfield rm)
+  (+ 192 (* 8 (v2-asm-low3 regfield)) (v2-asm-low3 rm)))
+
+(define (v2-asm-scale-bits scale)
+  (cond
+    ((= scale 1) 0)
+    ((= scale 2) 1)
+    ((= scale 4) 2)
+    ((= scale 8) 3)
+    (else (v2-asm-fail "invalid memory scale" v2-asm-current-line))))
+
+(define (v2-asm-mem-base mem) (nth 2 mem))
+(define (v2-asm-mem-index mem) (nth 3 mem))
+(define (v2-asm-mem-scale mem) (nth 4 mem))
+(define (v2-asm-mem-disp mem) (nth 5 mem))
+(define (v2-asm-mem-rip? mem) (nth 6 mem))
+(define (v2-asm-mem-label mem) (nth 7 mem))
+(define (v2-asm-mem-size mem) (nth 1 mem))
+
+(define (v2-asm-mem-b-bit mem)
+  (let ((base (v2-asm-mem-base mem)))
+    (if base (v2-asm-ext base) #f)))
+
+(define (v2-asm-mem-x-bit mem)
+  (let ((index (v2-asm-mem-index mem)))
+    (if index (v2-asm-ext index) #f)))
+
+; Emits ModRM/SIB/disp after the opcode.  Caller must have emitted REX.
+(define (v2-asm-emit-memory mem regfield)
+  (if (v2-asm-mem-rip? mem)
+      (let ((label (v2-asm-mem-label mem)))
+        (if (not label)
+            (v2-asm-fail "rip-relative operand needs label" v2-asm-current-line)
+            (begin
+              (v2-asm-emit-u8
+                (+ (* 8 (v2-asm-low3 regfield)) 5))
+              (v2-asm-emit-rip32 label (v2-asm-mem-disp mem)))))
+      (let* ((base (v2-asm-mem-base mem))
+             (index (v2-asm-mem-index mem))
+             (disp (v2-asm-mem-disp mem)))
+        (if (not base)
+            (v2-asm-fail "memory operand needs base or rip" v2-asm-current-line)
+            (let* ((base-low (v2-asm-low3 base))
+                   (need-sib (or index (= base-low 4)))
+                   (rm (if need-sib 4 base-low)))
+              (v2-asm-emit-u8
+                (+ 128 (* 8 (v2-asm-low3 regfield)) rm))
+              (if need-sib
+                  (let* ((index-low (if index (v2-asm-low3 index) 4))
+                         (scale-bits (if index
+                                         (v2-asm-scale-bits
+                                           (v2-asm-mem-scale mem))
+                                         0)))
+                    (v2-asm-emit-u8
+                      (+ (* scale-bits 64) (* index-low 8) base-low))))
+              (v2-asm-emit-u32 disp))))))
+
+(define (v2-asm-emit-mem-instr opcodes size regfield mem)
+  (v2-asm-emit-rex (= size 64) (v2-asm-ext regfield)
+                   (v2-asm-mem-x-bit mem) (v2-asm-mem-b-bit mem) #f)
+  (v2-asm-emit-bytes opcodes)
+  (v2-asm-emit-memory mem regfield))
+
+(define (v2-asm-emit-reg-reg-instr opcodes size regfield rm)
+  (v2-asm-emit-rex (= size 64) (v2-asm-ext regfield) #f (v2-asm-ext rm)
+                   (v2-asm-byte-reg-special? size regfield rm))
+  (v2-asm-emit-bytes opcodes)
+  (v2-asm-emit-u8 (v2-asm-emit-modrm-reg regfield rm)))
+
+(define (v2-asm-emit-reg-imm-instr opcodes size regfield rm imm-bytes)
+  (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext rm)
+                   (and (= size 8) (>= rm 4) (< rm 8)))
+  (v2-asm-emit-bytes opcodes)
+  (v2-asm-emit-u8 (+ 192 (* 8 regfield) (v2-asm-low3 rm)))
+  (v2-asm-emit-bytes imm-bytes))
+
+(define (v2-asm-imm-bytes value size)
+  (cond
+    ((= size 8) (list (v2-asm-mod value 256)))
+    ((= size 32) (v2-asm-le-bytes value 4))
+    ((= size 64) (v2-asm-le-bytes value 8))
+    (else (v2-asm-le-bytes value 4))))
+
+; --------------------------------------------------------------- parsing
+
+(define (v2-asm-process-lines lines)
+  (if (null? lines)
+      #t
+      (begin
+        (v2-asm-next-line!)
+        (let ((line (v2-asm-trim (car lines))))
+          (if (> (string-byte-length line) 0)
+              (v2-asm-process-line line)))
+        (v2-asm-process-lines (cdr lines)))))
+
+(define (v2-asm-process-line line)
+  (let ((colon (v2-asm-find-byte line 58 0 (string-byte-length line))))
+    (if colon
+        (let* ((name (v2-asm-trim (string-byte-slice line 0 colon)))
+               (rest (v2-asm-trim
+                       (string-byte-slice line (+ colon 1)
+                                          (string-byte-length line)))))
+          (if (= (string-byte-length name) 0)
+              (v2-asm-fail "empty label name" v2-asm-current-line)
+              (v2-asm-add-label name))
+          (if (> (string-byte-length rest) 0)
+              (v2-asm-process-line rest)))
+        (let* ((operands (v2-asm-split-whitespace line)))
+          (if (null? operands)
+              #t
+              (let* ((head (car operands))
+                     (rest (cdr operands))
+                     (operand-text (if (null? rest)
+                                       ""
+                                       (v2-asm-join-space rest))))
+                (if (and (> (string-byte-length head) 0)
+                         (= (string-byte-code head 0) 46))
+                    (v2-asm-process-directive head operand-text)
+                    (v2-asm-process-instruction head operand-text))))))))
+
+(define (v2-asm-join-space items)
+  (if (null? items)
+      ""
+      (if (null? (cdr items))
+          (car items)
+          (string-append (car items) " " (v2-asm-join-space (cdr items))))))
+
+(define (v2-asm-process-directive head text)
+  (cond
+    ((equal? head ".intel_syntax") #t)
+    ((equal? head ".globl") #t)
+    ((equal? head ".text") (set! v2-asm-section "text"))
+    ((equal? head ".data") (set! v2-asm-section "data"))
+    ((equal? head ".section")
+     (cond
+       ((equal? text ".rodata") (set! v2-asm-section "rodata"))
+       ((equal? text ".bss") (set! v2-asm-section "bss"))
+       ((equal? text ".text") (set! v2-asm-section "text"))
+       ((equal? text ".data") (set! v2-asm-section "data"))
+       (else (v2-asm-fail
+               (string-append "unknown section: " text)
+               v2-asm-current-line))))
+    ((equal? head ".align")
+     (let ((value (string->number (v2-asm-trim text))))
+       (if (not value)
+           (v2-asm-fail "bad .align value" v2-asm-current-line)
+           (v2-asm-align value))))
+    ((equal? head ".skip")
+     (let ((value (string->number (v2-asm-trim text))))
+       (if (not value)
+           (v2-asm-fail "bad .skip value" v2-asm-current-line)
+           (v2-asm-skip value))))
+    ((equal? head ".quad")
+     (let ((value (string->number (v2-asm-trim text))))
+       (if (not value)
+           (v2-asm-fail "bad .quad value" v2-asm-current-line)
+           (v2-asm-emit-u64 value))))
+    ((equal? head ".byte")
+     (v2-asm-emit-byte-list (v2-asm-split-commas text)))
+    (else
+     (v2-asm-fail (string-append "unknown directive: " head)
+                  v2-asm-current-line))))
+
+(define (v2-asm-emit-byte-list tokens)
+  (if (null? tokens)
+      #t
+      (let ((value (string->number (car tokens))))
+        (if (not value)
+            (v2-asm-fail
+              (string-append "bad .byte value: " (car tokens))
+              v2-asm-current-line)
+            (begin
+              (v2-asm-emit-u8 value)
+              (v2-asm-emit-byte-list (cdr tokens)))))))
+
+; ------------------------------------------------------------- instructions
+
+(define (v2-asm-process-instruction mnemonic operand-text)
+  (let ((tokens (if (> (string-byte-length operand-text) 0)
+                    (v2-asm-split-operands operand-text)
+                    nil)))
+    (let ((operands (v2-asm-parse-operands tokens)))
+      (v2-asm-encode-instruction mnemonic operands))))
+
+(define (v2-asm-parse-operands tokens)
+  (if (null? tokens)
+      nil
+      (cons (v2-asm-parse-operand (car tokens))
+            (v2-asm-parse-operands (cdr tokens)))))
+
+(define (v2-asm-op-reg? op) (equal? (car op) 'reg))
+(define (v2-asm-op-mem? op) (equal? (car op) 'mem))
+(define (v2-asm-op-imm? op) (equal? (car op) 'imm))
+(define (v2-asm-op-label? op) (equal? (car op) 'label))
+
+(define (v2-asm-op-size op)
+  (cond
+    ((v2-asm-op-reg? op) (nth 1 op))
+    ((v2-asm-op-mem? op)
+     (let ((size (v2-asm-mem-size op)))
+       (cond ((equal? size "qword") 64)
+             ((equal? size "byte") 8)
+             (else #f))))
+    (else #f)))
+
+(define (v2-asm-op-code op)
+  (if (v2-asm-op-reg? op) (nth 2 op) #f))
+
+(define (v2-asm-require-count operands count mnemonic)
+  (if (not (= (length operands) count))
+      (v2-asm-fail
+        (string-append "instruction arity mismatch: " mnemonic)
+        v2-asm-current-line)))
+
+(define (v2-asm-require-reg op mnemonic)
+  (if (not (v2-asm-op-reg? op))
+      (v2-asm-fail (string-append "expected register for " mnemonic)
+                   v2-asm-current-line)))
+
+(define (v2-asm-encode-instruction mnemonic operands)
+  (cond
+    ((equal? mnemonic "ret") (v2-asm-emit-u8 195))
+    ((equal? mnemonic "leave") (v2-asm-emit-u8 201))
+    ((equal? mnemonic "cqo")
+     (v2-asm-emit-bytes (list 72 153)))
+    ((equal? mnemonic "syscall")
+     (v2-asm-emit-bytes (list 15 5)))
+    ((equal? mnemonic "push") (v2-asm-encode-push operands))
+    ((equal? mnemonic "pop") (v2-asm-encode-pop operands))
+    ((equal? mnemonic "mov") (v2-asm-encode-mov operands))
+    ((equal? mnemonic "movzx") (v2-asm-encode-movzx operands))
+    ((equal? mnemonic "lea") (v2-asm-encode-lea operands))
+    ((equal? mnemonic "add") (v2-asm-encode-arith operands 0))
+    ((equal? mnemonic "sub") (v2-asm-encode-arith operands 5))
+    ((equal? mnemonic "and") (v2-asm-encode-arith operands 4))
+    ((equal? mnemonic "xor") (v2-asm-encode-arith operands 6))
+    ((equal? mnemonic "cmp") (v2-asm-encode-arith operands 7))
+    ((equal? mnemonic "test") (v2-asm-encode-test operands))
+    ((equal? mnemonic "sar") (v2-asm-encode-shift operands 7))
+    ((equal? mnemonic "shl") (v2-asm-encode-shift operands 4))
+    ((equal? mnemonic "imul") (v2-asm-encode-imul operands))
+    ((equal? mnemonic "idiv") (v2-asm-encode-div operands 7))
+    ((equal? mnemonic "div") (v2-asm-encode-div operands 6))
+    ((equal? mnemonic "neg") (v2-asm-encode-unary operands 247 3))
+    ((equal? mnemonic "inc") (v2-asm-encode-unary operands 255 0))
+    ((equal? mnemonic "dec") (v2-asm-encode-unary operands 255 1))
+    ((equal? mnemonic "call") (v2-asm-encode-jump-call operands 2))
+    ((equal? mnemonic "jmp") (v2-asm-encode-jump-call operands 4))
+    ((equal? mnemonic "je") (v2-asm-encode-jcc operands 132))
+    ((equal? mnemonic "jne") (v2-asm-encode-jcc operands 133))
+    ((equal? mnemonic "jl") (v2-asm-encode-jcc operands 140))
+    ((equal? mnemonic "jge") (v2-asm-encode-jcc operands 141))
+    ((equal? mnemonic "jle") (v2-asm-encode-jcc operands 142))
+    ((equal? mnemonic "jg") (v2-asm-encode-jcc operands 143))
+    ((equal? mnemonic "ja") (v2-asm-encode-jcc operands 135))
+    (else
+     (v2-asm-fail (string-append "unsupported instruction: " mnemonic)
+                  v2-asm-current-line))))
+
+(define (v2-asm-encode-push operands)
+  (v2-asm-require-count operands 1 "push")
+  (v2-asm-require-reg (car operands) "push")
+  (let ((code (v2-asm-op-code (car operands))))
+    (v2-asm-emit-rex #f #f #f (v2-asm-ext code) #f)
+    (v2-asm-emit-u8 (+ 80 (v2-asm-low3 code)))))
+
+(define (v2-asm-encode-pop operands)
+  (v2-asm-require-count operands 1 "pop")
+  (v2-asm-require-reg (car operands) "pop")
+  (let ((code (v2-asm-op-code (car operands))))
+    (v2-asm-emit-rex #f #f #f (v2-asm-ext code) #f)
+    (v2-asm-emit-u8 (+ 88 (v2-asm-low3 code)))))
+
+(define (v2-asm-encode-mov operands)
+  (v2-asm-require-count operands 2 "mov")
+  (let ((a (car operands)) (b (nth 1 operands)))
+    (cond
+      ((and (v2-asm-op-reg? a) (v2-asm-op-imm? b))
+       (let* ((size (v2-asm-op-size a))
+              (code (v2-asm-op-code a))
+              (value (nth 1 b)))
+         (cond
+           ((= size 64)
+            (v2-asm-emit-rex #t #f #f (v2-asm-ext code) #f)
+            (v2-asm-emit-u8 (+ 184 (v2-asm-low3 code)))
+            (v2-asm-emit-bytes (v2-asm-le-bytes value 8)))
+           ((= size 32)
+            (v2-asm-emit-rex #f #f #f (v2-asm-ext code) #f)
+            (v2-asm-emit-u8 (+ 184 (v2-asm-low3 code)))
+            (v2-asm-emit-bytes (v2-asm-le-bytes value 4)))
+           (else
+            (v2-asm-emit-rex #f #f #f (v2-asm-ext code)
+                             (and (>= code 4) (< code 8)))
+            (v2-asm-emit-u8 (+ 176 (v2-asm-low3 code)))
+            (v2-asm-emit-u8 value)))))
+      ((and (v2-asm-op-reg? a) (v2-asm-op-reg? b))
+       (let ((size (v2-asm-op-size a)))
+         (v2-asm-emit-reg-reg-instr
+           (if (= size 8) (list 136) (list 137))
+           size (v2-asm-op-code b) (v2-asm-op-code a))))
+      ((and (v2-asm-op-reg? a) (v2-asm-op-mem? b))
+       (let ((size (v2-asm-op-size a)))
+         (v2-asm-emit-mem-instr
+           (if (= size 8) (list 138) (list 139))
+           size (v2-asm-op-code a) b)))
+      ((and (v2-asm-op-mem? a) (v2-asm-op-reg? b))
+       (let ((size (v2-asm-op-size b)))
+         (v2-asm-emit-mem-instr
+           (if (= size 8) (list 136) (list 137))
+           size (v2-asm-op-code b) a)))
+      ((and (v2-asm-op-mem? a) (v2-asm-op-imm? b))
+       (let ((size (v2-asm-op-size a))
+             (value (nth 1 b)))
+         (if (not size)
+             (v2-asm-fail "mov memory immediate requires size prefix"
+                          v2-asm-current-line)
+             (if (= size 8)
+                 (begin
+                   (v2-asm-emit-mem-instr (list 198) 8 0 a)
+                   (v2-asm-emit-u8 value))
+                 (begin
+                   (v2-asm-emit-mem-instr (list 199) 64 0 a)
+                   (v2-asm-emit-u32 value))))))
+      (else
+       (v2-asm-fail "unsupported mov operand combination"
+                    v2-asm-current-line)))))
+
+(define (v2-asm-encode-movzx operands)
+  (v2-asm-require-count operands 2 "movzx")
+  (let ((dst (car operands)) (src (nth 1 operands)))
+    (if (not (v2-asm-op-reg? dst))
+        (v2-asm-fail "movzx destination must be register" v2-asm-current-line)
+        (let ((size (v2-asm-op-size dst))
+              (code (v2-asm-op-code dst)))
+          (cond
+            ((v2-asm-op-mem? src)
+             (v2-asm-emit-mem-instr
+               (list 15 182) size code src))
+            ((v2-asm-op-reg? src)
+             (v2-asm-emit-reg-reg-instr
+               (list 15 182) size code (v2-asm-op-code src)))
+            (else
+             (v2-asm-fail "unsupported movzx source" v2-asm-current-line)))))))
+
+(define (v2-asm-encode-lea operands)
+  (v2-asm-require-count operands 2 "lea")
+  (let ((dst (car operands)) (src (nth 1 operands)))
+    (if (not (and (v2-asm-op-reg? dst) (v2-asm-op-mem? src)))
+        (v2-asm-fail "lea expects register, memory" v2-asm-current-line)
+        (v2-asm-emit-mem-instr
+          (list 141) (v2-asm-op-size dst) (v2-asm-op-code dst) src))))
+
+; Explicit opcode selection for add/sub/and/xor/cmp.
+(define (v2-asm-arith-rr-opcode ext size)
+  (cond
+    ((= size 8)
+     (cond ((= ext 0) 0)   ; add
+           ((= ext 4) 32)  ; and
+           ((= ext 5) 40)  ; sub
+           ((= ext 6) 48)  ; xor
+           ((= ext 7) 56)  ; cmp
+           (else (v2-asm-fail "bad arithmetic opcode" v2-asm-current-line))))
+    (else
+     (cond ((= ext 0) 1)   ; add
+           ((= ext 4) 33)  ; and
+           ((= ext 5) 41)  ; sub
+           ((= ext 6) 49)  ; xor
+           ((= ext 7) 57)  ; cmp
+           (else (v2-asm-fail "bad arithmetic opcode" v2-asm-current-line))))))
+
+(define (v2-asm-arith-reg-mem-opcode ext size)
+  (cond
+    ((= size 8)
+     (cond ((= ext 0) 2)   ; add
+           ((= ext 4) 34)  ; and
+           ((= ext 5) 42)  ; sub
+           ((= ext 6) 50)  ; xor
+           ((= ext 7) 58)  ; cmp
+           (else (v2-asm-fail "bad arithmetic opcode" v2-asm-current-line))))
+    (else
+     (cond ((= ext 0) 3)   ; add
+           ((= ext 4) 35)  ; and
+           ((= ext 5) 43)  ; sub
+           ((= ext 6) 51)  ; xor
+           ((= ext 7) 59)  ; cmp
+           (else (v2-asm-fail "bad arithmetic opcode" v2-asm-current-line))))))
+
+(define (v2-asm-encode-arith operands ext)
+  (v2-asm-require-count operands 2 "arithmetic")
+  (let ((a (car operands)) (b (nth 1 operands)))
+    (cond
+      ((and (v2-asm-op-reg? a) (v2-asm-op-reg? b))
+       (let ((size (v2-asm-op-size a)))
+         (v2-asm-emit-reg-reg-instr
+           (list (v2-asm-arith-rr-opcode ext size))
+           size (v2-asm-op-code b) (v2-asm-op-code a))))
+      ((and (v2-asm-op-reg? a) (v2-asm-op-imm? b))
+       (let* ((size (v2-asm-op-size a))
+              (code (v2-asm-op-code a))
+              (value (nth 1 b)))
+         (if (= size 8)
+             (v2-asm-emit-reg-imm-instr
+               (list 128) 8 ext code (list (v2-asm-mod value 256)))
+             (v2-asm-emit-reg-imm-instr
+               (list 129) size ext code (v2-asm-le-bytes value 4)))))
+      ((and (v2-asm-op-reg? a) (v2-asm-op-mem? b))
+       (let ((size (v2-asm-op-size a)))
+         (v2-asm-emit-mem-instr
+           (list (v2-asm-arith-reg-mem-opcode ext size))
+           size (v2-asm-op-code a) b)))
+      ((and (v2-asm-op-mem? a) (v2-asm-op-reg? b))
+       (let ((size (v2-asm-op-size b)))
+         (v2-asm-emit-mem-instr
+           (list (v2-asm-arith-rr-opcode ext size))
+           size (v2-asm-op-code b) a)))
+      ((and (v2-asm-op-mem? a) (v2-asm-op-imm? b))
+       (let ((size (v2-asm-op-size a))
+             (value (nth 1 b)))
+         (if (not size)
+             (v2-asm-fail "memory arithmetic immediate requires size prefix"
+                          v2-asm-current-line)
+             (if (= size 8)
+                 (begin
+                   (v2-asm-emit-mem-instr (list 128) 8 ext a)
+                   (v2-asm-emit-u8 value))
+                 (begin
+                   (v2-asm-emit-mem-instr (list 129) 64 ext a)
+                   (v2-asm-emit-u32 value))))))
+      (else
+       (v2-asm-fail "unsupported arithmetic operand combination"
+                    v2-asm-current-line)))))
+
+(define (v2-asm-encode-test operands)
+  (v2-asm-require-count operands 2 "test")
+  (let ((a (car operands)) (b (nth 1 operands)))
+    (cond
+      ((and (v2-asm-op-reg? a) (v2-asm-op-reg? b))
+       (let ((size (v2-asm-op-size a)))
+         (v2-asm-emit-reg-reg-instr
+           (if (= size 8) (list 132) (list 133))
+           size (v2-asm-op-code b) (v2-asm-op-code a))))
+      ((and (v2-asm-op-reg? a) (v2-asm-op-imm? b))
+       (let ((size (v2-asm-op-size a))
+             (code (v2-asm-op-code a))
+             (value (nth 1 b)))
+         (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code)
+                          (and (= size 8) (>= code 4) (< code 8)))
+         (v2-asm-emit-u8 (if (= size 8) 246 247))
+         (v2-asm-emit-u8 (+ 192 (* 8 0) (v2-asm-low3 code)))
+         (if (= size 8)
+             (v2-asm-emit-u8 value)
+             (v2-asm-emit-u32 value))))
+      ((and (v2-asm-op-reg? a) (v2-asm-op-mem? b))
+       (let ((size (v2-asm-op-size a)))
+         (v2-asm-emit-mem-instr
+           (if (= size 8) (list 132) (list 133))
+           size (v2-asm-op-code a) b)))
+      ((and (v2-asm-op-mem? a) (v2-asm-op-reg? b))
+       (let ((size (v2-asm-op-size b)))
+         (v2-asm-emit-mem-instr
+           (if (= size 8) (list 132) (list 133))
+           size (v2-asm-op-code b) a)))
+      ((and (v2-asm-op-mem? a) (v2-asm-op-imm? b))
+       (let ((size (v2-asm-op-size a))
+             (value (nth 1 b)))
+         (if (not size)
+             (v2-asm-fail "test memory immediate requires size prefix"
+                          v2-asm-current-line)
+             (if (= size 8)
+                 (begin
+                   (v2-asm-emit-mem-instr (list 246) 8 0 a)
+                   (v2-asm-emit-u8 value))
+                 (begin
+                   (v2-asm-emit-mem-instr (list 247) 64 0 a)
+                   (v2-asm-emit-u32 value))))))
+      (else
+       (v2-asm-fail "unsupported test operand combination"
+                    v2-asm-current-line)))))
+
+(define (v2-asm-encode-shift operands ext)
+  (v2-asm-require-count operands 2 "shift")
+  (let ((dst (car operands)) (amount (nth 1 operands)))
+    (if (not (and (v2-asm-op-reg? dst) (v2-asm-op-imm? amount)))
+        (v2-asm-fail "shift expects register, immediate"
+                     v2-asm-current-line)
+        (let ((size (v2-asm-op-size dst))
+              (code (v2-asm-op-code dst)))
+          (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code) #f)
+          (v2-asm-emit-u8 193)
+          (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code)))
+          (v2-asm-emit-u8 (nth 1 amount))))))
+
+(define (v2-asm-encode-imul operands)
+  (v2-asm-require-count operands 2 "imul")
+  (let ((dst (car operands)) (src (nth 1 operands)))
+    (if (not (and (v2-asm-op-reg? dst) (v2-asm-op-reg? src)))
+        (v2-asm-fail "imul expects two registers" v2-asm-current-line)
+        (v2-asm-emit-reg-reg-instr
+          (list 15 175)
+          (v2-asm-op-size dst)
+          (v2-asm-op-code dst)
+          (v2-asm-op-code src)))))
+
+(define (v2-asm-encode-div operands ext)
+  (v2-asm-require-count operands 1 "div")
+  (v2-asm-require-reg (car operands) "div")
+  (let* ((op (car operands))
+         (size (v2-asm-op-size op))
+         (code (v2-asm-op-code op)))
+    (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code) #f)
+    (v2-asm-emit-u8 247)
+    (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code)))))
+
+(define (v2-asm-encode-unary operands opcode ext)
+  (v2-asm-require-count operands 1 "unary")
+  (v2-asm-require-reg (car operands) "unary")
+  (let* ((op (car operands))
+         (size (v2-asm-op-size op))
+         (code (v2-asm-op-code op)))
+    (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code) #f)
+    (v2-asm-emit-u8 opcode)
+    (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code)))))
+
+(define (v2-asm-encode-jump-call operands ext)
+  (v2-asm-require-count operands 1 "jump/call")
+  (let ((target (car operands)))
+    (cond
+      ((v2-asm-op-label? target)
+       (v2-asm-emit-u8 (if (= ext 4) 233 232))
+       (v2-asm-emit-rel32 (nth 1 target)))
+      ((v2-asm-op-reg? target)
+       (let ((code (v2-asm-op-code target)))
+         (v2-asm-emit-rex #f #f #f (v2-asm-ext code) #f)
+         (v2-asm-emit-u8 255)
+         (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code)))))
+      (else
+       (v2-asm-fail "unsupported jump/call target" v2-asm-current-line)))))
+
+(define (v2-asm-encode-jcc operands opcode2)
+  (v2-asm-require-count operands 1 "conditional jump")
+  (let ((target (car operands)))
+    (if (not (v2-asm-op-label? target))
+        (v2-asm-fail "conditional jump target must be label"
+                     v2-asm-current-line)
+        (begin
+          (v2-asm-emit-bytes (list 15 opcode2))
+          (v2-asm-emit-rel32 (nth 1 target))))))
+
+; ------------------------------------------------------------------ public
+
+(define (v2-asm-build-image)
+  (list
+    (list
+      (list "text" (reverse v2-asm-text-rev) v2-asm-text-len)
+      (list "data" (reverse v2-asm-data-rev) v2-asm-data-len)
+      (list "rodata" (reverse v2-asm-rodata-rev) v2-asm-rodata-len)
+      (list "bss" nil v2-asm-bss-len))
+    v2-asm-labels
+    (reverse v2-asm-fixups)))
+
+(define (v2-asm-assemble-result text file)
+  (v2-asm-reset)
+  (let ((lines (string-split-lines text)))
+    (let ((caught
+            (catch-result 'v2-asm-error
+              (lambda ()
+                (v2-asm-process-lines lines)
+                (v2-asm-build-image)))))
+      (if (nth 0 caught)
+          (list #t (nth 1 caught))
+          (let ((info (nth 1 caught)))
+            (list #f
+                  (nth 0 info)
+                  "asm"
+                  (if (string? file) file "")
+                  (nth 1 info)
+                  0
+                  0))))))
+
+(define (v2-asm-assemble text file)
+  (let ((result (v2-asm-assemble-result text file)))
+    (if (nth 0 result)
+        (nth 1 result)
+        (error (nth 1 result)))))

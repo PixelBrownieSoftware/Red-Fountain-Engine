@@ -271,6 +271,51 @@ lisp_value *file_bind_file_write(lisp_env *env, lisp_value *args) {
     return lisp_bool(written == strlen(data_val->data.string));
 }
 
+/* (file-write-bytes path bytes-list) -> bool */
+lisp_value *file_bind_file_write_bytes(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_CONS ||
+        args->data.cons.car->type != LISP_STRING ||
+        args->data.cons.cdr->type != LISP_CONS) {
+        lisp_transaction_error("file-write-bytes expects (path bytes)");
+        return lisp_bool(false);
+    }
+    lisp_value *path_val = args->data.cons.car;
+    lisp_value *bytes = args->data.cons.cdr->data.cons.car;
+    lisp_value *cursor = bytes;
+    while (cursor->type == LISP_CONS) {
+        lisp_value *byte = cursor->data.cons.car;
+        if (byte->type != LISP_NUMBER ||
+            byte->data.number < 0 || byte->data.number > 255 ||
+            (double)(unsigned char)byte->data.number != byte->data.number) {
+            lisp_transaction_error("file-write-bytes expects byte values 0..255");
+            return lisp_bool(false);
+        }
+        cursor = cursor->data.cons.cdr;
+    }
+    if (cursor->type != LISP_NIL) {
+        lisp_transaction_error("file-write-bytes expects a proper byte list");
+        return lisp_bool(false);
+    }
+    FILE *f = fopen(path_val->data.string, "wb");
+    if (!f) {
+        fprintf(stderr, "[FILE] Could not write: %s\n", path_val->data.string);
+        return lisp_bool(false);
+    }
+    bool ok = true;
+    cursor = bytes;
+    while (cursor->type == LISP_CONS) {
+        int byte = (int)cursor->data.cons.car->data.number;
+        if (fputc(byte, f) == EOF) {
+            ok = false;
+            break;
+        }
+        cursor = cursor->data.cons.cdr;
+    }
+    if (fclose(f) != 0) ok = false;
+    return lisp_bool(ok);
+}
+
 /* (file-delete path) -> bool */
 lisp_value *file_bind_file_delete(lisp_env *env, lisp_value *args) {
     (void)env;
