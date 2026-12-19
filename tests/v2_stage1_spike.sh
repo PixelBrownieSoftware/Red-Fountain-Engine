@@ -2,15 +2,18 @@
 # Stage-1 native self-hosting spike verification.
 #   2a: compile/assemble/run tests/v2_stage1_inline_optimizer.real with the
 #       REAL-native assembler + ELF writer.
-#   2b: concatenate reader/core/resolve/ir/optimize + stage1 driver, compile
-#       and assemble natively, then run on compiler/v2/abi.real and
-#       compiler/v2/optimize.real.
+#   2b: load reader/macro/expand/core/resolve/ir/optimize/closure/x86_64/
+#       x86_asm/elf64 + stage1 driver via top-level load-file, compile and
+#       assemble natively, then run on compiler modules, a tiny fixture,
+#       full native --elf builds and 64-bit immediate assembly fixtures.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 game=${1:-"$root/build/linux-headless-release/game"}
 cd "$root"
+# Host interpreter recursion depth for assembling the larger compiler image.
+ulimit -s 65536 2>/dev/null || true
 
 dir=$(mktemp -d "${TMPDIR:-/tmp}/rfe-v2-stage1.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
@@ -46,31 +49,29 @@ if [ "${STAGE1_FAST:-0}" = "1" ]; then
     exit 0
 fi
 
-# --- 2b: minimal CLI driver over actual reader/core/resolve/ir/optimize ---
-cat compiler/v2/reader.real \
-    compiler/v2/core.real \
-    compiler/v2/resolve.real \
-    compiler/v2/ir.real \
-    compiler/v2/optimize.real \
-    tests/v2_stage1_driver.real >"$dir/stage1b_src.real"
-compile_asm "$dir/stage1b_src.real" "$dir/stage1b.s"
+# --- 2b: native CLI driver over reader/expand/core/resolve/ir/optimize ---
+compile_asm tests/v2_stage1_program.real "$dir/stage1b.s"
 assemble_elf "$dir/stage1b.s" "$dir/stage1b.elf"
 chmod +x "$dir/stage1b.elf"
 echo "2b PASS build: asm=$(wc -c < "$dir/stage1b.s") bytes elf=$(wc -c < "$dir/stage1b.elf") bytes"
 
-out_abi=$("$dir/stage1b.elf" compiler/v2/abi.real)
-printf '2b abi.real output:\n%s\n' "$out_abi"
-case "$out_abi" in
-    OK*61*) ;;
-    *) echo "2b abi.real summary mismatch" >&2; exit 1 ;;
-esac
+check_summary() {
+    file=$1
+    forms=$2
+    out=$("$dir/stage1b.elf" "$file")
+    printf '2b %s output:\n%s\n' "$file" "$out"
+    first=$(printf '%s\n' "$out" | sed -n '1p')
+    second=$(printf '%s\n' "$out" | sed -n '2p')
+    test "$first" = "OK"
+    test "$second" = "$forms"
+}
 
-out_opt=$("$dir/stage1b.elf" compiler/v2/optimize.real)
-printf '2b optimize.real output:\n%s\n' "$out_opt"
-case "$out_opt" in
-    OK*11*) ;;
-    *) echo "2b optimize.real summary mismatch" >&2; exit 1 ;;
-esac
+check_summary compiler/v2/abi.real 65
+check_summary compiler/v2/optimize.real 11
+check_summary compiler/v2/closure.real 35
+check_summary compiler/v2/x86_64.real 134
+check_summary compiler/v2/elf64.real 152
+check_summary compiler/v2/x86_asm.real 115
 
 if "$dir/stage1b.elf" "$dir/no-such-file.real" >/dev/null; then
     echo "2b missing-file unexpectedly succeeded" >&2
@@ -87,5 +88,80 @@ else
     status=$?
     test "$status" -eq 5
 fi
+
+# --- 2c: tiny fixture byte-identical ELF (host pipeline vs full native) ---
+printf '(print 42)\n' >"$dir/tiny.real"
+compile_asm "$dir/tiny.real" "$dir/tiny_host.s"
+assemble_elf "$dir/tiny_host.s" "$dir/tiny_host.elf"
+tiny_out=$("$dir/stage1b.elf" --elf "$dir/tiny.real" "$dir/tiny_native.elf")
+printf '2c tiny native --elf output:\n%s\n' "$tiny_out"
+case "$tiny_out" in
+    ELF*) ;;
+    *) echo "2c tiny native --elf failed" >&2; exit 1 ;;
+esac
+cmp "$dir/tiny_host.elf" "$dir/tiny_native.elf"
+chmod +x "$dir/tiny_native.elf"
+test "$("$dir/tiny_native.elf")" = "42"
+echo "2c PASS: tiny ELF byte-identical"
+
+# --- 2d: full native compile + assemble + ELF run (stage1a workload) ---
+native_a_out=$("$dir/stage1b.elf" --elf tests/v2_stage1_inline_optimizer.real "$dir/stage1a_native.elf")
+printf '2d stage1a native --elf output:\n%s\n' "$native_a_out"
+case "$native_a_out" in
+    ELF*) ;;
+    *) echo "2d stage1a native --elf failed" >&2; exit 1 ;;
+esac
+native_a_heap=$(printf '%s\n' "$native_a_out" | sed -n '3p')
+test "$native_a_heap" -gt 33554432
+cmp "$dir/stage1a.elf" "$dir/stage1a_native.elf"
+chmod +x "$dir/stage1a_native.elf"
+test "$("$dir/stage1a_native.elf")" = "42
+OPT-OK"
+echo "2d PASS: stage1a native ELF byte-identical heap=$native_a_heap"
+
+# --- 2e: full native compile of x86_asm.real through assemble + ELF ---
+asm_out=$("$dir/stage1b.elf" --elf compiler/v2/x86_asm.real "$dir/x86_asm_native.elf")
+printf '2e x86_asm.real native --elf output:\n%s\n' "$asm_out"
+case "$asm_out" in
+    ELF*) ;;
+    *) echo "2e x86_asm.real native --elf failed" >&2; exit 1 ;;
+esac
+
+# --- 2f: native 64-bit immediate parsing at/past 2^60-1 and negatives ---
+cat >"$dir/wide_i64.s" <<'EOF'
+.intel_syntax noprefix
+.text
+.globl _start
+_start:
+ mov rax, 1152921504606846976
+ mov rcx, 1152921504606846975
+ mov rdx, 9223372036854775807
+ mov rbx, -9223372036854775808
+ mov rsi, 18446744073709551615
+ mov rdi, -1
+ ret
+.data
+.quad 1152921504606846976
+.quad 1152921504606846975
+.quad -9223372036854775808
+.quad 18446744073709551615
+EOF
+assemble_elf "$dir/wide_i64.s" "$dir/wide_i64_host.elf"
+"$dir/stage1b.elf" --assemble "$dir/wide_i64.s" "$dir/wide_i64_native.elf" >/dev/null
+cmp "$dir/wide_i64_host.elf" "$dir/wide_i64_native.elf"
+cat >"$dir/wide_bad.s" <<'EOF'
+.text
+_start:
+ mov rax, 18446744073709551616
+EOF
+if "$dir/stage1b.elf" --assemble "$dir/wide_bad.s" "$dir/wide_bad.elf" >"$dir/wide_bad.out" 2>&1; then
+    echo "2f wide overflow unexpectedly assembled" >&2
+    exit 1
+else
+    status=$?
+    test "$status" -eq 10
+fi
+grep -q "integer literal out of range" "$dir/wide_bad.out"
+echo "2f PASS: native wide immediates byte-identical and overflow rejected"
 
 echo "stage1 spike PASS"

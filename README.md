@@ -78,6 +78,10 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/v2/reader.real` — the REAL-native compiler v2 reader/lexer,
   producing spanned syntax nodes (`v2-node`) plus plain-datum compatibility
   helpers (`v2->datum`) for the clean native-compiler effort
+- `compiler/v2/load.real` — top-level multi-file `load-file` source loader:
+  recursively splices `(load-file "path")` top-level forms with path
+  de-duplication before expansion, so the native driver needs no external
+  source concatenation
 - `compiler/v2/core.real` — spans-preserving core AST lowering for v2
   (`literal`, `quote`, `var`, `define`, `define-persistent`, `lambda`, `if`,
   `begin`, `set!`, `call`) with structured reader/core errors
@@ -103,7 +107,7 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   layouts and closure/runtime calling conventions
 - `compiler/v2/x86_64.real` — v2 x86-64/Linux backend (assembly-text stage):
   lowers closure-converted IR to freestanding GNU as Intel-syntax assembly with
-  static runtime helpers (32 MiB no-GC bump allocator with bounds check,
+  static runtime helpers (1 GiB mmap-backed no-GC bump allocator with bounds check,
   arithmetic/comparison/print, Linux syscalls, argv/argc capture,
   `args`/`arg-count`/`exit`/`file-read`/`file-write`/`file-exists?`,
   pair/list/string/symbol primitives, interned symbols, runtime type checks,
@@ -116,32 +120,35 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   encodes the backend/runtime instruction subset, section directives, labels,
   rel32/rip32 fixups, `.byte`/`.quad`/`.align`/`.skip` into section byte images
   without a host assembler; buffers section bytes directly in reverse byte
-  lists and uses host/native-portable floor division
+  lists, uses host/native-portable floor division, and parses full signed /
+  unsigned 64-bit integer literals via high/low limbs beyond the native
+  2^60-1 fixnum range
 - `compiler/v2/elf64.real` — v2 ELF64 executable writer: lays out text/data/
   rodata/bss into a freestanding static x86-64 ET_EXEC with one PT_LOAD,
   resolves fixups through a sorted label tree and emits raw executable bytes
   (plus optional hex/file-write)
+- `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
+  panel that compiles high-level REAL programs, shows generated assembly, and
+  can load it straight into the debugger
 
 Native v2 runtime policy: `string->number` is integer-only (non-integer,
 invalid and fixnum-overflow forms return `nil`); `floor` is fixnum identity;
 `apply` takes a function and one argument list; `error` writes to stderr and
 exits 1 immediately (not catchable by `catch-result`); `symbol-count` reports
 intern-table high-water and the table aborts cleanly at 16384 entries; handler
-unwind aborts cleanly beyond 256 nested `catch-result` frames; the 32 MiB
-no-GC bump heap high-water is reported by `heap-used`. The stage-1 native
-driver runs `reader -> core -> resolve -> ir -> optimize` directly without the
-expander/macro pass, so arbitrary `.real` sources still need expansion and
-multi-file loading before full self-host. Remaining blockers to natively
-compiling `closure.real`, `x86_64.real`, `x86_asm.real` and `elf64.real`:
-native expander/macro stage and `load-file`/concatenation (`x86_64.real` and
-`elf64.real` have top-level `load-file`), GC/headroom beyond the 32 MiB heap
-(native assembler+ELF exhausts it on the ~3.5k-line Stage-1a image), fixnum-
-bounded literal parsing for assembler immediates beyond 2^60-1, and deferred
-float support.
-- `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
-  panel that compiles high-level REAL programs, shows generated assembly, and
-  can load it straight into the debugger
-
+unwind aborts cleanly beyond 256 nested `catch-result` frames; the 1 GiB
+mmap-backed no-GC bump heap high-water is reported by `heap-used`. The stage-1 native
+driver now performs top-level `load-file` multi-file loading, `reader ->
+expander/macro -> core -> resolve -> ir -> optimize`, and supports `--asm`,
+`--elf` and `--assemble` modes; `closure.real`, `x86_64.real`, `x86_asm.real`
+and `elf64.real` all compile through the native pipeline, and full native
+compile + assemble + ELF execution works on the Stage-1a workload and
+`x86_asm.real`. Remaining blockers before a Stage-1 == Stage-2 fixed point:
+GC / streaming memory beyond the 1 GiB mmap-backed no-GC heap (`x86_asm.real`
+`--elf` already uses ~997 MB and full compiler self-compilation would exceed
+the heap), standalone library-module compilation requires explicit `load-file`
+dependency chains (`closure.real`/`x86_64.real` reference `ir.real`), and
+deferred native float support.
 The compiler supports a growing subset of REAL: functions, recursion,
 destructuring/`&rest` parameters, `let`/`let*`/`letrec`/`letrec*`, closures/cells,
 strings/lists, multiple values (`values`/`call-with-values`/`let-values`),

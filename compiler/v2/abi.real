@@ -61,7 +61,9 @@
 ;   accepts fixnums only and returns identity; non-numbers are type errors.
 ;   (error msg) is NOT catchable by catch-result in the host semantics; native
 ;   prints the string message (or generic runtime error) to stderr and exits 1.
-;   The bump heap remains v2-abi-heap-size bytes.
+;   The bump heap is mmap-backed (v2-abi-heap-size bytes) rather than static
+;   .bss, keeping virtual size bounded while allowing large Stage-1 builds
+;   without a full GC.
 
 (define v2-abi-tag-mask 7)
 
@@ -121,17 +123,21 @@
   (+ v2-abi-symbol-bytes-offset byte-length 1))
 
 ; Native runtime limits / Linux x86-64 syscall constants.
-(define v2-abi-heap-size 33554432) ; 32 MiB stage-1 no-GC bump heap
+(define v2-abi-heap-size 1073741824) ; 1 GiB mmap-backed no-GC bump heap
 (define v2-abi-max-argv 256)
 (define v2-abi-max-file-size 1048576)
 
 (define v2-abi-sys-read 0)
+(define v2-abi-sys-mmap 9)
 (define v2-abi-sys-write 1)
 (define v2-abi-sys-close 3)
 (define v2-abi-sys-fstat 5)
 (define v2-abi-sys-access 21)
 (define v2-abi-sys-exit 60)
 (define v2-abi-sys-openat 257)
+(define v2-abi-prot-rw 3)
+(define v2-abi-map-private 2)
+(define v2-abi-map-anonymous 32)
 
 (define v2-abi-at-fdcwd -100)
 (define v2-abi-o-rdonly 0)

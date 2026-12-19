@@ -888,9 +888,7 @@
     "mov rax, [rip + v2_heap_ptr]"
     "lea rcx, [rax + rdi]"
     "push rdx"
-    "lea rdx, [rip + v2_heap_base]"
-    "add rdx, 33554432"
-    "cmp rcx, rdx"
+    "cmp rcx, [rip + v2_heap_end]"
     "ja v2_rt_heap_error"
     "pop rdx"
     "mov [rip + v2_heap_ptr], rcx"
@@ -1622,8 +1620,7 @@
     "and rdi, -16"
     "mov rax, [rip + v2_heap_ptr]"
     "add rax, rdi"
-    "lea rcx, [rip + v2_heap_base]"
-    "add rcx, 33554432"
+    "mov rcx, [rip + v2_heap_end]"
     "cmp rax, rcx"
     "ja v2_rt_file_read_close_nil"
     "call v2_rt_alloc"
@@ -1758,7 +1755,7 @@
 
     "v2_rt_heap_used:"
     "mov rax, [rip + v2_heap_ptr]"
-    "lea rcx, [rip + v2_heap_base]"
+    "mov rcx, [rip + v2_heap_base]"
     "sub rax, rcx"
     "shl rax, 3"
     "ret"
@@ -2870,7 +2867,8 @@
     "v2_err_handlers: .byte 72, 97, 110, 100, 108, 101, 114, 32, 115, 116, 97, 99, 107, 32, 111, 118, 101, 114, 102, 108, 111, 119, 10"))
 
 ; .bss buffers and limits:
-;   v2_heap_base     32 MiB bump heap (v2-abi-heap-size)
+;   v2_heap_base     mmap-backed bump heap pointer (v2-abi-heap-size)
+;   v2_heap_end      mmap-backed bump heap end pointer
 ;   v2_print_buf     32-byte decimal scratch for print
 ;   v2_symbol_count  8-byte symbol intern table count
 ;   v2_symbol_table  131072 bytes = 16384 interned symbol pointers
@@ -2889,7 +2887,9 @@
   (list
     ".section .bss"
     ".align 16"
-    "v2_heap_base: .skip 33554432"
+    "v2_heap_base: .skip 8"
+    ".align 8"
+    "v2_heap_end: .skip 8"
     ".align 8"
     "v2_print_buf: .skip 32"
     ".align 8"
@@ -2936,8 +2936,20 @@
                "mov [rip + v2_argv], rcx")
              (v2-x86-prologue-lines frame)
              (list
-               "lea rax, [rip + v2_heap_base]"
-               "mov [rip + v2_heap_ptr], rax")
+               "mov rax, 9"
+               "xor rdi, rdi"
+               "mov rsi, 1073741824"
+               "mov rdx, 3"
+               "mov r10, 34"
+               "mov r8, -1"
+               "xor r9, r9"
+               "syscall"
+               "test rax, rax"
+               "jl v2_rt_heap_error"
+               "mov [rip + v2_heap_base], rax"
+               "mov [rip + v2_heap_ptr], rax"
+               "lea rcx, [rax + 1073741824]"
+               "mov [rip + v2_heap_end], rcx")
              (v2-x86-compile-top irs frame)
              (list
                "mov rax, 60"

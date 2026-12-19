@@ -2,6 +2,7 @@
 ; using the compiler v2 pipeline.  The work runs in update so heavy global
 ; state does not accumulate in the reload transaction.
 (load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/load.real")
 (load-file "compiler/v2/expand.real")
 (load-file "compiler/v2/core.real")
 (load-file "compiler/v2/resolve.real")
@@ -13,9 +14,10 @@
 (define (update)
   (let* ((src-path (getenv "V2_SRC"))
          (asm-path (getenv "V2_ASM"))
-         (src (file-read src-path)))
-    (if (null? src) (begin (print "ERR source") (error "source")))
-    (let ((expanded (v2-expand-result src)))
+         (loaded (v2-load-source-result src-path)))
+    (if (not (nth 0 loaded))
+        (begin (print "ERR source" loaded) (error "source")))
+    (let ((expanded (v2-expand-syntax-list-result (nth 1 loaded) src-path)))
       (if (not (nth 0 expanded))
           (begin (print "ERR expand" expanded) (error "expand")))
       (let ((core (v2-lower-syntax-list-result

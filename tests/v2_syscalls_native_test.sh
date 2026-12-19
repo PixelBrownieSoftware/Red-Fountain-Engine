@@ -1,8 +1,9 @@
 #!/bin/sh
 # Native v2 syscall/runtime verification:
-#   REAL source -> v2 x86-64 asm -> GNU as -> ld -> execute
+#   REAL source -> v2 x86-64 asm -> REAL-native assembler/ELF -> execute
 # Covers file/CLI syscalls, stage-2 runtime helpers, unwind invariants,
-# string->number edge cases, and symbol/handler table guards without C/libc.
+# string->number edge cases, and symbol/handler table guards without C/libc,
+# without GNU as/ld, and without host C changes.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -28,8 +29,11 @@ compile_program() {
         "$game" --headless --ticks 1 tests/v2_stage1_compile_asm.real \
         >"$dir/$name.compile.log" 2>&1
     test -s "$dir/$name.s"
-    as --64 -o "$dir/$name.o" "$dir/$name.s"
-    ld -e _start -o "$dir/$name" "$dir/$name.o"
+    V2_ASM="$dir/$name.s" V2_OUT="$dir/$name" \
+        "$game" --headless --ticks 1 tests/v2_stage1_assemble_elf.real \
+        >"$dir/$name.assemble.log" 2>&1
+    test -s "$dir/$name"
+    chmod +x "$dir/$name"
 }
 
 cat >"$dir/program.real" <<'EOF'
@@ -165,7 +169,7 @@ cat >"$dir/program.real" <<'EOF'
   (if (= n 0)
       (throw 'deep 99)
       (catch-result 'other (lambda () (nest-other (- n 1))))))
-(let ((r (catch-result 'deep (lambda () (nest-other 40)))))
+(let ((r (catch-result 'deep (lambda () (nest-other 200)))))
   (check (equal? r '(#f 99)) 76))
 
 (if (= (arg-count) 3)

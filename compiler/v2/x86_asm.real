@@ -8,6 +8,8 @@
 ;   - labels (standalone or with inline directive)
 ;   - the x86-64 instruction forms used by the v2 backend and runtime helpers
 ;   - RIP-relative label fixups and rel32 call/jmp/jcc fixups
+;   - full signed/unsigned 64-bit integer literals via high/low 32-bit limbs
+;     (beyond the host/native string->number 2^60-1 fixnum range)
 ; All instruction encodings use fixed choices (e.g. mod=10 disp32 memory,
 ; movabs for 64-bit immediates) so label addresses resolve with fixed widths.
 ;
@@ -170,14 +172,79 @@
 (define (v2-asm-le-bytes n count)
   (v2-asm-le-bytes-loop n count nil))
 
+; 64-bit integer literal representation.  Tokens with <=15 bytes use host
+; string->number (exact in both interpreter doubles and native fixnums); longer
+; decimal literals are parsed into high/low 32-bit limbs so the assembler can
+; encode full signed/unsigned 64-bit immediates beyond the 2^60-1 fixnum limit
+; without overflowing on either the host or native runtime.
+(define (v2-asm-wide-int? value)
+  (and (pair? value) (equal? (car value) 'v2-asm-i64)))
+
+(define (v2-asm-parse-int text)
+  (if (<= (string-byte-length text) 15)
+      (string->number text)
+      (v2-asm-parse-int-wide text)))
+
+(define (v2-asm-parse-int-wide text)
+  (let ((len (string-byte-length text)))
+    (let ((c0 (string-byte-code text 0)))
+      (cond
+        ((and (= c0 45) (> len 1))
+         (v2-asm-parse-int-digits text 1 len #t 0 0))
+        ((and (= c0 43) (> len 1))
+         (v2-asm-parse-int-digits text 1 len #f 0 0))
+        ((and (>= c0 48) (<= c0 57))
+         (v2-asm-parse-int-digits text 0 len #f 0 0))
+        (else #f)))))
+
+(define (v2-asm-parse-int-digits text index end negative? high low)
+  (if (>= index end)
+      (v2-asm-finish-int high low negative?)
+      (let ((code (string-byte-code text index)))
+        (if (and (>= code 48) (<= code 57))
+            (let* ((digit (- code 48))
+                   (low-full (+ (* low 10) digit))
+                   (carry (floor (/ low-full 4294967296)))
+                   (new-low (- low-full (* carry 4294967296)))
+                   (new-high (+ (* high 10) carry)))
+              (if (>= new-high 4294967296)
+                  (v2-asm-fail "integer literal out of range"
+                               v2-asm-current-line)
+                  (v2-asm-parse-int-digits
+                    text (+ index 1) end negative? new-high new-low)))
+            #f))))
+
+(define (v2-asm-finish-int high low negative?)
+  (if negative?
+      (if (or (> high 2147483648)
+              (and (= high 2147483648) (> low 0)))
+          (v2-asm-fail "integer literal out of range" v2-asm-current-line)
+          (if (and (= high 0) (= low 0))
+              0
+              (if (= low 0)
+                  (list 'v2-asm-i64 (- 4294967296 high) 0)
+                  (list 'v2-asm-i64 (- 4294967295 high)
+                        (- 4294967296 low)))))
+      (if (= high 0)
+          low
+          (list 'v2-asm-i64 high low))))
+
+(define (v2-asm-int-bytes64 value)
+  (if (v2-asm-wide-int? value)
+      (append (v2-asm-le-bytes (nth 2 value) 4)
+              (v2-asm-le-bytes (nth 1 value) 4))
+      (v2-asm-le-bytes value 8)))
+
 (define (v2-asm-zero-list count)
   (if (<= count 0)
       nil
       (cons 0 (v2-asm-zero-list (- count 1)))))
 
 (define (v2-asm-check-imm-range value low high message)
-  (if (or (< value low) (> value high))
-      (v2-asm-fail message v2-asm-current-line)))
+  (if (v2-asm-wide-int? value)
+      (v2-asm-fail message v2-asm-current-line)
+      (if (or (< value low) (> value high))
+          (v2-asm-fail message v2-asm-current-line))))
 
 (define (v2-asm-low3 code)
   (if (>= code 8) (- code 8) code))
@@ -220,13 +287,17 @@
       (else (v2-asm-fail "unknown assembler section" v2-asm-current-line)))))
 
 (define (v2-asm-emit-u8 value)
-  (v2-asm-emit-bytes (list (v2-asm-mod value 256))))
+  (if (v2-asm-wide-int? value)
+      (v2-asm-fail "byte value out of range" v2-asm-current-line)
+      (v2-asm-emit-bytes (list (v2-asm-mod value 256)))))
 
 (define (v2-asm-emit-u32 value)
-  (v2-asm-emit-bytes (v2-asm-le-bytes value 4)))
+  (if (v2-asm-wide-int? value)
+      (v2-asm-fail "imm32 value out of range" v2-asm-current-line)
+      (v2-asm-emit-bytes (v2-asm-le-bytes value 4))))
 
 (define (v2-asm-emit-u64 value)
-  (v2-asm-emit-bytes (v2-asm-le-bytes value 8)))
+  (v2-asm-emit-bytes (v2-asm-int-bytes64 value)))
 
 (define (v2-asm-add-label name)
   (set! v2-asm-labels
@@ -426,7 +497,7 @@
            (if reg
                reg
                (if (v2-asm-numeric-start? s)
-                   (let ((number (string->number s)))
+                   (let ((number (v2-asm-parse-int s)))
                      (if number
                          (list 'imm number)
                          (list 'label s)))
@@ -462,8 +533,8 @@
                (v2-asm-fail "dangling - in memory operand" v2-asm-current-line)
                (let ((arg (car rest)))
                  (if (v2-asm-numeric-start? arg)
-                     (let ((number (string->number arg)))
-                       (if number
+                     (let ((number (v2-asm-parse-int arg)))
+                       (if (and number (not (v2-asm-wide-int? number)))
                            (v2-asm-parse-memory-terms
                              (cdr rest) size base index scale
                              (- disp number) rip label)
@@ -481,9 +552,10 @@
                         (reg (v2-asm-register-lookup left))
                         (scale-value
                           (if (v2-asm-numeric-start? right)
-                              (string->number right)
+                              (v2-asm-parse-int right)
                               #f)))
-                   (if (or (not reg) (not scale-value) index)
+                   (if (or (not reg) (not scale-value)
+                           (v2-asm-wide-int? scale-value) index)
                        (v2-asm-fail
                          (string-append "bad scaled index: " token)
                          v2-asm-current-line)
@@ -511,10 +583,14 @@
                             rest size base index scale disp #t label)))
                      (else
                       (if (v2-asm-numeric-start? token)
-                         (let ((number (string->number token)))
+                         (let ((number (v2-asm-parse-int token)))
                            (if number
-                               (v2-asm-parse-memory-terms
-                                 rest size base index scale (+ disp number) rip label)
+                               (if (v2-asm-wide-int? number)
+                                   (v2-asm-fail "memory displacement out of range"
+                                                v2-asm-current-line)
+                                   (v2-asm-parse-memory-terms
+                                     rest size base index scale
+                                     (+ disp number) rip label))
                                (if label
                                    (v2-asm-fail "multiple labels in memory operand"
                                                 v2-asm-current-line)
@@ -618,7 +694,7 @@
   (cond
     ((= size 8) (list (v2-asm-mod value 256)))
     ((= size 32) (v2-asm-le-bytes value 4))
-    ((= size 64) (v2-asm-le-bytes value 8))
+    ((= size 64) (v2-asm-int-bytes64 value))
     (else (v2-asm-le-bytes value 4))))
 
 ; --------------------------------------------------------------- parsing
@@ -687,17 +763,17 @@
                (string-append "unknown section: " text)
                v2-asm-current-line))))
     ((equal? head ".align")
-     (let ((value (string->number (v2-asm-trim text))))
-       (if (not value)
+     (let ((value (v2-asm-parse-int (v2-asm-trim text))))
+       (if (or (not value) (v2-asm-wide-int? value))
            (v2-asm-fail "bad .align value" v2-asm-current-line)
            (v2-asm-align value))))
     ((equal? head ".skip")
-     (let ((value (string->number (v2-asm-trim text))))
-       (if (not value)
+     (let ((value (v2-asm-parse-int (v2-asm-trim text))))
+       (if (or (not value) (v2-asm-wide-int? value))
            (v2-asm-fail "bad .skip value" v2-asm-current-line)
            (v2-asm-skip value))))
     ((equal? head ".quad")
-     (let ((value (string->number (v2-asm-trim text))))
+     (let ((value (v2-asm-parse-int (v2-asm-trim text))))
        (if (not value)
            (v2-asm-fail "bad .quad value" v2-asm-current-line)
            (v2-asm-emit-u64 value))))
@@ -710,8 +786,8 @@
 (define (v2-asm-emit-byte-list tokens)
   (if (null? tokens)
       #t
-      (let ((value (string->number (car tokens))))
-        (if (not value)
+      (let ((value (v2-asm-parse-int (car tokens))))
+        (if (or (not value) (v2-asm-wide-int? value))
             (v2-asm-fail
               (string-append "bad .byte value: " (car tokens))
               v2-asm-current-line)
@@ -829,7 +905,7 @@
            ((= size 64)
             (v2-asm-emit-rex #t #f #f (v2-asm-ext code) #f)
             (v2-asm-emit-u8 (+ 184 (v2-asm-low3 code)))
-            (v2-asm-emit-bytes (v2-asm-le-bytes value 8)))
+            (v2-asm-emit-bytes (v2-asm-int-bytes64 value)))
            ((= size 32)
             (v2-asm-check-imm-range
               value -2147483648 4294967295 "mov imm32 out of range")
@@ -953,11 +1029,14 @@
        (let* ((size (v2-asm-op-size a))
               (code (v2-asm-op-code a))
               (value (nth 1 b)))
-         (if (= size 8)
-             (v2-asm-emit-reg-imm-instr
-               (list 128) 8 ext code (list (v2-asm-mod value 256)))
-             (v2-asm-emit-reg-imm-instr
-               (list 129) size ext code (v2-asm-le-bytes value 4)))))
+         (if (v2-asm-wide-int? value)
+             (v2-asm-fail "arithmetic immediate out of range"
+                          v2-asm-current-line)
+             (if (= size 8)
+                 (v2-asm-emit-reg-imm-instr
+                   (list 128) 8 ext code (list (v2-asm-mod value 256)))
+                 (v2-asm-emit-reg-imm-instr
+                   (list 129) size ext code (v2-asm-le-bytes value 4))))))
       ((and (v2-asm-op-reg? a) (v2-asm-op-mem? b))
        (let ((size (v2-asm-op-size a)))
          (v2-asm-emit-mem-instr
@@ -974,13 +1053,16 @@
          (if (not size)
              (v2-asm-fail "memory arithmetic immediate requires size prefix"
                           v2-asm-current-line)
-             (if (= size 8)
-                 (begin
-                   (v2-asm-emit-mem-instr (list 128) 8 ext a)
-                   (v2-asm-emit-u8 value))
-                 (begin
-                   (v2-asm-emit-mem-instr (list 129) 64 ext a)
-                   (v2-asm-emit-u32 value))))))
+             (if (v2-asm-wide-int? value)
+                 (v2-asm-fail "arithmetic immediate out of range"
+                              v2-asm-current-line)
+                 (if (= size 8)
+                     (begin
+                       (v2-asm-emit-mem-instr (list 128) 8 ext a)
+                       (v2-asm-emit-u8 value))
+                     (begin
+                       (v2-asm-emit-mem-instr (list 129) 64 ext a)
+                       (v2-asm-emit-u32 value)))))))
       (else
        (v2-asm-fail "unsupported arithmetic operand combination"
                     v2-asm-current-line)))))
@@ -998,13 +1080,16 @@
        (let ((size (v2-asm-op-size a))
              (code (v2-asm-op-code a))
              (value (nth 1 b)))
-         (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code)
-                          (and (= size 8) (>= code 4) (< code 8)))
-         (v2-asm-emit-u8 (if (= size 8) 246 247))
-         (v2-asm-emit-u8 (+ 192 (* 8 0) (v2-asm-low3 code)))
-         (if (= size 8)
-             (v2-asm-emit-u8 value)
-             (v2-asm-emit-u32 value))))
+         (if (v2-asm-wide-int? value)
+             (v2-asm-fail "test immediate out of range" v2-asm-current-line)
+             (begin
+               (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code)
+                                (and (= size 8) (>= code 4) (< code 8)))
+               (v2-asm-emit-u8 (if (= size 8) 246 247))
+               (v2-asm-emit-u8 (+ 192 (* 8 0) (v2-asm-low3 code)))
+               (if (= size 8)
+                   (v2-asm-emit-u8 value)
+                   (v2-asm-emit-u32 value))))))
       ((and (v2-asm-op-reg? a) (v2-asm-op-mem? b))
        (let ((size (v2-asm-op-size a)))
          (v2-asm-emit-mem-instr
@@ -1021,13 +1106,16 @@
          (if (not size)
              (v2-asm-fail "test memory immediate requires size prefix"
                           v2-asm-current-line)
-             (if (= size 8)
-                 (begin
-                   (v2-asm-emit-mem-instr (list 246) 8 0 a)
-                   (v2-asm-emit-u8 value))
-                 (begin
-                   (v2-asm-emit-mem-instr (list 247) 64 0 a)
-                   (v2-asm-emit-u32 value))))))
+             (if (v2-asm-wide-int? value)
+                 (v2-asm-fail "test immediate out of range"
+                              v2-asm-current-line)
+                 (if (= size 8)
+                     (begin
+                       (v2-asm-emit-mem-instr (list 246) 8 0 a)
+                       (v2-asm-emit-u8 value))
+                     (begin
+                       (v2-asm-emit-mem-instr (list 247) 64 0 a)
+                       (v2-asm-emit-u32 value)))))))
       (else
        (v2-asm-fail "unsupported test operand combination"
                     v2-asm-current-line)))))
@@ -1039,11 +1127,16 @@
         (v2-asm-fail "shift expects register, immediate"
                      v2-asm-current-line)
         (let ((size (v2-asm-op-size dst))
-              (code (v2-asm-op-code dst)))
-          (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code) #f)
-          (v2-asm-emit-u8 193)
-          (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code)))
-          (v2-asm-emit-u8 (nth 1 amount))))))
+              (code (v2-asm-op-code dst))
+              (value (nth 1 amount)))
+          (if (v2-asm-wide-int? value)
+              (v2-asm-fail "shift immediate out of range"
+                           v2-asm-current-line)
+              (begin
+                (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code) #f)
+                (v2-asm-emit-u8 193)
+                (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code)))
+                (v2-asm-emit-u8 value)))))))
 
 (define (v2-asm-encode-imul operands)
   (v2-asm-require-count operands 2 "imul")

@@ -76,8 +76,13 @@
                    "v2_global_0: .quad 3")
                    "missing static global slot")
 (v2-x86-test-check (v2-x86-test-line? simple-asm
-                   "v2_heap_base: .skip 33554432")
-                   "missing heap reservation")
+                   "v2_heap_base: .skip 8")
+                   "missing heap pointer slot")
+(v2-x86-test-check (v2-x86-test-line? simple-asm
+                   "v2_heap_end: .skip 8")
+                   "missing heap end slot")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "mov rax, 9")
+                   "missing mmap heap allocation")
 (v2-x86-test-check
   (equal? (string-byte-code simple-asm (- (string-byte-length simple-asm) 1))
           10)

@@ -57,6 +57,50 @@
   (equal? (nth 2 tiny-image) nil)
   "tiny assembly unexpectedly emitted fixups")
 
+; 64-bit immediate parsing at/past the 2^60-1 fixnum limit (host and native).
+(define i64-image-result
+  (v2-asm-assemble-result
+    ".text\n_start:\n mov rax, 1152921504606846976\n mov rcx, 9223372036854775807\n mov rdx, 18446744073709551615\n mov rbx, -9223372036854775808\n mov rsi, -1\n mov rdi, 1152921504606846975\n ret\n.data\nq1: .quad 1152921504606846976\nq2: .quad -9223372036854775808\nq3: .quad 18446744073709551615\nq4: .quad 1152921504606846975\n"
+    "i64.s"))
+(v2-elf-test-check (nth 0 i64-image-result)
+                   "64-bit immediate assembly failed")
+(define i64-image (nth 1 i64-image-result))
+(define i64-text (v2-elf-test-section-bytes i64-image "text"))
+(define i64-data (v2-elf-test-section-bytes i64-image "data"))
+(v2-elf-test-check
+  (equal? i64-text
+    (list 72 184 0 0 0 0 0 0 0 16
+          72 185 255 255 255 255 255 255 255 127
+          72 186 255 255 255 255 255 255 255 255
+          72 187 0 0 0 0 0 0 0 128
+          72 190 255 255 255 255 255 255 255 255
+          72 191 255 255 255 255 255 255 255 15
+          195))
+  "64-bit immediate text encoding mismatch")
+(v2-elf-test-check
+  (equal? i64-data
+    (list 0 0 0 0 0 0 0 16
+          0 0 0 0 0 0 0 128
+          255 255 255 255 255 255 255 255
+          255 255 255 255 255 255 255 15))
+  "64-bit .quad data encoding mismatch")
+(define i64-overflow-pos
+  (v2-asm-assemble-result
+    ".text\n_start:\n mov rax, 18446744073709551616\n" "i64_pos.s"))
+(v2-elf-test-check (not (nth 0 i64-overflow-pos))
+                   "positive 65-bit immediate was accepted")
+(v2-elf-test-check (equal? (nth 1 i64-overflow-pos)
+                           "integer literal out of range")
+                   "positive overflow error mismatch")
+(define i64-overflow-neg
+  (v2-asm-assemble-result
+    ".data\nq: .quad -9223372036854775809\n" "i64_neg.s"))
+(v2-elf-test-check (not (nth 0 i64-overflow-neg))
+                   "negative 64-bit overflow was accepted")
+(v2-elf-test-check (equal? (nth 1 i64-overflow-neg)
+                           "integer literal out of range")
+                   "negative overflow error mismatch")
+
 ; mov memory immediate range checking (imm32 sign-extended, imm8 byte).
 (define mov-imm-ok
   (v2-asm-assemble-result
