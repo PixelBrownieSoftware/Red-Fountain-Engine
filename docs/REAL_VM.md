@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 11)
+  (version 12)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -103,6 +103,12 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 73 | `(hostcall name argc)` | `a=argc`, `b:c=const` | call host binding with `r0`..`rN-1` args, result `r0` |
 | 74 | `(setargc argc)` | `a=argc` | set current call argument count for `call`/`callr` |
 | 75 | `(restlist Rd start)` | `a=Rd`, `b=start` | build list from argument registers `rStart`..`r(argc-1)` into Rd |
+| 76 | `(mkvalues argc)` | `a=argc` | pop argc stack values into r0 as multiple values |
+| 77 | `(valueslist Rd Rv)` | `a=Rd`, `b=Rv` | convert multiple-values object (or single value) to value list |
+| 78 | `(call-list Rf Rargs)` | `a=Rf`, `b=Rargs` | call closure Rf with proper argument list Rargs |
+| 79 | `(catch handler)` | next word handler | pop tag/thunk, install handler and call thunk |
+| 80 | `(catch-pop)` | — | remove top active catch handler |
+| 81 | `(throw Rtag Rvalue)` | `a=Rtag`, `b=Rvalue` | unwind to nearest catch with matching tag |
 
 Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
 closure calls; version 4 added `eq`/`equal`; version 5 added strings/lists
@@ -110,8 +116,9 @@ operations; version 6 added runtime meta operations; version 7 added UTF-8 and
 predicate helpers; version 8 added unary numeric math ops; version 9 added
 file/source reading for the self-hosting bootstrap driver; version 10 added
 direct/indirect tail calls and the host-call bridge; version 11 added argument
-count/rest-list support for variadic compiled functions. Older binaries reject
-new bytecode cleanly as an unsupported version. After rebuilding the C
+count/rest-list support for variadic compiled functions; version 12 added
+multiple values, call-with-list, catch/throw and try-eval support. Older
+binaries reject new bytecode cleanly as an unsupported version. After rebuilding the C
 VM, close and relaunch any running launcher/game process — hot reload replaces
 REAL files, not the running C VM.
 
@@ -401,10 +408,26 @@ Calling convention:
   `if`/`cond`/`let`/`let*`/`letrec`/`begin`/`and`/`or`/`when`/`unless`, so
   direct/indirect self-recursion and mutual recursion run at constant
   call-stack depth.
+- Multiple values are supported with `values` and `call-with-values`: `values`
+  packs multiple results into a `__multiple-values` entity (single value passes
+  through), `valueslist` unpacks it, and `call-list` invokes a consumer closure
+  with the unpacked argument list. `let-values` is lowered by the compiler to
+  nested `call-with-values` forms.
+- `catch`, `catch-result`, and `throw` use a VM catch stack that saves tag,
+  handler target, call/frame/data-stack depths, and callee-saved registers.
+  `throw` matches tags structurally, unwinds to the matching handler, restores
+  saved registers/frame state, and resumes at the handler label with the thrown
+  value in `r0`; unmatched throws fail as a VM error. `try-eval` and
+  `try-eval-global` compile as host-call bindings to the C evaluator's dynamic
+  evaluation fallback.
 - Host bindings can be called directly with `(declare-host name arity)` at
   top level (ordinary source calls such as `(write-to-string x)` then compile
   to `hostcall`), or explicitly with the `(host-call name arg...)` special
-  form. The compiler checks declared arity, evaluates arguments into
+  form. If a call name is not a compiled function/builtin, the compiler lazily
+  inspects the active host environment's `(bindings)` list and resolves any
+  matching host binding as a wildcard-arity host call; entity host bindings
+  (`entity-create`, `entity-get`, `entity-set`) pass opaque REAL entity values
+  through VM registers unchanged. The compiler checks declared arity, evaluates arguments into
   `r0`..`r(N-1)` (with callee-saved register preservation around >3-argument
   calls), and emits `hostcall name N`; the name is stored as a bytecode
   constant. The VM looks up `name` in the active host environment, requires a
@@ -447,11 +470,18 @@ local-slot register allocation with spilling, temporary-move coalescing into
 adjacent operations, full direct/indirect tail-call lowering with constant-depth
 recursion, a host-call binding bridge with top-level `declare-host`
 declarations, and multi-file compilation via
-`rxc-compile-files` (reads and combines source files in order) plus
-manifest-aware `rxc-compile-project` (prepends the standard
-`examples/lib/prelude.real`, reads `manifest.real` `files`/`entry` paths
-relative to the manifest directory and compiles them in order). Parameter
-destructuring, `&rest`, and `letrec*` are covered by compiler tests. `tests/real_selfhost_test.real` compiles the
+`rxc-compile-files` (reads and combines source files in order, recursively
+expanding top-level `(load-file "path")`/`(require "path")` forms with
+path-deduplication) plus manifest-aware `rxc-compile-project` (loads the
+standard `examples/lib/prelude.real` and `examples/lib/real_macros.real` into
+the same seen set, reads `manifest.real` `files`/`entry` paths relative to the
+manifest directory and compiles them in order). `compiler/real_build.real`
+provides `rb-build-project-bytecode`, `rb-build-project-file`,
+`rb-write-bytecode`, `rb-load-bytecode`, and `rb-run-bytecode-file` to compile
+and serialize/restore `rvm-code` project artifacts with `write-data`/`read-all`. Parameter destructuring, `&rest`, `letrec*`, multiple
+values, conditions/catch/throw, `try-eval`, and prelude macros (`do`,
+`restart-case`, `guard`, `let-values`) are covered by tests. Procedural macro
+helpers can call top-level REAL functions during macro expansion. `tests/real_selfhost_test.real` compiles the
 compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
 executes stage-1-compiled simple and recursive programs, and additionally
 compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
@@ -459,9 +489,9 @@ self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
-future compiler work is values/condition runtime features, explicit loop
-syntax/induction optimizations, launcher/runtime cutover to compiled projects,
-broader compiled engine/API coverage, cross-block constant propagation, richer
-diagnostics and further VM/runtime performance tuning.
+future compiler work is explicit loop syntax/induction optimizations,
+compiled world hook/launcher cutover and hot reload, broader compiled
+engine/API coverage, cross-block constant propagation, richer diagnostics and
+further VM/runtime performance tuning.
 Keep opcode numbers and encoding versioned; add instructions only when
 exercised by tests.

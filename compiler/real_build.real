@@ -1,0 +1,20 @@
+; Project build/cache helpers for compiled REAL projects.
+; Requires compiler/rvasm.real and compiler/real_expr_compiler.real.
+(load-file "compiler/rvasm.real")
+(load-file "compiler/real_expr_compiler.real")
+
+(define (rb-build-project-bytecode manifest-path)
+  (rvasm-assemble (rxc-compile-project manifest-path)))
+
+(define (rb-write-bytecode path bytecode)
+  (file-write path (write-data bytecode))
+  path)
+
+(define (rb-build-project-file manifest-path output-path)
+  (rb-write-bytecode output-path (rb-build-project-bytecode manifest-path)))
+
+(define (rb-load-bytecode path)
+  (car (read-all (file-read path))))
+
+(define (rb-run-bytecode-file path)
+  (rvm-run-silent (rb-load-bytecode path)))

@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 11
+#define RVM_VERSION 12
 
 enum {
     RVM_OP_HALT = 0,
@@ -86,6 +86,12 @@ enum {
     RVM_OP_HOSTCALL = 73,
     RVM_OP_SETARGC = 74,
     RVM_OP_RESTLIST = 75,
+    RVM_OP_MKVALUES = 76,
+    RVM_OP_VALUESLIST = 77,
+    RVM_OP_CALLLIST = 78,
+    RVM_OP_CATCH = 79,
+    RVM_OP_CATCHPOP = 80,
+    RVM_OP_THROW = 81,
 };
 
 typedef struct {
@@ -115,6 +121,23 @@ typedef struct {
 } VmFrames;
 
 typedef struct {
+    lisp_value *tag;
+    lisp_value *saved_regs[RVM_REGISTER_COUNT];
+    uint32_t handler_ip;
+    size_t data_count;
+    size_t frames_count;
+    size_t fp;
+    size_t call_count;
+    unsigned argc;
+} VmCatch;
+
+typedef struct {
+    VmCatch *values;
+    size_t count;
+    size_t capacity;
+} VmCatches;
+
+typedef struct {
     lisp_value *program;
     uint32_t *words;
     size_t word_count;
@@ -127,6 +150,7 @@ typedef struct {
     VmStack data_stack;
     VmCallStack call_stack;
     VmFrames frames;
+    VmCatches catches;
     size_t fp;
     lisp_value **output_values;
     size_t output_count;
@@ -343,6 +367,31 @@ static bool vm_call_pop(VmCallStack *stack, uint32_t *return_ip) {
     return true;
 }
 
+static void vm_catch_release(VmCatch *record) {
+    if (!record) return;
+    if (record->tag && record->tag->type != LISP_NIL) {
+        lisp_release(&record->tag);
+    }
+    record->tag = lisp_nil();
+    for (size_t i = 0; i < RVM_REGISTER_COUNT; i++) {
+        if (record->saved_regs[i] && record->saved_regs[i]->type != LISP_NIL)
+            lisp_release(&record->saved_regs[i]);
+        record->saved_regs[i] = lisp_nil();
+    }
+}
+
+static bool vm_catch_push(VmCatches *catches, const VmCatch *record) {
+    if (catches->count >= catches->capacity) {
+        size_t next = catches->capacity ? catches->capacity * 2 : 16;
+        VmCatch *grown = realloc(catches->values, next * sizeof(VmCatch));
+        if (!grown) return false;
+        catches->values = grown;
+        catches->capacity = next;
+    }
+    catches->values[catches->count++] = *record;
+    return true;
+}
+
 static bool vm_scalar_equal(lisp_value *left, lisp_value *right) {
     if (!left || !right || left->type != right->type) return false;
     switch (left->type) {
@@ -507,6 +556,9 @@ static void vm_machine_release_state(VmMachine *m) {
     free(m->call_stack.tail_saved);
     free(m->call_stack.tail_active);
     free(m->call_stack.values);
+    for (size_t i = 0; i < m->catches.count; i++)
+        vm_catch_release(&m->catches.values[i]);
+    free(m->catches.values);
     free(m->frames.values);
     for (size_t i = 0; i < m->output_count; i++) {
         if (m->output_values[i] && m->output_values[i]->type != LISP_NIL)
@@ -516,6 +568,7 @@ static void vm_machine_release_state(VmMachine *m) {
     m->data_stack = (VmStack){0};
     m->call_stack = (VmCallStack){0};
     m->frames = (VmFrames){0};
+    m->catches = (VmCatches){0};
     m->output_values = NULL;
     m->output_count = 0;
     m->output_capacity = 0;
@@ -1465,6 +1518,218 @@ static bool vm_step(VmMachine *m) {
             lisp_gc_resume();
             vm_set_value(&m->registers[a], forms ? forms : lisp_nil());
             if (forms && forms->type != LISP_NIL) lisp_release(&forms);
+        }
+    } else if (op == RVM_OP_MKVALUES) {
+        unsigned argc = a;
+        if (m->data_stack.count < argc) {
+            vm_set_error(m, "rvm: mkvalues stack underflow");
+            ok = false;
+        } else if (argc == 1) {
+            lisp_value *value = m->data_stack.values[--m->data_stack.count];
+            m->data_stack.values[m->data_stack.count] = lisp_nil();
+            vm_set_value(&m->registers[0], value);
+            lisp_release(&value);
+        } else {
+            lisp_value *list = lisp_nil();
+            for (unsigned i = 0; i < argc; i++) {
+                lisp_value *value = m->data_stack.values[--m->data_stack.count];
+                m->data_stack.values[m->data_stack.count] = lisp_nil();
+                lisp_value *node = lisp_cons(value, list);
+                lisp_release(&value);
+                lisp_release(&list);
+                list = node;
+            }
+            lisp_entity *entity = lisp_entity_create("__multiple-values");
+            if (!entity) {
+                lisp_release(&list);
+                vm_set_error(m, "rvm: out of memory creating values");
+                ok = false;
+            } else {
+                lisp_entity_set(entity, "values", list);
+                lisp_value *wrapped = lisp_entity_value(entity);
+                lisp_entity_release(&entity);
+                lisp_release(&list);
+                vm_set_value(&m->registers[0], wrapped);
+                lisp_release(&wrapped);
+            }
+        }
+    } else if (op == RVM_OP_VALUESLIST) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *value = m->registers[b];
+            if (value && value->type == LISP_ENTITY &&
+                value->data.entity &&
+                strcmp(value->data.entity->name, "__multiple-values") == 0) {
+                lisp_value *values = lisp_entity_get(value->data.entity, "values");
+                vm_set_value(&m->registers[a], values ? values : lisp_nil());
+            } else {
+                lisp_value *node = lisp_cons(value ? value : lisp_nil(), lisp_nil());
+                vm_set_value(&m->registers[a], node);
+                lisp_release(&node);
+            }
+        }
+    } else if (op == RVM_OP_CALLLIST) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *closure = m->registers[a];
+            lisp_value *args_list = m->registers[b];
+            lisp_value *captures = lisp_nil();
+            uint32_t target = 0;
+            if (!vm_closure_parts(closure, &captures, &target)) {
+                vm_set_error(m, "rvm: call-list expects a closure");
+                ok = false;
+            } else if (!vm_proper_list_p(args_list)) {
+                vm_set_error(m, "rvm: call-list expects a proper argument list");
+                ok = false;
+            } else {
+                int argc = vm_list_length(args_list);
+                if (argc < 0 || argc > RVM_REGISTER_COUNT) {
+                    vm_set_error(m, "rvm: call-list argument count out of range");
+                    ok = false;
+                } else if (target >= m->word_count) {
+                    vm_set_error(m, "rvm: closure target out of range");
+                    ok = false;
+                } else {
+                    args_list = lisp_retain(args_list);
+                    if (!vm_call_push(&m->call_stack, (uint32_t)m->ip, closure)) {
+                        lisp_release(&args_list);
+                        vm_set_error(m, "rvm: out of memory growing call stack");
+                        ok = false;
+                    } else {
+                        vm_tail_save_registers(m);
+                        unsigned index = 0;
+                        lisp_value *cursor = args_list;
+                        while (cursor && cursor->type == LISP_CONS) {
+                            vm_set_value(&m->registers[index], cursor->data.cons.car);
+                            index++;
+                            cursor = cursor->data.cons.cdr;
+                        }
+                        m->argc = (unsigned)argc;
+                        m->ip = target;
+                        lisp_release(&args_list);
+                    }
+                }
+            }
+        }
+    } else if (op == RVM_OP_CATCH) {
+        if (m->ip >= m->word_count) {
+            vm_set_error(m, "rvm: catch missing handler target");
+            ok = false;
+        } else {
+            uint32_t handler = m->words[m->ip++];
+            if (handler >= m->word_count) {
+                vm_set_error(m, "rvm: catch handler out of range");
+                ok = false;
+            } else if (m->data_stack.count < 2) {
+                vm_set_error(m, "rvm: catch requires tag and thunk on stack");
+                ok = false;
+            } else {
+                lisp_value *closure = m->data_stack.values[--m->data_stack.count];
+                m->data_stack.values[m->data_stack.count] = lisp_nil();
+                lisp_value *tag = m->data_stack.values[--m->data_stack.count];
+                m->data_stack.values[m->data_stack.count] = lisp_nil();
+                lisp_value *captures = lisp_nil();
+                uint32_t target = 0;
+                if (!vm_closure_parts(closure, &captures, &target)) {
+                    lisp_release(&closure);
+                    lisp_release(&tag);
+                    vm_set_error(m, "rvm: catch expects a closure thunk");
+                    ok = false;
+                } else if (target >= m->word_count) {
+                    lisp_release(&closure);
+                    lisp_release(&tag);
+                    vm_set_error(m, "rvm: closure target out of range");
+                    ok = false;
+                } else {
+                    VmCatch record;
+                    memset(&record, 0, sizeof(record));
+                    record.tag = tag;
+                    for (size_t i = 0; i < RVM_REGISTER_COUNT; i++)
+                        record.saved_regs[i] = lisp_retain(m->registers[i]);
+                    record.handler_ip = handler;
+                    record.data_count = m->data_stack.count;
+                    record.frames_count = m->frames.count;
+                    record.fp = m->fp;
+                    record.call_count = m->call_stack.count;
+                    record.argc = m->argc;
+                    if (!vm_catch_push(&m->catches, &record)) {
+                        vm_catch_release(&record);
+                        lisp_release(&closure);
+                        vm_set_error(m, "rvm: out of memory growing catch stack");
+                        ok = false;
+                    } else if (!vm_call_push(&m->call_stack, (uint32_t)m->ip, closure)) {
+                        VmCatch dropped = m->catches.values[--m->catches.count];
+                        vm_catch_release(&dropped);
+                        lisp_release(&closure);
+                        vm_set_error(m, "rvm: out of memory growing call stack");
+                        ok = false;
+                    } else {
+                        m->argc = 0;
+                        m->ip = target;
+                        lisp_release(&closure);
+                    }
+                }
+            }
+        }
+    } else if (op == RVM_OP_CATCHPOP) {
+        if (m->catches.count == 0) {
+            vm_set_error(m, "rvm: catch-pop without active catch");
+            ok = false;
+        } else {
+            VmCatch record = m->catches.values[--m->catches.count];
+            vm_catch_release(&record);
+        }
+    } else if (op == RVM_OP_THROW) {
+        if (a >= RVM_REGISTER_COUNT || b >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else {
+            lisp_value *tag = m->registers[a];
+            size_t match = m->catches.count;
+            for (size_t i = m->catches.count; i > 0; i--) {
+                if (vm_data_equal(tag, m->catches.values[i - 1].tag)) {
+                    match = i - 1;
+                    break;
+                }
+            }
+            if (match == m->catches.count) {
+                vm_set_error(m, "rvm: uncaught thrown condition");
+                ok = false;
+            } else {
+                lisp_value *thrown = lisp_retain(m->registers[b] ? m->registers[b] : lisp_nil());
+                VmCatch record = m->catches.values[match];
+                for (size_t i = m->catches.count; i > match + 1; i--)
+                    vm_catch_release(&m->catches.values[i - 1]);
+                m->catches.count = match;
+                while (m->call_stack.count > record.call_count) {
+                    uint32_t ignored_ip = 0;
+                    vm_call_pop(&m->call_stack, &ignored_ip);
+                }
+                m->frames.count = record.frames_count;
+                m->fp = record.fp;
+                while (m->data_stack.count > record.data_count) {
+                    lisp_value *value = m->data_stack.values[--m->data_stack.count];
+                    m->data_stack.values[m->data_stack.count] = lisp_nil();
+                    if (value && value->type != LISP_NIL) lisp_release(&value);
+                }
+                for (size_t i = 0; i < RVM_REGISTER_COUNT; i++) {
+                    vm_set_value(&m->registers[i], record.saved_regs[i]);
+                    if (record.saved_regs[i] && record.saved_regs[i]->type != LISP_NIL)
+                        lisp_release(&record.saved_regs[i]);
+                    record.saved_regs[i] = lisp_nil();
+                }
+                if (record.tag && record.tag->type != LISP_NIL)
+                    lisp_release(&record.tag);
+                record.tag = lisp_nil();
+                m->argc = record.argc;
+                vm_set_value(&m->registers[0], thrown);
+                lisp_release(&thrown);
+                m->ip = record.handler_ip;
+            }
         }
     } else if (op == RVM_OP_SETARGC) {
         if (a > RVM_REGISTER_COUNT) {

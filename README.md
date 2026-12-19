@@ -71,7 +71,7 @@ Run from the engine repository root so engine-relative `load-file` paths and
 
 RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 
-- `arbiter/src/real_vm.c` — the stage-0 register VM executing bytecode version 11
+- `arbiter/src/real_vm.c` — the stage-0 register VM executing bytecode version 12
 - `compiler/real_expr_compiler.real` — the REAL compiler (written in REAL)
 - `compiler/rvasm.real` — the REAL assembler (written in REAL), producing
   `rvm-code` bytecode from textual VM assembly
@@ -81,10 +81,14 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 
 The compiler supports a growing subset of REAL: functions, recursion,
 destructuring/`&rest` parameters, `let`/`let*`/`letrec`/`letrec*`, closures/cells,
-strings/lists, standard prelude functions in compiled projects, `map`/`filter`,
+strings/lists, multiple values (`values`/`call-with-values`/`let-values`),
+conditions (`catch`/`catch-result`/`throw`), `try-eval`, standard prelude and
+macro definitions in compiled projects, `map`/`filter`,
 quasiquote, procedural macros, hygienic `syntax-rules` macros, full
-direct/indirect tail-call lowering, host-call bindings (`declare-host`/`host-call`),
-multi-file and manifest project compilation (`rxc-compile-files`,
+direct/indirect tail-call lowering, host-call bindings (`declare-host`/`host-call`)
+with lazy host-environment auto-discovery and opaque entity values, recursive
+top-level `load-file`/`require` loading, bytecode artifact build/load helpers
+(`compiler/real_build.real`), multi-file and manifest project compilation (`rxc-compile-files`,
 `rxc-compile-project`), compile-time source locations, constant folding,
 dead-write elimination, register allocation with spilling, and register move
 coalescing.

@@ -1,0 +1,17 @@
+; Compiled project bytecode artifact build/load/run test.
+(load-file "compiler/real_build.real")
+
+(define (rb-test-check condition message)
+  (if condition #t (error message)))
+
+(define artifact-path "/tmp/opencode/compiled-world-test.rvm")
+(rb-build-project-file "tests/fixtures/compiler-world/manifest.real" artifact-path)
+(rb-test-check (file-exists? artifact-path)
+               "Compiled project artifact was not written")
+(rb-test-check
+  (equal? (rb-run-bytecode-file artifact-path)
+          (list 42 5050 5 8 15 8 42 9))
+  "Compiled project artifact produced wrong output")
+(file-delete artifact-path)
+
+(define (update) nil)

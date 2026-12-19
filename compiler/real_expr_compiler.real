@@ -58,6 +58,7 @@
 (define rxc-hyg-alias-map nil)
 (define rxc-hyg-source-map nil)
 (define rxc-syntax-current-env nil)
+(define rxc-macro-functions nil)
 
 (define (rxc-hyg-keyword? name)
   (or (equal? name 'quote) (equal? name 'quasiquote)
@@ -71,6 +72,8 @@
       (equal? name 'define-macro) (equal? name 'defmacro)
       (equal? name 'define-syntax) (equal? name 'syntax-rules)
       (equal? name 'host-call) (equal? name 'declare-host)
+      (equal? name 'catch) (equal? name 'catch-result)
+      (equal? name 'let-values)
       (equal? name '+) (equal? name '-) (equal? name '*) (equal? name '/)
       (equal? name '=) (equal? name 'equal?) (equal? name '<)
       (equal? name '<=) (equal? name '>) (equal? name '>=)))
@@ -200,6 +203,30 @@
       (if (equal? name (nth 2 (car macros)))
           (car macros)
           (rxc-macro-find name (cdr macros)))))
+
+(define (rxc-macro-fn-find name functions)
+  (if (null? functions)
+      nil
+      (if (equal? name (car (car functions)))
+          (car functions)
+          (rxc-macro-fn-find name (cdr functions)))))
+
+(define (rxc-collect-macro-functions forms functions)
+  (if (null? forms)
+      functions
+      (let ((form (car forms)))
+        (if (and (pair? form) (equal? (car form) 'define)
+                 (pair? (cdr form)) (pair? (nth 1 form)))
+            (let ((signature (nth 1 form)))
+              (if (and (symbol? (car signature))
+                       (rxc-valid-params? (cdr signature))
+                       (pair? (cdr (cdr form))))
+                  (rxc-collect-macro-functions (cdr forms)
+                    (cons (list (car signature) (cdr signature)
+                                (cdr (cdr form)))
+                          functions))
+                  (rxc-collect-macro-functions (cdr forms) functions)))
+            (rxc-collect-macro-functions (cdr forms) functions)))))
 
 (define (rxc-macro-env-lookup name env)
   (if (null? env)
@@ -375,13 +402,24 @@
     (else (rxc-error (string-append "unknown macro function: "
                                     (write-to-string name))))))
 
+(define (rxc-macro-call-top name args macros depth)
+  (let ((fn (rxc-macro-fn-find name rxc-macro-functions)))
+    (if (null? fn)
+        (rxc-error (string-append "unknown macro function: "
+                                  (write-to-string name)))
+        (let ((env (rxc-macro-bind-params (nth 1 fn) args)))
+          (rxc-macro-eval-seq (nth 2 fn) env macros (+ depth 1))))))
+
 (define (rxc-macro-call proc args macros depth)
-  (if (and (pair? proc) (equal? (car proc) 'rxc-macro-closure))
-      (let ((env (rxc-macro-bind-params (nth 1 proc) args)))
-        (let ((closure-env (nth 3 proc)))
-          (rxc-macro-eval-seq (nth 2 proc)
-            (append env closure-env) macros (+ depth 1))))
-      (rxc-error "macro value is not callable")))
+  (cond
+    ((and (pair? proc) (equal? (car proc) 'rxc-macro-closure))
+     (let ((env (rxc-macro-bind-params (nth 1 proc) args)))
+       (let ((closure-env (nth 3 proc)))
+         (rxc-macro-eval-seq (nth 2 proc)
+           (append env closure-env) macros (+ depth 1)))))
+    ((and (pair? proc) (equal? (car proc) 'rxc-macro-topfn))
+     (rxc-macro-call-top (nth 1 proc) args macros depth))
+    (else (rxc-error "macro value is not callable"))))
 
 (define (rxc-macro-eval expr env macros depth)
   (if (> depth 500)
@@ -393,10 +431,12 @@
         ((equal? expr nil) nil)
         ((symbol? expr)
          (let ((binding (rxc-macro-env-lookup expr env)))
-           (if (null? binding)
-               (rxc-error (string-append "unknown macro variable: "
-                                         (write-to-string expr)))
-               (nth 1 binding))))
+           (if (not (null? binding))
+               (nth 1 binding)
+               (if (not (null? (rxc-macro-fn-find expr rxc-macro-functions)))
+                   (list 'rxc-macro-topfn expr)
+                   (rxc-error (string-append "unknown macro variable: "
+                                             (write-to-string expr)))))))
         ((not (pair? expr))
          (rxc-error "unsupported macro expression"))
         ((equal? (car expr) 'quote)
@@ -439,9 +479,13 @@
                      (rxc-macro-call (nth 1 binding)
                                      (rxc-macro-eval-list (cdr expr) env macros depth)
                                      macros depth)
-                     (rxc-macro-apply-builtin
-                       op (rxc-macro-eval-list (cdr expr) env macros depth)
-                       env macros depth)))
+                     (if (not (null? (rxc-macro-fn-find op rxc-macro-functions)))
+                         (rxc-macro-call-top
+                           op (rxc-macro-eval-list (cdr expr) env macros depth)
+                           macros depth)
+                         (rxc-macro-apply-builtin
+                           op (rxc-macro-eval-list (cdr expr) env macros depth)
+                           env macros depth))))
                (rxc-macro-call
                  (rxc-macro-eval op env macros depth)
                  (rxc-macro-eval-list (cdr expr) env macros depth)
@@ -532,6 +576,35 @@
         (if (and (pair? binding) (symbol? (car binding)))
             (cons (car binding) (rxc-binding-names (cdr bindings)))
             (rxc-binding-names (cdr bindings))))))
+
+(define (rxc-let-values-pattern-names pattern)
+  (cond
+    ((symbol? pattern) (list pattern))
+    ((null? pattern) nil)
+    ((pair? pattern)
+     (append (rxc-let-values-pattern-names (car pattern))
+             (rxc-let-values-pattern-names (cdr pattern))))
+    (else nil)))
+
+(define (rxc-let-values-names bindings)
+  (if (null? bindings)
+      nil
+      (let ((binding (car bindings)))
+        (if (and (pair? binding) (= (length binding) 2))
+            (append (rxc-let-values-pattern-names (car binding))
+                    (rxc-let-values-names (cdr bindings)))
+            (rxc-let-values-names (cdr bindings))))))
+
+(define (rxc-expand-let-values-bindings bindings macros depth env)
+  (if (null? bindings)
+      nil
+      (let ((binding (car bindings)))
+        (if (and (pair? binding) (= (length binding) 2))
+            (cons (list (car binding)
+                        (rxc-expand-form (nth 1 binding) macros depth env))
+                  (rxc-expand-let-values-bindings (cdr bindings) macros depth env))
+            (cons binding
+                  (rxc-expand-let-values-bindings (cdr bindings) macros depth env))))))
 
 (define (rxc-expand-list forms macros depth env)
   (if (null? forms)
@@ -646,6 +719,14 @@
                     (env2 (append (rxc-binding-names bindings) env)))
                (cons (car form)
                      (cons (rxc-expand-bindings bindings macros depth env2)
+                           (rxc-expand-list (cdr (cdr form)) macros depth env2))))))
+        ((equal? (car form) 'let-values)
+         (if (< (length form) 3)
+             form
+             (let* ((bindings (nth 1 form))
+                    (env2 (append (rxc-let-values-names bindings) env)))
+               (cons 'let-values
+                     (cons (rxc-expand-let-values-bindings bindings macros depth env)
                            (rxc-expand-list (cdr (cdr form)) macros depth env2))))))
         ((equal? (car form) 'cond)
          (cons 'cond (rxc-expand-cond-clauses (cdr form) macros depth env)))
@@ -1034,6 +1115,26 @@
           (car hosts)
           (rxc-host-find name (cdr hosts)))))
 
+(define (rxc-host-arity-ok? host arity)
+  (or (< (nth 1 host) 0)
+      (= (nth 1 host) arity)))
+
+(define (rxc-host-table-from-names names acc)
+  (if (null? names)
+      (reverse acc)
+      (if (symbol? (car names))
+          (rxc-host-table-from-names (cdr names)
+            (cons (list (car names) -1) acc))
+          (rxc-host-table-from-names (cdr names) acc))))
+
+(define (rxc-auto-host-find name)
+  (if (not rxc-auto-hosts-loaded)
+      (begin
+        (set! rxc-auto-hosts (rxc-host-table-from-names (bindings) nil))
+        (set! rxc-auto-hosts-loaded #t)
+        nil))
+  (rxc-host-find name rxc-auto-hosts))
+
 (define (rxc-collect-hosts forms hosts)
   (if (null? forms)
       hosts
@@ -1193,7 +1294,8 @@
           #f
           (if (or (equal? (car expr) 'lambda)
                   (equal? (car expr) 'letrec)
-                  (equal? (car expr) 'letrec*))
+                  (equal? (car expr) 'letrec*)
+                  (equal? (car expr) 'let-values))
               #t
               (if (rxc-function-definition? expr)
                   #t
@@ -1522,6 +1624,8 @@
 
 (define rxc-globals nil)
 (define rxc-hosts nil)
+(define rxc-auto-hosts-loaded #f)
+(define rxc-auto-hosts nil)
 (define rxc-slot-cursor 0)
 (define rxc-lambda-code nil)
 (define rxc-box-locals #t)
@@ -1903,9 +2007,12 @@
                   builtin
                   (let ((host (rxc-host-find original rxc-hosts)))
                     (if (null? host)
-                        (rxc-error (string-append "unknown function: "
-                                                  (write-to-string original)))
-                        (if (= (length args) (nth 1 host))
+                        (let ((auto (rxc-auto-host-find original)))
+                          (if (null? auto)
+                              (rxc-error (string-append "unknown function: "
+                                                        (write-to-string original)))
+                              (rxc-emit-hostcall original args env functions)))
+                        (if (rxc-host-arity-ok? host (length args))
                             (rxc-emit-hostcall original args env functions)
                             (rxc-error (string-append "wrong argument count for host "
                                                       (write-to-string original))))))))))))
@@ -1925,9 +2032,12 @@
                             builtin
                             (let ((host (rxc-host-find head rxc-hosts)))
                               (if (null? host)
-                                  (rxc-error (string-append "unknown function: "
-                                                            (write-to-string head)))
-                                  (if (= (length args) (nth 1 host))
+                                  (let ((auto (rxc-auto-host-find head)))
+                                    (if (null? auto)
+                                        (rxc-error (string-append "unknown function: "
+                                                                  (write-to-string head)))
+                                        (rxc-emit-hostcall head args env functions)))
+                                  (if (rxc-host-arity-ok? host (length args))
                                       (rxc-emit-hostcall head args env functions)
                                       (rxc-error (string-append "wrong argument count for host "
                                                                 (write-to-string head))))))))))))
@@ -2126,7 +2236,8 @@
                 (or (equal? (car instr) 'jmp)
                     (equal? (car instr) 'halt)
                     (equal? (car instr) 'tailcall)
-                    (equal? (car instr) 'tailcallr)))
+                    (equal? (car instr) 'tailcallr)
+                    (equal? (car instr) 'throw)))
            (rxc-strip-dead-acc (cdr code) #t (cons instr acc)))
           (else
            (rxc-strip-dead-acc (cdr code) #f (cons instr acc)))))))
@@ -2163,7 +2274,11 @@
              (equal? op 'call) (equal? op 'callr) (equal? op 'ret)
              (equal? op 'halt) (equal? op 'enter) (equal? op 'leave)
              (equal? op 'tailcall) (equal? op 'tailcallr)
-             (equal? op 'raise)))))
+             (equal? op 'mkvalues) (equal? op 'valueslist)
+             (equal? op 'call-list) (equal? op 'catch)
+             (equal? op 'catch-pop) (equal? op 'throw)
+             (equal? op 'hostcall) (equal? op 'restlist)
+             (equal? op 'setargc) (equal? op 'raise)))))
 
 (define (rxc-list-mentions-reg? items reg)
   (if (null? items)
@@ -2668,7 +2783,110 @@
      (rxc-emit-unary-builtin 'readfile args env functions))
     ((equal? name 'read-all)
      (rxc-emit-unary-builtin 'readall args env functions))
+    ((equal? name 'values)
+     (rxc-emit-values args env functions))
+    ((equal? name 'call-with-values)
+     (if (not (= (length args) 2))
+         (rxc-error "call-with-values expects producer and consumer")
+         (rxc-emit-call-with-values args env functions)))
+    ((equal? name 'throw)
+     (if (not (= (length args) 2))
+         (rxc-error "throw expects a tag and a value")
+         (rxc-emit-throw args env functions)))
+    ((equal? name 'bindings)
+     (if (> (length args) 1)
+         (rxc-error "bindings expects zero or one argument")
+         (rxc-emit-hostcall 'bindings args env functions)))
+    ((or (equal? name 'try-eval) (equal? name 'try-eval-global))
+     (if (not (= (length args) 1))
+         (rxc-error (string-append (write-to-string name)
+                                   " expects one expression"))
+         (rxc-emit-hostcall name args env functions)))
     (else nil)))
+
+(define (rxc-emit-values args env functions)
+  (let ((arity (length args)))
+    (if (> arity 255)
+        (rxc-error "values has too many arguments"))
+    (append (rxc-emit-args args env functions nil)
+            (list (list 'mkvalues arity)))))
+
+(define (rxc-emit-call-with-values args env functions)
+  (let ((producer (rxc-emit-expr (car args) env functions))
+        (consumer (rxc-emit-expr (nth 1 args) env functions)))
+    (append producer
+      (list (list 'push 'r0)
+            (list 'setargc 0)
+            (list 'callr))
+      (list (list 'valueslist 'r1 'r0)
+            (list 'push 'r1))
+      consumer
+      (list (list 'pop 'r1)
+            (list 'call-list 'r0 'r1)))))
+
+(define (rxc-emit-throw args env functions)
+  (append (rxc-emit-expr (car args) env functions)
+    (list (list 'push 'r0))
+    (rxc-emit-expr (nth 1 args) env functions)
+    (list (list 'mov 'r1 'r0)
+          (list 'pop 'r0)
+          (list 'throw 'r0 'r1))))
+
+(define (rxc-wrap-condition-pair flag)
+  (list (list 'push 'r0)
+        (list 'lda 'r0 flag)
+        (list 'lda 'r1 nil)
+        (list 'pop 'r2)
+        (list 'cons 'r2 'r2 'r1)
+        (list 'cons 'r0 'r0 'r2)))
+
+(define (rxc-emit-catch result-mode? expr env functions)
+  (if (not (= (length expr) 3))
+      (rxc-error (if result-mode?
+                     "catch-result expects tag and thunk"
+                     "catch expects tag and thunk"))
+      (let* ((handler (gensym "rxc_catch_handler_"))
+             (end (gensym "rxc_catch_end_"))
+             (tag-code (rxc-emit-expr (nth 1 expr) env functions))
+             (thunk-code (rxc-emit-expr (nth 2 expr) env functions)))
+        (append tag-code
+          (list (list 'push 'r0))
+          thunk-code
+          (list (list 'push 'r0)
+                (list 'catch handler)
+                (list 'catch-pop))
+          (if result-mode? (rxc-wrap-condition-pair #t) nil)
+          (list (list 'jmp end)
+                (list 'label handler))
+          (if result-mode? (rxc-wrap-condition-pair #f) nil)
+          (list (list 'label end))))))
+
+(define (rxc-let-values-params pattern)
+  (if (pair? pattern) pattern (list pattern)))
+
+(define (rxc-let-values-ast bindings body)
+  (if (null? bindings)
+      (cons 'begin body)
+      (let ((binding (car bindings)))
+        (if (not (and (pair? binding) (= (length binding) 2)))
+            (rxc-error "let-values binding must be (pattern expression)")
+            (list 'call-with-values
+                  (list 'lambda nil (nth 1 binding))
+                  (list 'lambda (rxc-let-values-params (car binding))
+                        (rxc-let-values-ast (cdr bindings) body)))))))
+
+(define (rxc-emit-let-values expr env functions tail?)
+  (if (< (length expr) 3)
+      (rxc-error "let-values expects bindings and body")
+      (let ((bindings (nth 1 expr))
+            (body (cdr (cdr expr))))
+        (if (not (or (null? bindings) (pair? bindings)))
+            (rxc-error "let-values bindings must be a list"))
+        (if (not (rxc-param-names-unique?
+                   (rxc-let-values-names bindings)))
+            (rxc-error "let-values has duplicate bindings"))
+        (rxc-emit-expr-tail (rxc-let-values-ast bindings body)
+                            env functions tail?))))
 
 (define (rxc-emit-hostcall name args env functions)
   (let ((arity (length args)))
@@ -2777,6 +2995,11 @@
      (if (not (= (length expr) 2))
          (rxc-error "quasiquote expects one template")
          (rxc-emit-quasiquote (nth 1 expr) 1 env functions)))
+    ((and (pair? expr) (or (equal? (car expr) 'catch)
+                           (equal? (car expr) 'catch-result)))
+     (rxc-emit-catch (equal? (car expr) 'catch-result) expr env functions))
+    ((and (pair? expr) (equal? (car expr) 'let-values))
+     (rxc-emit-let-values expr env functions tail?))
     ((and (pair? expr) (equal? (car expr) 'when))
      (if (< (length expr) 2)
          (rxc-error "when expects a test and body")
@@ -2818,6 +3041,8 @@
 (define (rxc-compile expr)
   (set! rxc-globals nil)
   (set! rxc-hosts nil)
+  (set! rxc-auto-hosts-loaded #f)
+  (set! rxc-auto-hosts nil)
   (set! rxc-slot-cursor 0)
   (set! rxc-lambda-code nil)
   (set! rxc-current-form nil)
@@ -2965,9 +3190,14 @@
       (rxc-error "program must be a list of forms"))
   (set! rxc-hyg-alias-map nil)
   (set! rxc-hyg-source-map nil)
+  (set! rxc-auto-hosts-loaded #f)
+  (set! rxc-auto-hosts nil)
   (let* ((macros (rxc-collect-macros forms nil))
          (hosts (rxc-collect-hosts forms nil))
-         (expanded (rxc-expand-program-forms forms macros))
+         (macro-functions (rxc-collect-macro-functions forms nil))
+         (expanded (begin
+                     (set! rxc-macro-functions macro-functions)
+                     (rxc-expand-program-forms forms macros)))
          (functions (rxc-collect-functions expanded nil))
          (globals (rxc-collect-globals expanded nil 0)))
     (set! rxc-globals globals)
@@ -2994,11 +3224,50 @@
                   function-code
                   lambda-code))))))
 
-(define (rxc-read-source-files paths)
+(define (rxc-load-file-form? form)
+  (and (pair? form) (= (length form) 2)
+       (symbol? (car form))
+       (or (equal? (car form) 'load-file)
+           (equal? (car form) 'require))
+       (string? (nth 1 form))))
+
+(define (rxc-path-member? path paths)
   (if (null? paths)
-      nil
-      (append (read-all (file-read (car paths)))
-              (rxc-read-source-files (cdr paths)))))
+      #f
+      (if (equal? path (car paths))
+          #t
+          (rxc-path-member? path (cdr paths)))))
+
+(define (rxc-expand-source-forms forms seen)
+  (if (null? forms)
+      (list nil seen)
+      (let ((form (car forms)))
+        (if (rxc-load-file-form? form)
+            (let ((path (nth 1 form)))
+              (if (rxc-path-member? path seen)
+                  (rxc-expand-source-forms (cdr forms) seen)
+                  (let* ((loaded (rxc-read-source-list (list path) seen))
+                         (rest (rxc-expand-source-forms (cdr forms) (nth 1 loaded))))
+                    (list (append (nth 0 loaded) (nth 0 rest))
+                          (nth 1 rest)))))
+            (let ((rest (rxc-expand-source-forms (cdr forms) seen)))
+              (list (cons form (nth 0 rest))
+                    (nth 1 rest)))))))
+
+(define (rxc-read-source-list paths seen)
+  (if (null? paths)
+      (list nil seen)
+      (let ((path (car paths)))
+        (if (rxc-path-member? path seen)
+            (rxc-read-source-list (cdr paths) seen)
+            (let* ((forms (read-all (file-read path)))
+                   (expanded (rxc-expand-source-forms forms (cons path seen)))
+                   (rest (rxc-read-source-list (cdr paths) (nth 1 expanded))))
+              (list (append (nth 0 expanded) (nth 0 rest))
+                    (nth 1 rest)))))))
+
+(define (rxc-read-source-files paths)
+  (nth 0 (rxc-read-source-list paths nil)))
 
 (define (rxc-compile-files paths)
   (rxc-compile-program (rxc-read-source-files paths)))
@@ -3066,9 +3335,13 @@
               (rxc-resolve-paths dir raw-files nil))))))
 
 (define (rxc-compile-project manifest-path)
-  (rxc-compile-program
-    (append (read-all (file-read "examples/lib/prelude.real"))
-            (rxc-read-source-files (rxc-manifest-files manifest-path)))))
+  (let* ((prelude (rxc-read-source-list (list "examples/lib/prelude.real") nil))
+         (macros (rxc-read-source-list (list "examples/lib/real_macros.real")
+                                       (nth 1 prelude)))
+         (project (rxc-read-source-list (rxc-manifest-files manifest-path)
+                                        (nth 1 macros))))
+    (rxc-compile-program
+      (append (nth 0 prelude) (nth 0 macros) (nth 0 project)))))
 
 (define (rxc-compile-function-chunks functions all-functions chunks)
   (if (null? functions)

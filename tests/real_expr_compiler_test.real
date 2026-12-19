@@ -777,7 +777,7 @@
   (rxc-compile-project "tests/fixtures/compiler-world/manifest.real"))
 (rxc-test-check
   (equal? (rvm-run-silent (rvasm-assemble compiled-project))
-          (list 42 5050 5 8))
+          (list 42 5050 5 8 15 8 42 9))
   "Manifest project compilation produced wrong output")
 
 ; Batch 1 language features: destructuring parameters, &rest, letrec*.
@@ -829,6 +829,72 @@
                         (print (f)))))))
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Malformed &rest parameter was accepted"))
+
+; Batch 2 runtime features: values, call-with-values, let-values, catch/throw, try-eval.
+(define batch2-program
+  (rxc-compile-program
+    '((define (pair-sum)
+        (call-with-values (lambda () (values 3 4))
+                          (lambda (a b) (+ a b))))
+      (define (letvals)
+        (let-values (((a b) (values 10 20)))
+          (+ a b)))
+      (print (pair-sum))
+      (print (letvals))
+      (print (call-with-values (lambda () (values 1 2 3))
+                               (lambda (a b c) (* a b c))))
+      (print (call-with-values (lambda () 7) (lambda (x) (+ x 1))))
+      (print (catch 'tag (lambda () (throw 'tag 42))))
+      (print (catch-result 'tag (lambda () (throw 'tag 99))))
+      (print (catch-result 'tag (lambda () 7)))
+      (print (catch 'outer
+               (lambda ()
+                 (catch-result 'inner
+                   (lambda () (throw 'outer 55))))))
+      (print (try-eval '(+ 20 22))))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble batch2-program))
+          (list 7 30 6 8 42 (list #f 99) (list #t 7) 55
+                (list #t 42 "" "" 0 0)))
+  "Batch 2 runtime features produced wrong output")
+
+(define uncaught-program
+  (rxc-compile-program
+    '((throw 'nope 1))))
+(define uncaught-result
+  (try-eval
+    (list 'rvm-run-silent
+          (list 'quote (rvasm-assemble uncaught-program)))))
+(rxc-test-check
+  (and (equal? (nth 0 uncaught-result) #f)
+       (string-byte-length (nth 1 uncaught-result)))
+  "Uncaught throw did not produce a VM error")
+
+; Batch 3 host/entity auto-declaration and recursive load-file/require.
+(define auto-host-program
+  (rxc-compile-program
+    '((define (entity-test)
+        (let ((e (entity-create "compiled-entity")))
+          (entity-set e "answer" 42)
+          (entity-get e "answer")))
+      (print (entity-test))
+      (print (file-exists? "README.md")))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble auto-host-program))
+          (list 42 #t))
+  "Auto host bindings/entity host calls produced wrong output")
+
+(file-write "/tmp/opencode/rxc-load-helper.real"
+            "(define loaded-value 31)\n(print (+ loaded-value 11))")
+(file-write "/tmp/opencode/rxc-load-main.real"
+            "(load-file \"/tmp/opencode/rxc-load-helper.real\")\n(require \"/tmp/opencode/rxc-load-helper.real\")")
+(define loaded-program
+  (rxc-compile-files (list "/tmp/opencode/rxc-load-main.real")))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble loaded-program)) (list 42))
+  "Recursive load-file/require compilation produced wrong output")
+(file-delete "/tmp/opencode/rxc-load-helper.real")
+(file-delete "/tmp/opencode/rxc-load-main.real")
 
 ; Malformed macros must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program
