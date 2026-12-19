@@ -1893,13 +1893,14 @@ static lisp_value *builtin_eval_global(lisp_env *env, lisp_value *args) {
 }
 
 static lisp_value *builtin_read_data(lisp_env *env, lisp_value *args) {
-    (void)env;
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
         args->data.cons.cdr->type != LISP_NIL) {
         lisp_transaction_error("read-data expects one string");
         return lisp_nil();
     }
-    lisp_value *value = lisp_read(args->data.cons.car->data.string);
+    lisp_value *value = lisp_parse_one_source(env,
+                                              args->data.cons.car->data.string,
+                                              "");
     if (!value) return lisp_nil();
     return value;
 }
@@ -1984,13 +1985,10 @@ static lisp_value *builtin_try_eval_global(lisp_env *env, lisp_value *args) {
 }
 
 static lisp_value *load_string_in_env(lisp_env *env, const char *text) {
-    lisp_value *forms = lisp_read_all(text);
+    lisp_value *spans = NULL;
+    lisp_value *forms = lisp_parse_all_source(env, text, "", &spans);
     if (!forms) return lisp_nil();
-    lisp_value *spans = lisp_source_forms(text);
-    if (!spans) {
-        lisp_release(&forms);
-        return lisp_nil();
-    }
+    if (!spans) spans = lisp_nil();
     lisp_value *result = lisp_nil();
     lisp_value *forms_cursor = forms;
     lisp_value *spans_cursor = spans;
@@ -2036,13 +2034,14 @@ static lisp_value *builtin_load_string_global(lisp_env *env, lisp_value *args) {
 }
 
 static lisp_value *builtin_read_all(lisp_env *env, lisp_value *args) {
-    (void)env;
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
         args->data.cons.cdr->type != LISP_NIL) {
         lisp_transaction_error("read-all expects one string");
         return lisp_nil();
     }
-    lisp_value *forms = lisp_read_all(args->data.cons.car->data.string);
+    lisp_value *forms = lisp_parse_all_source(env,
+                                              args->data.cons.car->data.string,
+                                              "", NULL);
     return forms ? forms : lisp_nil();
 }
 
@@ -2761,14 +2760,14 @@ static lisp_value *builtin_string_append(lisp_env *env, lisp_value *args) {
 
 static lisp_value *builtin_string_byte_length(lisp_env *env, lisp_value *args) {
     (void)env;
-    return lisp_number((double)strlen(args->data.cons.car->data.string));
+    return lisp_number((double)args->data.cons.car->string_length);
 }
 
 static lisp_value *builtin_string_byte_take(lisp_env *env, lisp_value *args) {
     (void)env;
     const char *text = args->data.cons.car->data.string;
     double n = args->data.cons.cdr->data.cons.car->data.number;
-    size_t length = strlen(text);
+    size_t length = args->data.cons.car->string_length;
     if (n < 0 || n > (double)length) n = (double)length;
     size_t count = (size_t)n;
     char *out = malloc(count + 1);
@@ -2787,7 +2786,7 @@ static lisp_value *builtin_string_byte_drop(lisp_env *env, lisp_value *args) {
     (void)env;
     const char *text = args->data.cons.car->data.string;
     double n = args->data.cons.cdr->data.cons.car->data.number;
-    size_t length = strlen(text);
+    size_t length = args->data.cons.car->string_length;
     if (n < 0) n = 0;
     if (n > (double)length) n = (double)length;
     size_t count = (size_t)n;
@@ -2808,7 +2807,7 @@ static lisp_value *builtin_string_byte_code(lisp_env *env, lisp_value *args) {
     const char *text = args->data.cons.car->data.string;
     double index = args->data.cons.cdr->data.cons.car->data.number;
     if (index < 0 || floor(index) != index) return lisp_nil();
-    size_t length = strlen(text);
+    size_t length = args->data.cons.car->string_length;
     if (index >= (double)length) return lisp_nil();
     return lisp_number((double)(unsigned char)text[(size_t)index]);
 }
@@ -2818,7 +2817,7 @@ static lisp_value *builtin_string_byte_slice(lisp_env *env, lisp_value *args) {
     const char *text = args->data.cons.car->data.string;
     double start_d = args->data.cons.cdr->data.cons.car->data.number;
     double end_d = args->data.cons.cdr->data.cons.cdr->data.cons.car->data.number;
-    size_t length = strlen(text);
+    size_t length = args->data.cons.car->string_length;
     if (start_d < 0 || end_d < start_d || floor(start_d) != start_d ||
         floor(end_d) != end_d) {
         lisp_transaction_error("string-byte-slice expects a valid byte range");

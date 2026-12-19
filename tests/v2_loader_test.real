@@ -1,0 +1,70 @@
+; V2 reader runtime bridge tests: load-file, require, read-data, read-all,
+; read-data-file and load-string should route through the REAL reader when it
+; is loaded, while preserving C-reader behavior and source locations.
+(load-file "compiler/v2/reader.real")
+
+(define (v2-loader-check condition message)
+  (if condition #t (error message)))
+
+(define v2-loader-reader-used #f)
+(define v2-loader-old-read-all v2r-read-all-result-named)
+(define (v2r-read-all-result-named text file)
+  (set! v2-loader-reader-used #t)
+  (v2-loader-old-read-all text file))
+
+; read-all / read-data data + locations.
+(define v2-loader-forms
+  (read-all "(+ 1 2)\n(print missing)"))
+(v2-loader-check (= (length v2-loader-forms) 2)
+                 "read-all through REAL reader returned wrong form count")
+(v2-loader-check (equal? (nth 0 v2-loader-forms) '(+ 1 2))
+                 "read-all through REAL reader returned wrong first form")
+(v2-loader-check (= (car (value-location (nth 0 v2-loader-forms))) 1)
+                 "read-all top-level location was wrong")
+(v2-loader-check
+  (not (null? (value-location (nth 1 (nth 0 v2-loader-forms)))))
+  "read-all nested location was not preserved")
+
+(v2-loader-check (= (eval (read-data "(+ 4 5)")) 9)
+                 "read-data through REAL reader failed")
+(v2-loader-check
+  (= (car (value-location (read-data "(+ 1 2)"))) 1)
+  "read-data location was wrong")
+(v2-loader-check
+  (equal? (write-data (read-data "(a . b)")) "(a . b)")
+  "read-data dotted pair failed")
+
+; load-file and require.
+(define v2-loader-file "/tmp/opencode/v2-loader-helper.real")
+(file-write v2-loader-file
+            "(define v2-loader-value 40)\n(define (v2-loader-f x) (+ x v2-loader-value))\n")
+(load-file v2-loader-file)
+(v2-loader-check (= (v2-loader-f 2) 42)
+                 "load-file through REAL reader did not define/evaluate forms")
+
+(define v2-loader-req "/tmp/opencode/v2-loader-require.real")
+(file-write v2-loader-req "(define v2-loader-required 7)\n")
+(v2-loader-check (require v2-loader-req)
+                 "require through REAL reader did not load file")
+(v2-loader-check (= v2-loader-required 7)
+                 "require through REAL reader did not evaluate definition")
+(v2-loader-check (not (require v2-loader-req))
+                 "require did not remain load-once")
+
+; read-data-file and load-string.
+(define v2-loader-data "/tmp/opencode/v2-loader-data.real")
+(file-write v2-loader-data "(+ 11 22)")
+(v2-loader-check (= (eval (read-data-file v2-loader-data)) 33)
+                 "read-data-file through REAL reader failed")
+(v2-loader-check (= (load-string "(define v2-loader-str 5)\n(+ v2-loader-str 3)") 8)
+                 "load-string through REAL reader failed")
+(let ((bad (try-eval '(load-string "("))))
+  (v2-loader-check (equal? (nth 0 bad) #f)
+                   "load-string syntax error was not caught"))
+(v2-loader-check v2-loader-reader-used
+                 "runtime loader/read APIs did not use the REAL reader")
+
+(file-delete v2-loader-file)
+(file-delete v2-loader-req)
+(file-delete v2-loader-data)
+(define (update) nil)
