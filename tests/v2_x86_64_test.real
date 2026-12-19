@@ -163,6 +163,48 @@
 (v2-x86-test-check (v2-x86-test-line? temp-asm "mov rax, [rbp - 8]")
                    "missing temp/frame load")
 
+; Native list/pair runtime helpers and quoted list construction.
+(define list-asm
+  (v2-x86-test-asm "(print (length '(1 2 3)))"))
+(v2-x86-test-check (v2-x86-test-line? list-asm "v2_rt_cons:")
+                   "missing runtime cons label")
+(v2-x86-test-check (v2-x86-test-line? list-asm "v2_rt_length:")
+                   "missing runtime length label")
+(v2-x86-test-check (v2-x86-test-line? list-asm "call v2_rt_cons")
+                   "quoted list did not emit cons construction")
+(v2-x86-test-check (v2-x86-test-line? list-asm "call v2_rt_length")
+                   "missing runtime length call")
+(define list-prims-asm
+  (v2-x86-test-asm
+    "(print (car (cdr (cons (list 1 2) 3))))
+     (print (pair? (list 1)))
+     (print (null? (list)))
+     (print (nth 1 (list 5 6)))"))
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "v2_rt_list:")
+                   "missing runtime list label")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "v2_rt_car:")
+                   "missing runtime car label")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "v2_rt_cdr:")
+                   "missing runtime cdr label")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "v2_rt_pairp:")
+                   "missing runtime pair? label")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "v2_rt_nullp:")
+                   "missing runtime null? label")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "v2_rt_nth:")
+                   "missing runtime nth label")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "call v2_rt_list")
+                   "missing runtime list call")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "call v2_rt_car")
+                   "missing runtime car call")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "call v2_rt_cdr")
+                   "missing runtime cdr call")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "call v2_rt_pairp")
+                   "missing runtime pair? call")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "call v2_rt_nullp")
+                   "missing runtime null? call")
+(v2-x86-test-check (v2-x86-test-line? list-prims-asm "call v2_rt_nth")
+                   "missing runtime nth call")
+
 ; Deterministic compilation names/contents.
 (define det1
   (v2-x86-test-asm
@@ -211,5 +253,23 @@
   (equal? (nth 1 arity-result)
           "external / requires 2 arguments in x86-64 backend")
   "external arity error message mismatch")
+(define list-arity-result
+  (v2-x86-test-compile "(print (car 1 2))" "x86_arity.real"))
+(v2-x86-test-check (not (nth 0 list-arity-result))
+                   "bad list primitive arity was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 list-arity-result)
+          "external car requires 1 argument in x86-64 backend")
+  "list primitive arity error message mismatch")
+
+; Unsupported quoted symbol data yields a structured x86 error.
+(define quote-symbol-result
+  (v2-x86-test-compile "(print 'foo)" "x86_quote.real"))
+(v2-x86-test-check (not (nth 0 quote-symbol-result))
+                   "quoted symbol was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 quote-symbol-result)
+          "unsupported literal datum in x86-64 backend")
+  "quoted symbol error message mismatch")
 
 (define (update) nil)
