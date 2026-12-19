@@ -99,4 +99,16 @@
            "Division-by-zero debug error message was empty")
 (rvm-debug-stop)
 
+; Source-mapped programs expose source location in debug snapshots.
+(define source-debug-bytecode
+  (rvasm-assemble
+    (list 'asm
+      (list 'src "demo.real" 7 3)
+      (list 'lda 'r0 1)
+      (list 'halt))))
+(define source-snap0 (rvm-debug-start source-debug-bytecode))
+(dbg-check (equal? (nth 12 source-snap0) (list "demo.real" 7 3))
+           "Debug snapshot did not expose source location")
+(rvm-debug-stop)
+
 (define (update) nil)

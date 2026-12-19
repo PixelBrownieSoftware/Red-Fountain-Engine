@@ -19,3 +19,13 @@
 (print (restart-demo))
 (print (guard-demo))
 (print (let-values (((a b) (values 4 5))) (+ a b)))
+
+(define world-counter 0)
+(define (update)
+  (set! world-counter (+ world-counter 1))
+  (print (list 'compiled-tick world-counter))
+  world-counter)
+(define (render)
+  (list 'frame world-counter))
+(define (on-key-pressed key)
+  (list 'key key world-counter))

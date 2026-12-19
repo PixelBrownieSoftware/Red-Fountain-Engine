@@ -10,7 +10,7 @@
 ;     (print r0)
 ;     (blt r0 r5 loop)  ; branch if r0 < r5
 ;     (halt))
-; Bytecode shape: (rvm-code (version 12) (words (...)) (consts (...)))
+; Bytecode shape: (rvm-code (version 12) (words (...)) (consts (...)) (lines (...)) (labels (...)))
 ; Instruction word: (opcode << 24) | (a << 16) | (b << 8) | c.
 ; Jumps and branches emit a second word containing the absolute target index.
 
@@ -241,6 +241,19 @@
 (define (rvasm-label-form? instr)
   (and (pair? instr) (equal? (car instr) 'label)))
 
+(define (rvasm-src-form? instr)
+  (and (pair? instr) (equal? (car instr) 'src)))
+
+(define (rvasm-check-src-form instr)
+  (rvasm-check-length instr 4)
+  (if (not (string? (nth 1 instr)))
+      (rvasm-error "src path must be a string"))
+  (if (not (and (number? (nth 2 instr)) (integer? (nth 2 instr)) (>= (nth 2 instr) 0)))
+      (rvasm-error "src line must be a nonnegative integer"))
+  (if (not (and (number? (nth 3 instr)) (integer? (nth 3 instr)) (>= (nth 3 instr) 0)))
+      (rvasm-error "src column must be a nonnegative integer"))
+  instr)
+
 (define (rvasm-branch? op)
   (or (equal? op 'jmp) (equal? op 'bt) (equal? op 'beq) (equal? op 'bne)
       (equal? op 'blt) (equal? op 'bgt) (equal? op 'ble)
@@ -255,6 +268,9 @@
        (rvasm-check-length instr 2)
        (if (not (symbol? (nth 1 instr)))
            (rvasm-error "label name must be a symbol"))
+       0)
+      ((equal? op 'src)
+       (rvasm-check-src-form instr)
        0)
       ((equal? op 'jmp)
        (rvasm-check-length instr 2)
@@ -426,20 +442,24 @@
   (if (null? instructions)
       (list labels index)
       (let ((instr (car instructions)))
-        (if (rvasm-label-form? instr)
-            (begin
-              (rvasm-check-length instr 2)
-              (let ((name (nth 1 instr)))
-                (if (not (symbol? name))
-                    (rvasm-error "label name must be a symbol"))
-                (if (rvasm-label-exists? labels name)
-                    (rvasm-error (string-append "duplicate label: "
-                                                (write-to-string name)))
-                    (rvasm-first-pass (cdr instructions) index
-                      (rvasm-bucket-add labels (rvasm-label-bucket name)
-                                        (list name index))))))
-            (rvasm-first-pass (cdr instructions)
-              (+ index (rvasm-instruction-size instr)) labels)))))
+        (cond
+          ((rvasm-label-form? instr)
+           (rvasm-check-length instr 2)
+           (let ((name (nth 1 instr)))
+             (if (not (symbol? name))
+                 (rvasm-error "label name must be a symbol"))
+             (if (rvasm-label-exists? labels name)
+                 (rvasm-error (string-append "duplicate label: "
+                                             (write-to-string name)))
+                 (rvasm-first-pass (cdr instructions) index
+                   (rvasm-bucket-add labels (rvasm-label-bucket name)
+                                     (list name index))))))
+          ((rvasm-src-form? instr)
+           (rvasm-check-src-form instr)
+           (rvasm-first-pass (cdr instructions) index labels))
+          (else
+           (rvasm-first-pass (cdr instructions)
+             (+ index (rvasm-instruction-size instr)) labels))))))
 
 (define (rvasm-mem-form? value)
   (and (pair? value) (equal? (car value) 'mem)))
@@ -756,7 +776,7 @@
   (if (null? instructions)
       (list (reverse reversed-words) (reverse consts))
       (let ((instr (car instructions)))
-        (if (rvasm-label-form? instr)
+        (if (or (rvasm-label-form? instr) (rvasm-src-form? instr))
             (rvasm-encode-all (cdr instructions) labels consts const-count total-words
                               reversed-words)
             (let ((encoded (rvasm-encode-instruction instr labels consts const-count total-words)))
@@ -773,7 +793,7 @@
   (if (null? instructions)
       (reverse acc)
       (let ((instr (car instructions)))
-        (if (rvasm-label-form? instr)
+        (if (or (rvasm-label-form? instr) (rvasm-src-form? instr))
             (rvasm-build-line-map-acc (cdr instructions) (+ line-number 1) acc)
             (rvasm-build-line-map-acc (cdr instructions) (+ line-number 1)
               (rvasm-prepend-reversed
@@ -782,6 +802,37 @@
 
 (define (rvasm-build-line-map instructions line-number)
   (rvasm-build-line-map-acc instructions line-number nil))
+
+(define (rvasm-build-source-map instructions word-index current acc)
+  (if (null? instructions)
+      (reverse acc)
+      (let ((instr (car instructions)))
+        (cond
+          ((rvasm-src-form? instr)
+           (rvasm-check-src-form instr)
+           (let ((entry (list (nth 1 instr) (nth 2 instr) (nth 3 instr))))
+             (if (equal? entry current)
+                 (rvasm-build-source-map (cdr instructions) word-index current acc)
+                 (rvasm-build-source-map (cdr instructions) word-index entry
+                   (cons (list word-index (nth 1 instr)
+                               (nth 2 instr) (nth 3 instr))
+                         acc)))))
+          ((rvasm-label-form? instr)
+           (rvasm-build-source-map (cdr instructions) word-index current acc))
+          (else
+           (rvasm-build-source-map (cdr instructions)
+             (+ word-index (rvasm-instruction-size instr)) current acc))))))
+
+(define (rvasm-flatten-label-bucket entries acc)
+  (if (null? entries)
+      acc
+      (rvasm-flatten-label-bucket (cdr entries) (cons (car entries) acc))))
+
+(define (rvasm-flatten-labels buckets acc)
+  (if (null? buckets)
+      acc
+      (rvasm-flatten-labels (cdr buckets)
+        (rvasm-flatten-label-bucket (car buckets) acc))))
 
 (define (rvasm-assemble program)
   (if (not (and (pair? program) (equal? (car program) 'asm)))
@@ -795,4 +846,6 @@
           (list 'version 12)
           (list 'words (nth 0 encoded))
           (list 'consts (nth 1 encoded))
-          (list 'lines (rvasm-build-line-map (cdr program) 0)))))
+          (list 'lines (rvasm-build-line-map (cdr program) 0))
+          (list 'labels (rvasm-flatten-labels labels nil))
+          (list 'sources (rvasm-build-source-map (cdr program) 0 nil nil)))))

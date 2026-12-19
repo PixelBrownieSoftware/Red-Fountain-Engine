@@ -567,6 +567,31 @@ static bool game_load_manifest_project(GameContext *ctx, const char *manifest_pa
     return true;
 }
 
+static bool game_try_compiled_launch(GameContext *ctx, const char *manifest_path) {
+    if (!ctx || !manifest_path || !ctx->game_env) return false;
+    if (!lisp_env_contains(ctx->game_env, "engine-compiled-launch", false))
+        return false;
+    lisp_value *fn = lisp_env_lookup(ctx->game_env, "engine-compiled-launch");
+    if (!fn || !lisp_is_callable(fn)) return false;
+    lisp_value *path = lisp_string(manifest_path);
+    lisp_value *arglist = lisp_cons(path, lisp_nil());
+    lisp_release(&path);
+    lisp_gc_pause();
+    lisp_retain(fn);
+    lisp_value *result = lisp_apply(ctx->game_env, fn, arglist);
+    bool ok = !lisp_error_occurred() && result &&
+              result->type == LISP_BOOL && result->data.boolean;
+    lisp_release(&result);
+    lisp_release(&fn);
+    lisp_release(&arglist);
+    if (lisp_error_occurred()) {
+        lisp_clear_error();
+        ok = false;
+    }
+    lisp_gc_resume();
+    return ok;
+}
+
 /* Metal: switch the running game to another REAL file or project manifest. The
  * launcher (which is REAL) computes the path; C only swaps watched files and
  * reloads them. Legacy single-file projects keep working. */
@@ -638,7 +663,13 @@ static lisp_value *launch_project(lisp_env *env, lisp_value *args) {
             }
             paths[i] = resolved[i];
         }
-        result = lisp_reload_files(ctx->game_env, paths, (size_t)manifest.file_count, NULL, NULL);
+        if (game_try_compiled_launch(ctx, manifest_path)) {
+            result = lisp_bool(true);
+            ok = true;
+        } else {
+            result = lisp_reload_files(ctx->game_env, paths,
+                                       (size_t)manifest.file_count, NULL, NULL);
+        }
         if (result) {
             ok = game_add_project_watch(ctx, manifest_path);
             for (int i = 0; ok && i < manifest.file_count; i++)
@@ -694,6 +725,24 @@ static lisp_value *launch_project(lisp_env *env, lisp_value *args) {
     lisp_release(&result);
     performance_project_finish(profile_start, true, path);
     printf("[GAME] Launched project: %s\n", path);
+    return lisp_bool(true);
+}
+
+/* Load a REAL source file into the persistent game environment. Unlike the
+ * ordinary load-file builtin this deliberately targets ctx->game_env, so a
+ * bootstrap helper may lazily install modules from inside a function call. */
+static lisp_value *game_load_engine_file(lisp_env *env, lisp_value *args) {
+    GameContext *ctx = lisp_env_host_data(env);
+    if (!ctx || !ctx->game_env || args->type != LISP_CONS ||
+        args->data.cons.car->type != LISP_STRING ||
+        args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("engine-load-file expects exactly one string path");
+        return lisp_nil();
+    }
+    lisp_value *loaded = lisp_load_file_into_env(ctx->game_env,
+                                                 args->data.cons.car->data.string);
+    if (!loaded) return lisp_nil();
+    lisp_release(&loaded);
     return lisp_bool(true);
 }
 
@@ -822,6 +871,9 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     lisp_value *current_project_fn = lisp_builtin(current_project, "engine-current-project");
     lisp_env_define(ctx->game_env, "engine-current-project", current_project_fn);
     lisp_release(&current_project_fn);
+    lisp_value *engine_load_fn = lisp_builtin(game_load_engine_file, "engine-load-file");
+    lisp_env_define(ctx->game_env, "engine-load-file", engine_load_fn);
+    lisp_release(&engine_load_fn);
     lisp_value *quit = lisp_builtin(request_quit, "request-quit");
     lisp_env_define(ctx->game_env, "request-quit", quit);
     lisp_release(&quit);

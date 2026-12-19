@@ -896,6 +896,84 @@
 (file-delete "/tmp/opencode/rxc-load-helper.real")
 (file-delete "/tmp/opencode/rxc-load-main.real")
 
+; Batch 4 optimizer: constant truth/comparison folding and jump threading.
+(define folded-compare-program (rxc-compile '(if (< 1 2) 10 20)))
+(rxc-test-check
+  (null? (filter (lambda (instr)
+                   (and (pair? instr)
+                        (or (equal? (car instr) 'bt)
+                            (equal? (car instr) 'jmp))))
+                 (cdr folded-compare-program)))
+  "Constant comparison/if still emitted branches")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble folded-compare-program)) (list 10))
+  "Constant comparison folding produced wrong output")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble (rxc-compile '(not #f)))) (list #t))
+  "Constant not folding produced wrong output")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble (rxc-compile '(and #t 7)))) (list 7))
+  "Constant and folding produced wrong output")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble (rxc-compile '(or #f 8)))) (list 8))
+  "Constant or folding produced wrong output")
+
+(define threaded-jumps
+  (rxc-thread-jumps
+    '((label a) (jmp b) (label b) (jmp c) (label c) (halt))))
+(rxc-test-check
+  (equal? threaded-jumps
+          '((label a) (jmp c) (label b) (jmp c) (label c) (halt)))
+  "Jump threading did not collapse alias jump chains")
+
+; Batch 3 source-level runtime error/debug mapping for compiled files.
+(define source-map-path "/tmp/opencode/rxc-source-map-test.real")
+(file-write source-map-path
+  "(define (boom x)\n  (let ((y (+ x 1)))\n    (error \"boom\")))\n\n(boom 41)")
+(define source-map-program
+  (rxc-compile-files (list source-map-path)))
+(define source-map-bytecode (rvasm-assemble source-map-program))
+(let ((failed (try-eval (list 'rvm-run (list 'quote source-map-bytecode)))))
+  (rxc-test-check (equal? (nth 0 failed) #f)
+                  "Source-mapped runtime error did not fail")
+  (rxc-test-check
+    (equal? (nth 1 failed)
+            "boom at /tmp/opencode/rxc-source-map-test.real:3:12")
+    "Compiled runtime error did not include source location"))
+(rvm-debug-stop)
+(define source-debug-snap (rvm-debug-start source-map-bytecode))
+(rxc-test-check
+  (and (pair? (nth 12 source-debug-snap))
+       (equal? (car (nth 12 source-debug-snap)) source-map-path))
+  "VM debug snapshot did not report source location")
+(rvm-debug-stop)
+(file-delete source-map-path)
+
+; Batch 4 constant truth short-circuiting.
+(rxc-test-check
+  (equal? (rvm-run-silent
+            (rvasm-assemble (rxc-compile '(and #f (error "skipped")))))
+          (list #f))
+  "Constant false and did not short-circuit")
+(rxc-test-check
+  (equal? (rvm-run-silent
+            (rvasm-assemble (rxc-compile '(or #t (error "skipped")))))
+          (list #t))
+  "Constant true or did not short-circuit")
+
+(rxc-test-check
+  (null? (filter (lambda (instr)
+                   (and (pair? instr) (or (equal? (car instr) 'sub)
+                                         (equal? (car instr) 'div))))
+                 (cdr (rxc-compile '(/ 12 3)))))
+  "Constant division was not folded")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble (rxc-compile '(/ 12 3)))) (list 4))
+  "Constant division folding produced wrong output")
+(rxc-test-check
+  (equal? (rvm-run (rvasm-assemble (rxc-compile '(= 2 2)))) (list #t))
+  "Constant scalar equality folding produced wrong output")
+
 ; Malformed macros must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program
                        ((define-macro (bad) ))))))

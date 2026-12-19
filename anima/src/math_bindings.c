@@ -135,14 +135,8 @@ static lisp_value *builtin_read_data_file(lisp_env *env, lisp_value *args) {
     return value;
 }
 
-static lisp_value *builtin_load_file(lisp_env *env, lisp_value *args) {
+lisp_value *lisp_load_file_into_env(lisp_env *env, const char *path) {
     if (!env) { lisp_transaction_error("load-file: no environment"); return lisp_nil(); }
-    if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
-        args->data.cons.cdr->type != LISP_NIL) {
-        lisp_transaction_error("load-file expects exactly one string path");
-        return lisp_nil();
-    }
-    const char *path = args->data.cons.car->data.string;
     char *content = lisp_read_file(path);
     if (!content) return lisp_nil();
     lisp_lexer *lexer = lisp_lexer_create(content);
@@ -205,6 +199,16 @@ static lisp_value *builtin_load_file(lisp_env *env, lisp_value *args) {
         return lisp_nil();
     }
     return lisp_bool(true);
+}
+
+static lisp_value *builtin_load_file(lisp_env *env, lisp_value *args) {
+    if (!env) { lisp_transaction_error("load-file: no environment"); return lisp_nil(); }
+    if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
+        args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("load-file expects exactly one string path");
+        return lisp_nil();
+    }
+    return lisp_load_file_into_env(env, args->data.cons.car->data.string);
 }
 
 /* Load-once module import: `require` evaluates a file the first time its

@@ -11,28 +11,84 @@
 (load-file "examples/lib/format_migrate.real")
 (load-file "examples/lib/pretty.real")
 
-; Optional project event hooks. Projects may define any of these in place of
-; the legacy per-input update callback.
-(define on-input-event nil)
-(define on-key-pressed nil)
-(define on-key-released nil)
-(define on-text-input nil)
-(define on-mouse-move nil)
-(define on-mouse-hover nil)
-(define on-mouse-button-pressed nil)
-(define on-mouse-button-released nil)
-(define on-mouse-wheel nil)
-(define on-window-resized nil)
-(define on-window-exposed nil)
-(define on-gamepad-connected nil)
-(define on-gamepad-disconnected nil)
-(define on-gamepad-button-pressed nil)
-(define on-gamepad-button-released nil)
-(define on-gamepad-axis-changed nil)
-(define on-quit nil)
+; Optional project event hooks live in examples/lib/events.real so the runtime
+; and compiled-world loader share one declaration set.
+(load-file "examples/lib/events.real")
+(load-file "examples/lib/compiled_runtime.real")
+
+(define (engine-compiled-event-hook? name)
+  (rvm-world-has-label? name))
+
+(define (engine-compiled-project-has-event-hooks?)
+  (or (engine-compiled-event-hook? 'on-input-event)
+      (engine-compiled-event-hook? 'on-key-pressed)
+      (engine-compiled-event-hook? 'on-key-released)
+      (engine-compiled-event-hook? 'on-text-input)
+      (engine-compiled-event-hook? 'on-mouse-move)
+      (engine-compiled-event-hook? 'on-mouse-hover)
+      (engine-compiled-event-hook? 'on-mouse-button-pressed)
+      (engine-compiled-event-hook? 'on-mouse-button-released)
+      (engine-compiled-event-hook? 'on-mouse-wheel)
+      (engine-compiled-event-hook? 'on-window-resized)
+      (engine-compiled-event-hook? 'on-window-exposed)
+      (engine-compiled-event-hook? 'on-gamepad-connected)
+      (engine-compiled-event-hook? 'on-gamepad-disconnected)
+      (engine-compiled-event-hook? 'on-gamepad-button-pressed)
+      (engine-compiled-event-hook? 'on-gamepad-button-released)
+      (engine-compiled-event-hook? 'on-gamepad-axis-changed)
+      (engine-compiled-event-hook? 'on-quit)))
+
+(define (engine-compiled-dispatch-input-event event)
+  (let ((kind (car event)))
+    (engine-compiled-hook 'on-input-event (list event))
+    (if (equal? kind "key-pressed")
+        (engine-compiled-hook 'on-key-pressed (list (nth 1 event))))
+    (if (equal? kind "key-released")
+        (engine-compiled-hook 'on-key-released (list (nth 1 event))))
+    (if (equal? kind "text-input")
+        (engine-compiled-hook 'on-text-input (list (nth 1 event))))
+    (if (equal? kind "mouse-move")
+        (begin
+          (engine-compiled-hook 'on-mouse-move
+                                (list (nth 1 event) (nth 2 event)))
+          (engine-compiled-hook 'on-mouse-hover
+                                (list (nth 1 event) (nth 2 event)))))
+    (if (equal? kind "mouse-button-pressed")
+        (engine-compiled-hook 'on-mouse-button-pressed
+          (list (nth 1 event) (nth 2 event) (nth 3 event))))
+    (if (equal? kind "mouse-button-released")
+        (engine-compiled-hook 'on-mouse-button-released
+          (list (nth 1 event) (nth 2 event) (nth 3 event))))
+    (if (equal? kind "mouse-wheel")
+        (engine-compiled-hook 'on-mouse-wheel
+          (list (nth 1 event) (nth 2 event))))
+    (if (equal? kind "window-resized")
+        (engine-compiled-hook 'on-window-resized
+          (list (nth 1 event) (nth 2 event))))
+    (if (equal? kind "window-exposed")
+        (engine-compiled-hook 'on-window-exposed nil))
+    (if (equal? kind "gamepad-connected")
+        (engine-compiled-hook 'on-gamepad-connected (list (nth 1 event))))
+    (if (equal? kind "gamepad-disconnected")
+        (engine-compiled-hook 'on-gamepad-disconnected (list (nth 1 event))))
+    (if (equal? kind "gamepad-button-pressed")
+        (engine-compiled-hook 'on-gamepad-button-pressed
+          (list (nth 1 event) (nth 2 event))))
+    (if (equal? kind "gamepad-button-released")
+        (engine-compiled-hook 'on-gamepad-button-released
+          (list (nth 1 event) (nth 2 event))))
+    (if (equal? kind "gamepad-axis-changed")
+        (engine-compiled-hook 'on-gamepad-axis-changed
+          (list (nth 1 event) (nth 2 event) (/ (nth 3 event) 1000))))
+    (if (equal? kind "quit")
+        (if (engine-compiled-event-hook? 'on-quit)
+            (engine-compiled-hook 'on-quit nil)
+            (request-quit)))))
 
 (define (engine-project-has-event-hooks?)
-  (or (callable? on-input-event)
+  (if (rvm-world-active?)
+      (engine-compiled-project-has-event-hooks?)
+      (or (callable? on-input-event)
       (callable? on-key-pressed)
       (callable? on-key-released)
       (callable? on-text-input)
@@ -48,9 +104,14 @@
       (callable? on-gamepad-button-pressed)
       (callable? on-gamepad-button-released)
       (callable? on-gamepad-axis-changed)
-      (callable? on-quit)))
+      (callable? on-quit))))
 
 (define (engine-dispatch-input-event event)
+  (if (rvm-world-active?)
+      (engine-compiled-dispatch-input-event event)
+      (engine-dispatch-input-event-interpreted event)))
+
+(define (engine-dispatch-input-event-interpreted event)
   (let ((kind (car event)))
     (if (callable? on-input-event) (on-input-event event))
     (if (equal? kind "key-pressed")
@@ -121,7 +182,10 @@
 
 (define (engine-reload-project)
   (engine-command-refresh-menu)
-  (engine-launch-project (engine-startup-project)))
+  (let ((path (engine-startup-project)))
+    (if (engine-compiled-reload path)
+        nil
+        (engine-launch-project path))))
 
 (define (engine-update)
   (let ((events (input-events)))
@@ -133,9 +197,13 @@
           (engine-dispatch-input-events events)
           (if (or (null? events)
                   (not (engine-project-has-event-hooks?)))
-              (if (callable? update) (update) nil)
+              (if (rvm-world-active?)
+                  (engine-compiled-hook 'update nil)
+                  (if (callable? update) (update) nil))
               nil)))))
 
 (define (engine-render)
-  (if (callable? render) (render) nil)
+  (if (rvm-world-active?)
+      (engine-compiled-hook 'render nil)
+      (if (callable? render) (render) nil))
   (engine-command-render))

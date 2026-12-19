@@ -174,6 +174,10 @@ set_tests_properties(VesselTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
     ENVIRONMENT "REDEN_SAVE_DIR=${CMAKE_BINARY_DIR}/test-saves")
 add_test(NAME ProjectManifestTest COMMAND game --headless --ticks 1 --project tests/fixtures/vessel-world)
+add_test(NAME CompiledProjectManifestTest COMMAND game --headless --ticks 2 --project tests/fixtures/compiler-world)
+set_tests_properties(CompiledProjectManifestTest PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "Running compiled project")
 set_tests_properties(ProjectManifestTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
 

@@ -21,6 +21,30 @@
 ; recursively compares data values (nil/bool/number/string/symbol/cons).
 
 (define rxc-current-form nil)
+(define rxc-current-file "")
+(define rxc-source-debug #f)
+
+(define (rxc-source-form? form)
+  (and (pair? form) (equal? (car form) 'rxc-source)
+       (= (length form) 5)))
+
+(define (rxc-source-inner form) (nth 4 form))
+(define (rxc-source-path form) (nth 1 form))
+(define (rxc-source-origin form)
+  (if (rxc-source-form? form)
+      (list (nth 1 form) (nth 2 form) (nth 3 form))
+      nil))
+
+(define (rxc-source-unwrap form)
+  (if (rxc-source-form? form)
+      (rxc-source-inner form)
+      form))
+
+(define (rxc-source-wrap path form)
+  (let ((loc (value-location form)))
+    (if (null? loc)
+        (list 'rxc-source path 0 0 form)
+        (list 'rxc-source path (car loc) (nth 1 loc) form))))
 
 (define (rxc-location-suffix)
   (if (null? rxc-current-form)
@@ -159,7 +183,7 @@
 (define (rxc-collect-macros forms macros)
   (if (null? forms)
       macros
-      (let ((form (car forms)))
+      (let ((form (rxc-source-unwrap (car forms))))
         (cond
           ((rxc-macro-definition? form)
            (let* ((parts (rxc-macro-parts form))
@@ -214,7 +238,7 @@
 (define (rxc-collect-macro-functions forms functions)
   (if (null? forms)
       functions
-      (let ((form (car forms)))
+      (let ((form (rxc-source-unwrap (car forms))))
         (if (and (pair? form) (equal? (car form) 'define)
                  (pair? (cdr form)) (pair? (nth 1 form)))
             (let ((signature (nth 1 form)))
@@ -666,7 +690,20 @@
            (rxc-expand-qq (cdr template) macros depth env)))
     (else template)))
 
+(define (rxc-has-source-forms? forms)
+  (if (null? forms)
+      #f
+      (if (rxc-source-form? (car forms))
+          #t
+          (rxc-has-source-forms? (cdr forms)))))
+
 (define (rxc-expand-form form macros depth env)
+  (let ((expanded (rxc-expand-form-raw form macros depth env)))
+    (if (and rxc-source-debug (equal? expanded form))
+        form
+        expanded)))
+
+(define (rxc-expand-form-raw form macros depth env)
   (if (> depth 200)
       (rxc-error "macro expansion depth exceeded")
       (cond
@@ -1089,15 +1126,27 @@
              (env (rxc-macro-bind-params params args)))
         (rxc-macro-eval-seq body env macros (+ depth 1)))))
 
+(define (rxc-program-definition-form? form)
+  (or (rxc-macro-definition? form) (rxc-syntax-definition? form)
+      (rxc-host-definition? form)))
+
 (define (rxc-expand-program-forms forms macros)
   (if (null? forms)
       nil
       (let ((form (car forms)))
-        (if (or (rxc-macro-definition? form) (rxc-syntax-definition? form)
-                (rxc-host-definition? form))
-            (rxc-expand-program-forms (cdr forms) macros)
-            (cons (rxc-expand-form form macros 0 nil)
-                  (rxc-expand-program-forms (cdr forms) macros))))))
+        (if (rxc-source-form? form)
+            (let ((inner (rxc-source-inner form)))
+              (if (rxc-program-definition-form? inner)
+                  (rxc-expand-program-forms (cdr forms) macros)
+                  (cons (list 'rxc-source
+                              (rxc-source-path form)
+                              (nth 2 form) (nth 3 form)
+                              (rxc-expand-form inner macros 0 nil))
+                        (rxc-expand-program-forms (cdr forms) macros))))
+            (if (rxc-program-definition-form? form)
+                (rxc-expand-program-forms (cdr forms) macros)
+                (cons (rxc-expand-form form macros 0 nil)
+                      (rxc-expand-program-forms (cdr forms) macros)))))))
 
 (define (rxc-host-definition-valid? form)
   (and (pair? form) (equal? (car form) 'declare-host)
@@ -1138,7 +1187,7 @@
 (define (rxc-collect-hosts forms hosts)
   (if (null? forms)
       hosts
-      (let ((form (car forms)))
+      (let ((form (rxc-source-unwrap (car forms))))
         (if (and (pair? form) (equal? (car form) 'declare-host))
             (if (not (rxc-host-definition-valid? form))
                 (rxc-error "declare-host expects (declare-host name arity 0..16)")
@@ -1251,12 +1300,14 @@
 (define (rxc-collect-functions forms functions)
   (if (null? forms)
       functions
-      (let ((form (car forms)))
+      (let* ((raw-form (car forms))
+             (form (rxc-source-unwrap raw-form)))
         (if (rxc-function-definition? form)
             (let* ((signature (nth 1 form))
                    (name (car signature))
                    (params (cdr signature))
-                   (body (cdr (cdr form))))
+                   (body (cdr (cdr form)))
+                   (origin (rxc-source-origin raw-form)))
               (if (not (symbol? name)) (rxc-error "function name must be a symbol"))
               (if (not (rxc-valid-params? params))
                   (rxc-error (string-append "invalid parameters for "
@@ -1270,7 +1321,7 @@
                   (rxc-error (string-append "duplicate function: "
                                             (write-to-string name))))
               (rxc-collect-functions (cdr forms)
-                (append functions (list (list name params body)))))
+                (append functions (list (list name params body origin)))))
             (rxc-collect-functions (cdr forms) functions)))))
 
 (define (rxc-fn-find name functions)
@@ -1304,7 +1355,9 @@
 (define (rxc-forms-need-boxes? forms top-level?)
   (if (null? forms)
       #f
-      (let ((form (car forms)))
+      (let ((form (if top-level?
+                      (rxc-source-unwrap (car forms))
+                      (car forms))))
         (if (and top-level? (rxc-function-definition? form))
             (rxc-forms-need-boxes? (cdr forms) top-level?)
             (if (and (not top-level?) (rxc-function-definition? form))
@@ -1440,28 +1493,53 @@
     (else (rxc-error (string-append "unknown comparison: "
                                     (write-to-string op))))))
 
+(define (rxc-literal-number? expr)
+  (cond
+    ((number? expr) #t)
+    ((and (pair? expr) (equal? (car expr) 'quote)
+          (= (length expr) 2) (number? (nth 1 expr))) #t)
+    (else #f)))
+
+(define (rxc-literal-number expr)
+  (if (number? expr) expr (nth 1 expr)))
+
+(define (rxc-fold-comparison op left right)
+  (cond
+    ((equal? op '<) (< left right))
+    ((equal? op '<=) (<= left right))
+    ((equal? op '>) (> left right))
+    ((equal? op '>=) (>= left right))
+    (else #f)))
+
 (define (rxc-emit-comparison op args env functions)
   (if (not (= (length args) 2))
       (rxc-error (string-append "comparison expects two operands: "
                                 (write-to-string op))))
-  (let* ((true-label (gensym "rxc_cmp_true_"))
-         (end-label (gensym "rxc_cmp_end_"))
-         (left (rxc-emit-expr (car args) env functions))
-         (simple (rxc-simple-to-reg (nth 1 args) 'r1 env functions))
-         (right-code (if (null? simple)
-                         (let ((right (rxc-emit-expr (nth 1 args) env functions)))
-                           (append (list (list 'push 'r0))
-                                   right
-                                   (list (list 'mov 'r1 'r0)
-                                         (list 'pop 'r0))))
-                         simple)))
-    (append left right-code
-      (list (list (rxc-comparison-branch op) 'r0 'r1 true-label)
-            (list 'lda 'r0 #f)
-            (list 'jmp end-label)
-            (list 'label true-label)
-            (list 'lda 'r0 #t)
-            (list 'label end-label)))))
+  (if (and (rxc-literal-number? (car args))
+           (rxc-literal-number? (nth 1 args)))
+      (list (list 'lda 'r0
+                  (if (rxc-fold-comparison op
+                                           (rxc-literal-number (car args))
+                                           (rxc-literal-number (nth 1 args)))
+                      #t #f)))
+      (let* ((true-label (gensym "rxc_cmp_true_"))
+             (end-label (gensym "rxc_cmp_end_"))
+             (left (rxc-emit-expr (car args) env functions))
+             (simple (rxc-simple-to-reg (nth 1 args) 'r1 env functions))
+             (right-code (if (null? simple)
+                             (let ((right (rxc-emit-expr (nth 1 args) env functions)))
+                               (append (list (list 'push 'r0))
+                                       right
+                                       (list (list 'mov 'r1 'r0)
+                                             (list 'pop 'r0))))
+                             simple)))
+        (append left right-code
+          (list (list (rxc-comparison-branch op) 'r0 'r1 true-label)
+                (list 'lda 'r0 #f)
+                (list 'jmp end-label)
+                (list 'label true-label)
+                (list 'lda 'r0 #t)
+                (list 'label end-label))))))
 
 (define (rxc-emit-eq-steps args env functions false-label code)
   (if (null? args)
@@ -1479,13 +1557,42 @@
                   (list 'label ok-label)
                   (list 'push 'r2)))))))
 
+(define (rxc-scalar-literal expr)
+  (cond
+    ((or (number? expr) (string? expr) (rxc-boolean? expr))
+     (list expr))
+    ((and (pair? expr) (equal? (car expr) 'quote)
+          (= (length expr) 2) (symbol? (nth 1 expr)))
+     (list (nth 1 expr)))
+    (else #f)))
+
+(define (rxc-scalar-literals args)
+  (if (null? args)
+      nil
+      (let ((value (rxc-scalar-literal (car args))))
+        (if (not value)
+            #f
+            (let ((rest (rxc-scalar-literals (cdr args))))
+              (if (not rest)
+                  #f
+                  (cons (car value) rest)))))))
+
+(define (rxc-all-equal? values)
+  (if (or (null? values) (null? (cdr values)))
+      #t
+      (and (equal? (car values) (nth 1 values))
+           (rxc-all-equal? (cdr values)))))
+
 (define (rxc-emit-scalar-eq args env functions)
   (if (< (length args) 2)
       (rxc-error "= expects at least two operands"))
-  (let ((simple (if (= (length args) 2)
-                    (rxc-simple-to-reg (nth 1 args) 'r1 env functions)
-                    nil)))
-    (if (not (null? simple))
+  (let ((literals (rxc-scalar-literals args)))
+    (if literals
+        (list (list 'lda 'r0 (if (rxc-all-equal? literals) #t #f)))
+        (let ((simple (if (= (length args) 2)
+                          (rxc-simple-to-reg (nth 1 args) 'r1 env functions)
+                          nil)))
+          (if (not (null? simple))
         (append (rxc-emit-expr (car args) env functions)
                 simple
                 (list (list 'eq 'r0 'r0 'r1)))
@@ -1500,7 +1607,7 @@
                   (list 'jmp end-label)
                   (list 'label false-label)
                   (list 'lda 'r0 #f)
-                  (list 'label end-label)))))))
+                  (list 'label end-label)))))))))
 
 (define (rxc-emit-data-equal args env functions)
   (if (not (= (length args) 2))
@@ -1524,6 +1631,16 @@
           (rxc-emit-expr-tail (car forms) env functions tail?)
           (append (rxc-emit-expr (car forms) env functions)
                   (rxc-emit-sequence (cdr forms) env functions tail?)))))
+
+(define (rxc-const-truth expr)
+  (cond
+    ((and (pair? expr) (equal? (car expr) 'quote) (= (length expr) 2))
+     (let ((value (nth 1 expr)))
+       (if (or (equal? value nil) (equal? value #f)) 'false 'true)))
+    ((or (equal? expr nil) (equal? expr #f)) 'false)
+    ((equal? expr #t) 'true)
+    ((or (number? expr) (string? expr)) 'true)
+    (else 'unknown)))
 
 (define (rxc-if-constant-test test-code)
   (if (and (= (length test-code) 1)
@@ -1587,40 +1704,63 @@
                   (list (list 'label end-label)))))))))
 
 (define (rxc-emit-not operand env functions)
-  (let ((truthy-label (gensym "rxc_not_true_"))
-        (end-label (gensym "rxc_not_end_")))
-    (append (rxc-emit-expr operand env functions)
-      (list (list 'bt 'r0 truthy-label)
-            (list 'lda 'r0 #t)
-            (list 'jmp end-label)
-            (list 'label truthy-label)
-            (list 'lda 'r0 #f)
-            (list 'label end-label)))))
+  (let ((kind (rxc-const-truth operand)))
+    (cond
+      ((equal? kind 'true) (list (list 'lda 'r0 #f)))
+      ((equal? kind 'false) (list (list 'lda 'r0 #t)))
+      (else
+       (let ((truthy-label (gensym "rxc_not_true_"))
+             (end-label (gensym "rxc_not_end_")))
+         (append (rxc-emit-expr operand env functions)
+           (list (list 'bt 'r0 truthy-label)
+                 (list 'lda 'r0 #t)
+                 (list 'jmp end-label)
+                 (list 'label truthy-label)
+                 (list 'lda 'r0 #f)
+                 (list 'label end-label))))))))
 
 (define (rxc-emit-and args env functions tail?)
   (if (null? args)
       (list (list 'lda 'r0 #t))
-      (if (null? (cdr args))
-          (rxc-emit-expr-tail (car args) env functions tail?)
-          (let ((next-label (gensym "rxc_and_next_"))
-                (end-label (gensym "rxc_and_end_")))
-            (append (rxc-emit-expr (car args) env functions)
-              (list (list 'bt 'r0 next-label)
-                    (list 'jmp end-label)
-                    (list 'label next-label))
-              (rxc-emit-and (cdr args) env functions tail?)
-              (list (list 'label end-label)))))))
+      (let ((kind (rxc-const-truth (car args))))
+        (cond
+          ((equal? kind 'false)
+           (rxc-emit-expr (car args) env functions))
+          ((equal? kind 'true)
+           (if (null? (cdr args))
+               (rxc-emit-expr-tail (car args) env functions tail?)
+               (rxc-emit-and (cdr args) env functions tail?)))
+          ((null? (cdr args))
+           (rxc-emit-expr-tail (car args) env functions tail?))
+          (else
+           (let ((next-label (gensym "rxc_and_next_"))
+                 (end-label (gensym "rxc_and_end_")))
+             (append (rxc-emit-expr (car args) env functions)
+               (list (list 'bt 'r0 next-label)
+                     (list 'jmp end-label)
+                     (list 'label next-label))
+               (rxc-emit-and (cdr args) env functions tail?)
+               (list (list 'label end-label)))))))))
 
 (define (rxc-emit-or args env functions tail?)
   (if (null? args)
       (list (list 'lda 'r0 #f))
-      (if (null? (cdr args))
-          (rxc-emit-expr-tail (car args) env functions tail?)
-          (let ((end-label (gensym "rxc_or_end_")))
-            (append (rxc-emit-expr (car args) env functions)
-              (list (list 'bt 'r0 end-label))
-              (rxc-emit-or (cdr args) env functions tail?)
-              (list (list 'label end-label)))))))
+      (let ((kind (rxc-const-truth (car args))))
+        (cond
+          ((equal? kind 'true)
+           (rxc-emit-expr (car args) env functions))
+          ((equal? kind 'false)
+           (if (null? (cdr args))
+               (rxc-emit-expr-tail (car args) env functions tail?)
+               (rxc-emit-or (cdr args) env functions tail?)))
+          ((null? (cdr args))
+           (rxc-emit-expr-tail (car args) env functions tail?))
+          (else
+           (let ((end-label (gensym "rxc_or_end_")))
+             (append (rxc-emit-expr (car args) env functions)
+               (list (list 'bt 'r0 end-label))
+               (rxc-emit-or (cdr args) env functions tail?)
+               (list (list 'label end-label)))))))))
 
 (define rxc-globals nil)
 (define rxc-hosts nil)
@@ -1650,7 +1790,7 @@
 (define (rxc-collect-globals forms globals address)
   (if (null? forms)
       globals
-      (let ((form (car forms)))
+      (let ((form (rxc-source-unwrap (car forms))))
         (if (rxc-value-define? form)
             (let ((name (nth 1 form)))
               (if (not (null? (rxc-env-find name globals)))
@@ -2209,11 +2349,19 @@
 (define (rxc-diff-list items acc)
   (if (null? items) acc (rxc-diff-list (cdr items) (- acc (car items)))))
 
+(define (rxc-div-list items acc)
+  (if (null? items)
+      acc
+      (if (= (car items) 0)
+          nil
+          (rxc-div-list (cdr items) (/ acc (car items))))))
+
 (define (rxc-fold-binary op args)
   (cond
     ((equal? op '+) (rxc-sum-list args 0))
     ((equal? op '*) (rxc-prod-list args 1))
     ((equal? op '-) (rxc-diff-list (cdr args) (car args)))
+    ((equal? op '/) (rxc-div-list (cdr args) (car args)))
     (else nil)))
 
 (define (rxc-self-mov? instr)
@@ -2694,9 +2842,65 @@
                 (else
                  (rxc-coalesce-code rest (cons instr acc)))))))))
 
+(define (rxc-collect-jump-aliases code acc)
+  (if (null? code)
+      acc
+      (let ((instr (car code)))
+        (if (and (pair? instr) (equal? (car instr) 'label)
+                 (pair? (cdr code)))
+            (let ((next (nth 1 code)))
+              (if (and (pair? next) (equal? (car next) 'jmp)
+                       (symbol? (nth 1 next))
+                       (not (equal? (nth 1 instr) (nth 1 next))))
+                  (rxc-collect-jump-aliases (cdr code)
+                    (cons (list (nth 1 instr) (nth 1 next)) acc))
+                  (rxc-collect-jump-aliases (cdr code) acc)))
+            (rxc-collect-jump-aliases (cdr code) acc)))))
+
+(define (rxc-resolve-label label aliases depth)
+  (if (>= depth 32)
+      label
+      (let ((found (rxc-binding-find label aliases)))
+        (if (or (null? found) (equal? label (nth 1 found)))
+            label
+            (rxc-resolve-label (nth 1 found) aliases (+ depth 1))))))
+
+(define (rxc-thread-instr instr aliases)
+  (if (not (pair? instr))
+      instr
+      (let ((op (car instr)))
+        (cond
+          ((equal? op 'jmp)
+           (list 'jmp (rxc-resolve-label (nth 1 instr) aliases 0)))
+          ((equal? op 'bt)
+           (list 'bt (nth 1 instr)
+                 (rxc-resolve-label (nth 2 instr) aliases 0)))
+          ((or (equal? op 'beq) (equal? op 'bne) (equal? op 'blt)
+               (equal? op 'bgt) (equal? op 'ble) (equal? op 'bge))
+           (list op (nth 1 instr) (nth 2 instr)
+                 (rxc-resolve-label (nth 3 instr) aliases 0)))
+          ((equal? op 'catch)
+           (list 'catch (rxc-resolve-label (nth 1 instr) aliases 0)))
+          ((equal? op 'tailcall)
+           (list 'tailcall (rxc-resolve-label (nth 1 instr) aliases 0)
+                 (nth 2 instr)))
+          (else instr)))))
+
+(define (rxc-thread-code code aliases)
+  (if (null? code)
+      nil
+      (cons (rxc-thread-instr (car code) aliases)
+            (rxc-thread-code (cdr code) aliases))))
+
+(define (rxc-thread-jumps code)
+  (let ((aliases (rxc-collect-jump-aliases code nil)))
+    (if (null? aliases)
+        code
+        (rxc-thread-code code aliases))))
+
 (define (rxc-optimize-code code)
   (rxc-fast-dce
-    (rxc-coalesce-code (rxc-strip-dead code #f) nil)
+    (rxc-coalesce-code (rxc-thread-jumps (rxc-strip-dead code #f)) nil)
     nil))
 
 (define (rxc-emit-builtin name args env functions)
@@ -2909,6 +3113,14 @@
 
 (define (rxc-emit-expr-tail expr env functions tail?)
   (set! rxc-current-form expr)
+  (if rxc-source-debug
+      (let ((marker (rxc-form-source-marker expr)))
+        (if (null? marker)
+            (rxc-emit-expr-tail-raw expr env functions tail?)
+            (append marker (rxc-emit-expr-tail-raw expr env functions tail?))))
+      (rxc-emit-expr-tail-raw expr env functions tail?)))
+
+(define (rxc-emit-expr-tail-raw expr env functions tail?)
   (cond
     ((number? expr)
      (list (list 'lda 'r0 expr)))
@@ -3039,6 +3251,8 @@
                                (write-to-string expr))))))
 
 (define (rxc-compile expr)
+  (set! rxc-current-file "")
+  (set! rxc-source-debug #f)
   (set! rxc-globals nil)
   (set! rxc-hosts nil)
   (set! rxc-auto-hosts-loaded #f)
@@ -3076,16 +3290,47 @@
        (pair? (cdr form))
        (symbol? (nth 1 form))))
 
+(define (rxc-source-marker-code path line col)
+  (list (list 'src path line col)))
+
+(define (rxc-form-source-marker form)
+  (if (not (equal? rxc-current-file ""))
+      (let ((loc (value-location form)))
+        (if (null? loc)
+            nil
+            (rxc-source-marker-code rxc-current-file (car loc) (nth 1 loc))))
+      nil))
+
 (define (rxc-emit-forms forms env functions top-level? tail?)
   (if (null? forms)
       nil
-      (let ((form (car forms))
-            (in-tail (and tail? (null? (cdr forms)))))
-        (set! rxc-current-form form)
+      (let ((raw-form (car forms)))
+        (if (rxc-source-form? raw-form)
+            (let ((saved-file rxc-current-file))
+              (set! rxc-current-file (rxc-source-path raw-form))
+              (let ((code
+                      (append
+                        (rxc-source-marker-code (rxc-source-path raw-form)
+                                                (nth 2 raw-form) (nth 3 raw-form))
+                        (rxc-emit-forms
+                          (cons (rxc-source-inner raw-form) (cdr forms))
+                          env functions top-level? tail?))))
+                (set! rxc-current-file saved-file)
+                code))
+            (let ((form raw-form)
+                  (in-tail (and tail? (null? (cdr forms)))))
+              (set! rxc-current-form form)
+              (append
+                (rxc-form-source-marker form)
+                (rxc-emit-forms-plain form (cdr forms) env functions
+                                      top-level? tail? in-tail)))))))
+
+(define (rxc-emit-forms-plain form remaining env functions top-level? tail? in-tail)
+  (let ((forms remaining))
         (cond
           ((rxc-function-definition? form)
            (if top-level?
-               (rxc-emit-forms (cdr forms) env functions top-level? tail?)
+               (rxc-emit-forms forms env functions top-level? tail?)
                (let* ((signature (nth 1 form))
                       (name (car signature))
                       (params (cdr signature))
@@ -3113,7 +3358,7 @@
                         (store (list (list 'ldl 'r1 slot)
                                      (list 'cellset 'r1 'r0))))
                    (append prebox closure-code store
-                     (rxc-emit-forms (cdr forms) env2 functions
+                     (rxc-emit-forms forms env2 functions
                                      top-level? tail?))))))
           ((rxc-value-define? form)
            (if (not (= (length form) 3))
@@ -3127,7 +3372,7 @@
                        (let ((code (rxc-emit-expr (nth 2 form) env functions)))
                          (append code
                            (list (list 'sta 'r0 address))
-                           (rxc-emit-forms (cdr forms) env functions top-level? tail?)))))
+                           (rxc-emit-forms forms env functions top-level? tail?)))))
                  (begin
                    (if (not (null? (rxc-env-find name env)))
                        (rxc-error (string-append "duplicate variable: "
@@ -3137,36 +3382,41 @@
                      (let ((env2 (cons (list name slot) env)))
                        (append code
                          (rxc-store-local-code slot)
-                         (rxc-emit-forms (cdr forms) env2 functions
+                         (rxc-emit-forms forms env2 functions
                                          top-level? tail?))))))))
           ((rxc-statement? form 'set!)
            (if (not (and (= (length form) 3) (symbol? (nth 1 form))))
                (rxc-error "set! expects (set! name expression)"))
            (append (rxc-emit-set! (nth 1 form) (nth 2 form) env functions)
-                   (rxc-emit-forms (cdr forms) env functions top-level? tail?)))
+                   (rxc-emit-forms forms env functions top-level? tail?)))
           ((rxc-statement? form 'print)
            (if (not (= (length form) 2))
                (rxc-error "print expects (print expression)"))
            (append (rxc-emit-expr (nth 1 form) env functions)
                    (list (list 'print 'r0))
-                   (rxc-emit-forms (cdr forms) env functions top-level? tail?)))
+                   (rxc-emit-forms forms env functions top-level? tail?)))
           (else
            (append (rxc-emit-expr-tail form env functions in-tail)
-                   (rxc-emit-forms (cdr forms) env functions top-level? tail?)))))))
+                   (rxc-emit-forms forms env functions top-level? tail?))))))
 
 (define (rxc-emit-function entry functions)
   (let* ((name (car entry))
          (params (nth 1 entry))
          (body (nth 2 entry))
+         (origin (if (>= (length entry) 4) (nth 3 entry) nil))
          (required (length (rxc-params-fixed params)))
          (variadic (rxc-params-has-rest? params))
          (saved-cursor rxc-slot-cursor)
          (saved-box rxc-box-locals)
-         (saved-tail rxc-tail-arity))
+         (saved-tail rxc-tail-arity)
+         (saved-file rxc-current-file))
     (let ((boxed (rxc-forms-need-boxes? body #f)))
       (set! rxc-slot-cursor 0)
       (set! rxc-box-locals boxed)
       (set! rxc-tail-arity required)
+      (if origin
+          (set! rxc-current-file (nth 0 origin))
+          nil)
       (let* ((setup (rxc-setup-param-bindings params))
              (env (nth 0 setup))
              (param-code (nth 1 setup))
@@ -3175,10 +3425,14 @@
         (set! rxc-slot-cursor saved-cursor)
         (set! rxc-box-locals saved-box)
         (set! rxc-tail-arity saved-tail)
+        (set! rxc-current-file saved-file)
         (rxc-allocate-code
           (append
-            (list (list 'label name)
-                  (list 'enter slots))
+            (list (list 'label name))
+            (if origin
+                (list (list 'src (nth 0 origin) (nth 1 origin) (nth 2 origin)))
+                nil)
+            (list (list 'enter slots))
             param-code
             body-code
             (list (list 'leave)
@@ -3188,6 +3442,8 @@
 (define (rxc-compile-program forms)
   (if (not (or (null? forms) (pair? forms)))
       (rxc-error "program must be a list of forms"))
+  (set! rxc-current-file "")
+  (set! rxc-source-debug (rxc-has-source-forms? forms))
   (set! rxc-hyg-alias-map nil)
   (set! rxc-hyg-source-map nil)
   (set! rxc-auto-hosts-loaded #f)
@@ -3238,20 +3494,20 @@
           #t
           (rxc-path-member? path (cdr paths)))))
 
-(define (rxc-expand-source-forms forms seen)
+(define (rxc-expand-source-forms path forms seen)
   (if (null? forms)
       (list nil seen)
       (let ((form (car forms)))
         (if (rxc-load-file-form? form)
-            (let ((path (nth 1 form)))
-              (if (rxc-path-member? path seen)
-                  (rxc-expand-source-forms (cdr forms) seen)
-                  (let* ((loaded (rxc-read-source-list (list path) seen))
-                         (rest (rxc-expand-source-forms (cdr forms) (nth 1 loaded))))
+            (let ((loaded-path (nth 1 form)))
+              (if (rxc-path-member? loaded-path seen)
+                  (rxc-expand-source-forms path (cdr forms) seen)
+                  (let* ((loaded (rxc-read-source-list (list loaded-path) seen))
+                         (rest (rxc-expand-source-forms path (cdr forms) (nth 1 loaded))))
                     (list (append (nth 0 loaded) (nth 0 rest))
                           (nth 1 rest)))))
-            (let ((rest (rxc-expand-source-forms (cdr forms) seen)))
-              (list (cons form (nth 0 rest))
+            (let ((rest (rxc-expand-source-forms path (cdr forms) seen)))
+              (list (cons (rxc-source-wrap path form) (nth 0 rest))
                     (nth 1 rest)))))))
 
 (define (rxc-read-source-list paths seen)
@@ -3261,7 +3517,7 @@
         (if (rxc-path-member? path seen)
             (rxc-read-source-list (cdr paths) seen)
             (let* ((forms (read-all (file-read path)))
-                   (expanded (rxc-expand-source-forms forms (cons path seen)))
+                   (expanded (rxc-expand-source-forms path forms (cons path seen)))
                    (rest (rxc-read-source-list (cdr paths) (nth 1 expanded))))
               (list (append (nth 0 expanded) (nth 0 rest))
                     (nth 1 rest)))))))

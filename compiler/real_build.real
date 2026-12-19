@@ -18,3 +18,11 @@
 
 (define (rb-run-bytecode-file path)
   (rvm-run-silent (rb-load-bytecode path)))
+
+(define (rb-start-world-file path)
+  (rvm-world-start (rb-load-bytecode path)))
+
+(define (rb-reload-world-file manifest-path output-path)
+  (rvm-world-stop)
+  (rb-build-project-file manifest-path output-path)
+  (rb-start-world-file output-path))

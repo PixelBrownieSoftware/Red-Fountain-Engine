@@ -85,13 +85,18 @@ strings/lists, multiple values (`values`/`call-with-values`/`let-values`),
 conditions (`catch`/`catch-result`/`throw`), `try-eval`, standard prelude and
 macro definitions in compiled projects, `map`/`filter`,
 quasiquote, procedural macros, hygienic `syntax-rules` macros, full
-direct/indirect tail-call lowering, host-call bindings (`declare-host`/`host-call`)
-with lazy host-environment auto-discovery and opaque entity values, recursive
-top-level `load-file`/`require` loading, bytecode artifact build/load helpers
-(`compiler/real_build.real`), multi-file and manifest project compilation (`rxc-compile-files`,
-`rxc-compile-project`), compile-time source locations, constant folding,
-dead-write elimination, register allocation with spilling, and register move
-coalescing.
+direct/indirect tail-call lowering, persistent world hook execution and
+artifact hot reload (`rb-start-world-file`/`rb-reload-world-file`), engine
+manifest-project compiled launch/reload with interpreter fallback
+(`examples/lib/compiled_runtime.real`), source-mapped bytecode and runtime
+error/debug locations, constant truth/comparison/division folding and jump
+threading, host-call bindings (`declare-host`/`host-call`) with lazy
+host-environment auto-discovery and opaque entity values, recursive top-level
+`load-file`/`require` loading, bytecode artifact build/load helpers
+(`compiler/real_build.real`), multi-file and manifest project compilation
+(`rxc-compile-files`, `rxc-compile-project`), compile-time source locations,
+constant folding, dead-write elimination, register allocation with spilling,
+and register move coalescing.
 
 Self-hosting is verified in tests:
 
@@ -103,9 +108,11 @@ Self-hosting is verified in tests:
 
 Example VM assembly lives in `examples/asm/`; see
 [docs/REAL_VM.md](docs/REAL_VM.md) for the bytecode format, instruction set,
-compiler behavior, and current limitations. The C interpreter remains the full
-reference implementation and fallback; the compiled REAL path is not yet the
-default runtime for engine projects, and engine/API coverage is still growing.
+compiler behavior, and current limitations. Manifest projects launched by the
+engine attempt the compiled REAL world path first and fall back to the C
+interpreter if compilation or startup is unavailable; single-file engine
+projects still run through the C interpreter, and engine/API coverage is still
+growing.
 
 ## Worlds and manifests
 

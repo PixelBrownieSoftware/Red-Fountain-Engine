@@ -449,6 +449,23 @@
   (equal? (rvm-run-silent (rvasm-assemble restlist-program)) (list 3))
   "restlist/setargc opcodes produced wrong output")
 
+; Source-location pseudo instructions populate compact source maps.
+(define source-map-program
+  (list 'asm
+    (list 'src "sample.real" 4 2)
+    (list 'lda 'r0 1)
+    (list 'src "sample.real" 9 5)
+    (list 'print 'r0)
+    (list 'halt)))
+(define source-map-bytecode (rvasm-assemble source-map-program))
+(rvasm-test-check
+  (equal? (nth 6 source-map-bytecode)
+          '(sources ((0 "sample.real" 4 2) (1 "sample.real" 9 5))))
+  "Assembler source map was wrong")
+(rvasm-test-check
+  (equal? (rvm-run-silent source-map-bytecode) (list 1))
+  "Source-map pseudo instruction changed program output")
+
 ; Duplicate labels must fail at assembly time.
 (let ((bad-label
         (try-eval

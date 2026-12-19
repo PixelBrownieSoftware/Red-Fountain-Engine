@@ -110,6 +110,20 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 80 | `(catch-pop)` | — | remove top active catch handler |
 | 81 | `(throw Rtag Rvalue)` | `a=Rtag`, `b=Rvalue` | unwind to nearest catch with matching tag |
 
+Bytecode also carries an optional `(labels ((name index)...))` table and a
+compact `(sources ((word "path" line column)...))` table emitted by the
+assembler. Translating `(src "path" line column)` pseudo instructions (which
+emit no words) lets source files map word ranges back to REAL source lines.
+`rvm-world-start` loads bytecode into a persistent world VM and executes its
+top-level initialization to `halt`; `rvm-world-call` invokes an exported label
+(symbol/string first argument, remaining arguments as call arguments) and
+returns the hook result while preserving memory/global state;
+`rvm-world-has-label?` probes exported hook labels and `rvm-world-active?`
+reports whether a persistent world is loaded; `rvm-world-stop` destroys the
+world VM. `rvm-debug-*` remains a separate machine. Runtime errors append the
+mapped REAL source location when available and debug snapshots expose the
+current source tuple; VM snapshot slot 12 is `(path line column)` or nil.
+
 Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
 closure calls; version 4 added `eq`/`equal`; version 5 added strings/lists
 operations; version 6 added runtime meta operations; version 7 added UTF-8 and
@@ -433,8 +447,9 @@ Calling convention:
   constant. The VM looks up `name` in the active host environment, requires a
   native builtin binding, invokes it with a REAL list of argument values, and
   leaves the result in `r0`. Missing bindings/native errors fail cleanly as VM
-  errors. This is the bridge for engine/Anima bindings; launcher/runtime
-  wiring and broader API coverage remain next steps.
+  errors. This is the bridge for engine/Anima bindings; manifest engine
+  projects use it through `examples/lib/compiled_runtime.real`, while broader
+  compiled engine/API coverage remains ongoing work.
 - Calls may appear before top-level function definitions; all top-level
   functions and lambda bodies are collected and emitted after the main `halt`.
 - Functions/closures see their parameters, their own local `define`s, `let`
@@ -465,11 +480,13 @@ operations, `map`/`filter`, UTF-8/string/list/math helpers, `quasiquote`/
 `unquote`/`unquote-splicing`, `when`/`unless`, procedural `define-macro`/
 `defmacro` macros, constant folding and constant-`if` branch selection,
 simple-operand and call-argument register fast paths, dead-code stripping after
-`jmp`/`halt`, dead-write elimination, unboxed non-captured locals, global
-local-slot register allocation with spilling, temporary-move coalescing into
-adjacent operations, full direct/indirect tail-call lowering with constant-depth
-recursion, a host-call binding bridge with top-level `declare-host`
-declarations, and multi-file compilation via
+`jmp`/`halt`/`throw`, dead-write elimination, unboxed non-captured locals,
+global local-slot register allocation with spilling, temporary-move coalescing
+into adjacent operations, compile-time constant `not`/`and`/`or`/comparison/
+division/scalar-equality folding (with short-circuit preservation), alias-label
+jump threading, full direct/indirect tail-call lowering
+with constant-depth recursion, a host-call binding bridge with top-level
+`declare-host` declarations, and multi-file compilation via
 `rxc-compile-files` (reads and combines source files in order, recursively
 expanding top-level `(load-file "path")`/`(require "path")` forms with
 path-deduplication) plus manifest-aware `rxc-compile-project` (loads the
@@ -477,8 +494,25 @@ standard `examples/lib/prelude.real` and `examples/lib/real_macros.real` into
 the same seen set, reads `manifest.real` `files`/`entry` paths relative to the
 manifest directory and compiles them in order). `compiler/real_build.real`
 provides `rb-build-project-bytecode`, `rb-build-project-file`,
-`rb-write-bytecode`, `rb-load-bytecode`, and `rb-run-bytecode-file` to compile
-and serialize/restore `rvm-code` project artifacts with `write-data`/`read-all`. Parameter destructuring, `&rest`, `letrec*`, multiple
+`rb-write-bytecode`, `rb-load-bytecode`, `rb-run-bytecode-file`,
+`rb-start-world-file`, and `rb-reload-world-file` to compile, serialize,
+restore, call hooks on, and hot-reload `rvm-code` project artifacts with
+`write-data`/`read-all`. Compiled-world hooks (`update`, `render`, event
+callbacks) execute through `rvm-world-call` with persistent globals/memory;
+`rb-reload-world-file` rebuilds and restarts a world after source changes.
+The engine bridge tries manifest projects on the compiled world path first:
+`engine-compiled-launch` lazily loads `compiler/real_build.real`, builds the
+project bytecode, starts a persistent VM world, and dispatches project hooks
+(`update`, `render`, event callbacks) through `rvm-world-call` while the
+bootstrap handles the global command overlay and input dispatch. On build or
+startup failure it falls back to the C interpreter. Watched project changes
+trigger compiled rebuild/restart through `engine-compiled-reload`; single-file
+engine projects still use the C interpreter path, and broader compiled
+engine/API coverage is the next step. `rxc-compile-files`/`rxc-compile-project`
+wrap top-level forms with source metadata, emit `(src ...)` annotations during
+codegen, and preserve nested locations where unchanged so runtime errors and
+debug snapshots report REAL file/line/column positions. Parameter
+destructuring, `&rest`, `letrec*`, multiple
 values, conditions/catch/throw, `try-eval`, and prelude macros (`do`,
 `restart-case`, `guard`, `let-values`) are covered by tests. Procedural macro
 helpers can call top-level REAL functions during macro expansion. `tests/real_selfhost_test.real` compiles the
@@ -489,9 +523,9 @@ self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
-future compiler work is explicit loop syntax/induction optimizations,
-compiled world hook/launcher cutover and hot reload, broader compiled
-engine/API coverage, cross-block constant propagation, richer diagnostics and
+future compiler work is broader compiled engine/API coverage and single-file
+compiled launcher cutover, cross-block constant propagation and loop
+optimizations, function inlining/dead function removal, richer diagnostics and
 further VM/runtime performance tuning.
 Keep opcode numbers and encoding versioned; add instructions only when
 exercised by tests.

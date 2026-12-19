@@ -8,6 +8,7 @@
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
 #define RVM_VERSION 12
+#define RVM_SENTINEL_RETURN UINT32_MAX
 
 enum {
     RVM_OP_HALT = 0,
@@ -138,6 +139,18 @@ typedef struct {
 } VmCatches;
 
 typedef struct {
+    char *name;
+    uint32_t target;
+} VmLabel;
+
+typedef struct {
+    uint32_t word;
+    char *file;
+    int32_t line;
+    int32_t column;
+} VmSource;
+
+typedef struct {
     lisp_value *program;
     uint32_t *words;
     size_t word_count;
@@ -151,6 +164,11 @@ typedef struct {
     VmCallStack call_stack;
     VmFrames frames;
     VmCatches catches;
+    VmLabel *labels;
+    size_t label_count;
+    VmSource *sources;
+    size_t source_count;
+    long last_source_index;
     size_t fp;
     lisp_value **output_values;
     size_t output_count;
@@ -169,6 +187,8 @@ typedef struct {
 
 static VmMachine debug_machine;
 static bool debug_active = false;
+static VmMachine world_machine;
+static bool world_active = false;
 
 static lisp_value *vm_field(lisp_value *record, const char *key) {
     if (!record || record->type != LISP_CONS) return NULL;
@@ -576,6 +596,7 @@ static void vm_machine_release_state(VmMachine *m) {
     m->ip = 0;
     m->steps = 0;
     m->last_line = -1;
+    m->last_source_index = -1;
     m->gensym_counter = 0;
     m->halted = false;
     m->error = false;
@@ -599,6 +620,21 @@ static void vm_machine_destroy(VmMachine *m) {
     free(m->line_map);
     m->line_map = NULL;
     m->line_count = 0;
+    for (size_t i = 0; i < m->label_count; i++) {
+        free(m->labels[i].name);
+        m->labels[i].name = NULL;
+    }
+    free(m->labels);
+    m->labels = NULL;
+    m->label_count = 0;
+    for (size_t i = 0; i < m->source_count; i++) {
+        free(m->sources[i].file);
+        m->sources[i].file = NULL;
+    }
+    free(m->sources);
+    m->sources = NULL;
+    m->source_count = 0;
+    m->last_source_index = -1;
     if (m->program && m->program->type != LISP_NIL)
         lisp_release(&m->program);
     m->program = NULL;
@@ -644,14 +680,164 @@ static bool vm_machine_load(VmMachine *m, lisp_value *program, const char **erro
         m->line_map = NULL;
         m->line_count = 0;
     }
+    lisp_value *labels_field = vm_field(program, "labels");
+    if (labels_field) {
+        lisp_value *entries = vm_field_values(labels_field);
+        size_t label_count = 0;
+        for (lisp_value *cur = entries; cur && cur->type == LISP_CONS;
+             cur = cur->data.cons.cdr)
+            label_count++;
+        if (label_count > 0) {
+            m->labels = calloc(label_count, sizeof(VmLabel));
+            if (!m->labels) {
+                *error = "rvm: out of memory reading labels";
+                return false;
+            }
+            size_t index = 0;
+            for (lisp_value *cur = entries; cur && cur->type == LISP_CONS;
+                 cur = cur->data.cons.cdr) {
+                lisp_value *entry = cur->data.cons.car;
+                if (!entry || entry->type != LISP_CONS ||
+                    !entry->data.cons.car ||
+                    (entry->data.cons.car->type != LISP_SYMBOL &&
+                     entry->data.cons.car->type != LISP_STRING)) {
+                    *error = "rvm: invalid label entry";
+                    return false;
+                }
+                const char *name = entry->data.cons.car->type == LISP_SYMBOL
+                                       ? entry->data.cons.car->data.symbol
+                                       : entry->data.cons.car->data.string;
+                lisp_value *rest = entry->data.cons.cdr;
+                if (!rest || rest->type != LISP_CONS ||
+                    !rest->data.cons.car ||
+                    rest->data.cons.car->type != LISP_NUMBER) {
+                    *error = "rvm: invalid label target";
+                    return false;
+                }
+                double target_number = rest->data.cons.car->data.number;
+                if (!isfinite(target_number) || target_number < 0.0 ||
+                    target_number > 4294967295.0 ||
+                    floor(target_number) != target_number) {
+                    *error = "rvm: invalid label target";
+                    return false;
+                }
+                m->labels[index].name = malloc(strlen(name) + 1);
+                if (!m->labels[index].name) {
+                    *error = "rvm: out of memory copying label";
+                    return false;
+                }
+                strcpy(m->labels[index].name, name);
+                m->labels[index].target = (uint32_t)target_number;
+                index++;
+            }
+            m->label_count = label_count;
+        }
+    }
+    lisp_value *sources_field = vm_field(program, "sources");
+    if (sources_field) {
+        lisp_value *entries = vm_field_values(sources_field);
+        size_t source_count = 0;
+        for (lisp_value *cur = entries; cur && cur->type == LISP_CONS;
+             cur = cur->data.cons.cdr)
+            source_count++;
+        if (source_count > 0) {
+            m->sources = calloc(source_count, sizeof(VmSource));
+            if (!m->sources) {
+                *error = "rvm: out of memory reading sources";
+                return false;
+            }
+            size_t index = 0;
+            for (lisp_value *cur = entries; cur && cur->type == LISP_CONS;
+                 cur = cur->data.cons.cdr) {
+                lisp_value *entry = cur->data.cons.car;
+                if (!entry || entry->type != LISP_CONS)
+                    continue;
+                lisp_value *word_v = entry->data.cons.car;
+                lisp_value *rest = entry->data.cons.cdr;
+                if (!word_v || word_v->type != LISP_NUMBER ||
+                    !rest || rest->type != LISP_CONS)
+                    continue;
+                lisp_value *file_v = rest->data.cons.car;
+                lisp_value *r2 = rest->data.cons.cdr;
+                if (!file_v || file_v->type != LISP_STRING ||
+                    !r2 || r2->type != LISP_CONS)
+                    continue;
+                lisp_value *line_v = r2->data.cons.car;
+                lisp_value *r3 = r2->data.cons.cdr;
+                if (!line_v || line_v->type != LISP_NUMBER ||
+                    !r3 || r3->type != LISP_CONS)
+                    continue;
+                lisp_value *col_v = r3->data.cons.car;
+                if (!col_v || col_v->type != LISP_NUMBER)
+                    continue;
+                double word_n = word_v->data.number;
+                double line_n = line_v->data.number;
+                double col_n = col_v->data.number;
+                if (!isfinite(word_n) || word_n < 0 || word_n > 4294967295.0 ||
+                    floor(word_n) != word_n)
+                    continue;
+                m->sources[index].word = (uint32_t)word_n;
+                m->sources[index].file = malloc(strlen(file_v->data.string) + 1);
+                if (!m->sources[index].file) {
+                    *error = "rvm: out of memory copying source path";
+                    return false;
+                }
+                strcpy(m->sources[index].file, file_v->data.string);
+                m->sources[index].line = (int32_t)line_n;
+                m->sources[index].column = (int32_t)col_n;
+                index++;
+            }
+            m->source_count = index;
+        }
+    }
+    m->last_source_index = -1;
     m->program = lisp_retain(program);
     return true;
+}
+
+static bool vm_machine_find_label(VmMachine *m, const char *name,
+                                  uint32_t *target) {
+    for (size_t i = 0; i < m->label_count; i++) {
+        if (m->labels[i].name && strcmp(m->labels[i].name, name) == 0) {
+            *target = m->labels[i].target;
+            return true;
+        }
+    }
+    return false;
 }
 
 static int32_t vm_current_line(const VmMachine *m) {
     if (m->line_map && m->ip < m->word_count)
         return m->line_map[m->ip];
     return m->last_line;
+}
+
+static long vm_source_at(const VmMachine *m, size_t word) {
+    if (!m->sources || m->source_count == 0) return -1;
+    size_t lo = 0, hi = m->source_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (m->sources[mid].word <= word)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo == 0 ? -1 : (long)(lo - 1);
+}
+
+static void vm_format_error(const VmMachine *m, char *out, size_t out_size) {
+    long index = m->last_source_index;
+    if (index >= 0 && (size_t)index < m->source_count &&
+        m->sources[index].file && m->sources[index].file[0]) {
+        snprintf(out, out_size, "%s at %s:%d:%d", m->error_message,
+                 m->sources[index].file, (int)m->sources[index].line,
+                 (int)m->sources[index].column);
+    } else if (m->last_line >= 0) {
+        snprintf(out, out_size, "%s at bytecode line %d", m->error_message,
+                 (int)m->last_line);
+    } else {
+        snprintf(out, out_size, "%s", m->error_message);
+    }
 }
 
 static bool vm_proper_list_p(lisp_value *value) {
@@ -814,6 +1000,7 @@ static bool vm_step(VmMachine *m) {
     int32_t source_line = (m->line_map && m->ip < m->line_count)
                               ? m->line_map[m->ip] : -1;
     m->last_line = source_line;
+    m->last_source_index = vm_source_at(m, m->ip);
     uint32_t word = m->words[m->ip++];
     unsigned op = (word >> 24) & 0xffu;
     unsigned a = (word >> 16) & 0xffu;
@@ -1014,10 +1201,14 @@ static bool vm_step(VmMachine *m) {
             size_t top = m->call_stack.count - 1;
             vm_tail_restore_registers(m, top);
             vm_call_pop(&m->call_stack, &return_ip);
-            m->ip = return_ip;
-            if (m->ip > m->word_count) {
-                vm_set_error(m, "rvm: invalid return address");
-                ok = false;
+            if (return_ip == RVM_SENTINEL_RETURN) {
+                m->halted = true;
+            } else {
+                m->ip = return_ip;
+                if (m->ip > m->word_count) {
+                    vm_set_error(m, "rvm: invalid return address");
+                    ok = false;
+                }
             }
         }
     } else if (op == RVM_OP_PUSH) {
@@ -2024,7 +2215,29 @@ static lisp_value *vm_machine_snapshot(VmMachine *m) {
         lisp_value *str = lisp_string(text);
         vm_list_prepend(&stack, str);
     }
-    lisp_value *error = lisp_string(m->error ? m->error_message : "");
+    lisp_value *error = lisp_nil();
+    if (m->error) {
+        char message[sizeof(m->error_message) + 512];
+        vm_format_error(m, message, sizeof(message));
+        error = lisp_string(message);
+    } else {
+        error = lisp_string("");
+    }
+    lisp_value *source = lisp_nil();
+    long source_index = m->last_source_index;
+    if (source_index < 0 && m->ip < m->word_count)
+        source_index = vm_source_at(m, m->ip);
+    if (source_index >= 0 &&
+        (size_t)source_index < m->source_count) {
+        VmSource *src = &m->sources[source_index];
+        lisp_value *file = lisp_string(src->file ? src->file : "");
+        lisp_value *line = lisp_number((double)src->line);
+        lisp_value *column = lisp_number((double)src->column);
+        source = lisp_cons(file, lisp_cons(line, lisp_cons(column, lisp_nil())));
+        lisp_release(&file);
+        lisp_release(&line);
+        lisp_release(&column);
+    }
     lisp_value *steps = lisp_number((double)m->steps);
     lisp_value *last_line = lisp_number((double)m->last_line);
     int32_t line = vm_current_line(m);
@@ -2034,6 +2247,7 @@ static lisp_value *vm_machine_snapshot(VmMachine *m) {
     lisp_value *started = lisp_bool(true);
 
     lisp_value *result = lisp_nil();
+    vm_list_prepend(&result, source);
     vm_list_prepend(&result, stack);
     vm_list_prepend(&result, output);
     vm_list_prepend(&result, memory);
@@ -2079,8 +2293,8 @@ static lisp_value *builtin_rvm_run_impl(lisp_env *env, lisp_value *args,
     bool failed = m.error;
     if (failed) {
         // Error text must survive vm_machine_destroy clearing state.
-        char message[sizeof(m.error_message)];
-        snprintf(message, sizeof(message), "%s", m.error_message);
+        char message[sizeof(m.error_message) + 512];
+        vm_format_error(&m, message, sizeof(message));
         vm_machine_destroy(&m);
         lisp_transaction_error(message);
         return lisp_nil();
@@ -2214,6 +2428,153 @@ static lisp_value *builtin_rvm_debug_stop(lisp_env *env, lisp_value *args) {
     return lisp_bool(true);
 }
 
+static lisp_value *builtin_rvm_world_start(lisp_env *env, lisp_value *args) {
+    if (!args || args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("rvm-world-start expects one bytecode value");
+        return lisp_nil();
+    }
+    if (world_active) {
+        vm_machine_destroy(&world_machine);
+        world_active = false;
+    }
+    const char *error = NULL;
+    if (!vm_machine_load(&world_machine, args->data.cons.car, &error)) {
+        vm_machine_destroy(&world_machine);
+        lisp_transaction_error(error);
+        return lisp_nil();
+    }
+    world_machine.host_env = env;
+    world_machine.print_stdout = true;
+    lisp_gc_pause();
+    while (!world_machine.halted && !world_machine.error)
+        vm_step(&world_machine);
+    lisp_gc_resume();
+    if (world_machine.error) {
+        char message[sizeof(world_machine.error_message) + 512];
+        vm_format_error(&world_machine, message, sizeof(message));
+        vm_machine_destroy(&world_machine);
+        lisp_transaction_error(message);
+        return lisp_nil();
+    }
+    world_active = true;
+    return lisp_bool(true);
+}
+
+static lisp_value *builtin_rvm_world_call(lisp_env *env, lisp_value *args) {
+    if (!world_active) {
+        lisp_transaction_error("rvm-world-call: no active world");
+        return lisp_nil();
+    }
+    if (!args || args->type != LISP_CONS) {
+        lisp_transaction_error("rvm-world-call expects a label name");
+        return lisp_nil();
+    }
+    lisp_value *name_value = args->data.cons.car;
+    const char *name = NULL;
+    if (name_value && name_value->type == LISP_SYMBOL)
+        name = name_value->data.symbol;
+    else if (name_value && name_value->type == LISP_STRING)
+        name = name_value->data.string;
+    if (!name) {
+        lisp_transaction_error("rvm-world-call label must be a symbol or string");
+        return lisp_nil();
+    }
+    lisp_value *call_args = args->data.cons.cdr;
+    int argc = vm_list_length(call_args);
+    if (argc < 0 || argc > RVM_REGISTER_COUNT) {
+        lisp_transaction_error("rvm-world-call invalid argument list");
+        return lisp_nil();
+    }
+    uint32_t target = 0;
+    if (!vm_machine_find_label(&world_machine, name, &target)) {
+        char message[256];
+        snprintf(message, sizeof(message), "rvm-world-call: unknown label: %s", name);
+        lisp_transaction_error(message);
+        return lisp_nil();
+    }
+    if (target >= world_machine.word_count) {
+        lisp_transaction_error("rvm-world-call: label target out of range");
+        return lisp_nil();
+    }
+    if (world_machine.call_stack.count != 0 || world_machine.frames.count != 0 ||
+        world_machine.data_stack.count != 0 || world_machine.catches.count != 0) {
+        lisp_transaction_error("rvm-world-call: VM state is not idle");
+        return lisp_nil();
+    }
+    world_machine.host_env = env;
+    world_machine.halted = false;
+    world_machine.error = false;
+    world_machine.error_message[0] = '\0';
+    for (size_t i = 0; i < RVM_REGISTER_COUNT; i++)
+        vm_set_value(&world_machine.registers[i], lisp_nil());
+    int index = 0;
+    for (lisp_value *cur = call_args; cur && cur->type == LISP_CONS;
+         cur = cur->data.cons.cdr) {
+        vm_set_value(&world_machine.registers[index], cur->data.cons.car);
+        index++;
+    }
+    world_machine.argc = (unsigned)argc;
+    if (!vm_call_push(&world_machine.call_stack, RVM_SENTINEL_RETURN, NULL)) {
+        lisp_transaction_error("rvm-world-call: out of memory growing call stack");
+        return lisp_nil();
+    }
+    world_machine.ip = target;
+    lisp_gc_pause();
+    while (!world_machine.halted && !world_machine.error)
+        vm_step(&world_machine);
+    lisp_gc_resume();
+    if (world_machine.error) {
+        char message[sizeof(world_machine.error_message) + 512];
+        vm_format_error(&world_machine, message, sizeof(message));
+        lisp_transaction_error(message);
+        return lisp_nil();
+    }
+    return lisp_retain(world_machine.registers[0]);
+}
+
+static lisp_value *builtin_rvm_world_active(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_NIL) {
+        lisp_transaction_error("rvm-world-active? expects no arguments");
+        return lisp_nil();
+    }
+    return lisp_bool(world_active);
+}
+
+static lisp_value *builtin_rvm_world_has_label(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (!args || args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("rvm-world-has-label? expects one label name");
+        return lisp_nil();
+    }
+    if (!world_active) return lisp_bool(false);
+    lisp_value *name_value = args->data.cons.car;
+    const char *name = NULL;
+    if (name_value && name_value->type == LISP_SYMBOL)
+        name = name_value->data.symbol;
+    else if (name_value && name_value->type == LISP_STRING)
+        name = name_value->data.string;
+    if (!name) {
+        lisp_transaction_error("rvm-world-has-label? label must be a symbol or string");
+        return lisp_nil();
+    }
+    uint32_t target = 0;
+    return lisp_bool(vm_machine_find_label(&world_machine, name, &target));
+}
+
+static lisp_value *builtin_rvm_world_stop(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_NIL) {
+        lisp_transaction_error("rvm-world-stop expects no arguments");
+        return lisp_nil();
+    }
+    if (world_active) {
+        vm_machine_destroy(&world_machine);
+        world_active = false;
+    }
+    return lisp_bool(true);
+}
+
 void real_vm_bindings_register(lisp_env *env) {
     if (!env) return;
     lisp_env_define(env, "rvm-run", lisp_builtin(builtin_rvm_run, "rvm-run"));
@@ -2230,4 +2591,14 @@ void real_vm_bindings_register(lisp_env *env) {
                     lisp_builtin(builtin_rvm_debug_reset, "rvm-debug-reset"));
     lisp_env_define(env, "rvm-debug-stop",
                     lisp_builtin(builtin_rvm_debug_stop, "rvm-debug-stop"));
+    lisp_env_define(env, "rvm-world-start",
+                    lisp_builtin(builtin_rvm_world_start, "rvm-world-start"));
+    lisp_env_define(env, "rvm-world-call",
+                    lisp_builtin(builtin_rvm_world_call, "rvm-world-call"));
+    lisp_env_define(env, "rvm-world-active?",
+                    lisp_builtin(builtin_rvm_world_active, "rvm-world-active?"));
+    lisp_env_define(env, "rvm-world-has-label?",
+                    lisp_builtin(builtin_rvm_world_has_label, "rvm-world-has-label?"));
+    lisp_env_define(env, "rvm-world-stop",
+                    lisp_builtin(builtin_rvm_world_stop, "rvm-world-stop"));
 }

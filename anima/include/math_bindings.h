@@ -13,6 +13,7 @@
  * sin, cos, tan, atan2, sqrt, pow
  */
 
+lisp_value *lisp_load_file_into_env(lisp_env *env, const char *path);
 void math_bindings_register(lisp_env *env);
 
 #endif // MATH_BINDINGS_H

@@ -1,0 +1,61 @@
+; Compiled-project runtime bridge.
+; Tries to run a manifest project on the REAL VM first and falls back to the
+; C interpreter when compilation or world startup is unavailable.
+
+(define compiled-runtime-ready #f)
+(define compiled-runtime-last-error nil)
+
+(define (engine-compiled-ensure-runtime)
+  (if compiled-runtime-ready
+      #t
+      (let ((loaded (try-eval '(engine-load-file "compiler/real_build.real"))))
+        (if (nth 0 loaded)
+            (begin
+              (set! compiled-runtime-ready #t)
+              #t)
+            (begin
+              (set! compiled-runtime-last-error (nth 1 loaded))
+              #f)))))
+
+(define (engine-compiled-launch manifest-path)
+  (if (not (engine-compiled-ensure-runtime))
+      #f
+      (let ((built (try-eval (list 'rb-build-project-bytecode manifest-path))))
+        (if (not (nth 0 built))
+            (begin
+              (set! compiled-runtime-last-error (nth 1 built))
+              #f)
+            (let ((started
+                    (try-eval
+                      (list 'rvm-world-start (list 'quote (nth 1 built))))))
+              (if (nth 0 started)
+                  (begin
+                    (set! compiled-runtime-last-error nil)
+                    (print (string-append "[GAME] Running compiled project: " manifest-path))
+                    #t)
+                  (begin
+                    (set! compiled-runtime-last-error (nth 1 started))
+                    (rvm-world-stop)
+                    #f)))))))
+
+(define (engine-compiled-last-error)
+  compiled-runtime-last-error)
+
+(define (engine-compiled-active?)
+  (rvm-world-active?))
+
+(define (engine-compiled-has-hook? name)
+  (and (rvm-world-active?) (rvm-world-has-label? name)))
+
+(define (engine-compiled-hook name args)
+  (if (and (rvm-world-active?) (rvm-world-has-label? name))
+      (apply rvm-world-call (cons name args))
+      nil))
+
+(define (engine-compiled-reload manifest-path)
+  (if (and (rvm-world-active?) manifest-path)
+      (begin
+        (rvm-world-stop)
+        (engine-compiled-launch manifest-path))
+      #f))
+
