@@ -99,12 +99,13 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   closure labels/environments, captured-parameter boxing for shared mutation,
   `param`/`env`/`box-ref`/`box`/`box-set!` IR kinds and deterministic names
 - `compiler/v2/abi.real` — v2 native runtime ABI: tagged 64-bit values
-  (fixnums, booleans, nil, heap pointers), closure/box/pair object layouts and
-  closure/runtime calling conventions
+  (fixnums, booleans, nil, heap pointers), closure/box/pair/string/symbol object
+  layouts and closure/runtime calling conventions
 - `compiler/v2/x86_64.real` — v2 x86-64/Linux backend (assembly-text stage):
   lowers closure-converted IR to freestanding GNU as Intel-syntax assembly with
   static runtime helpers (bump allocator, arithmetic/comparison/print, syscalls,
-  pair/list construction and list primitives) for the native executable slice
+  pair/list and string/symbol primitives, interned symbols, runtime type checks)
+  for the native executable slice
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

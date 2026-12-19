@@ -262,14 +262,86 @@
           "external car requires 1 argument in x86-64 backend")
   "list primitive arity error message mismatch")
 
-; Unsupported quoted symbol data yields a structured x86 error.
-(define quote-symbol-result
-  (v2-x86-test-compile "(print 'foo)" "x86_quote.real"))
-(v2-x86-test-check (not (nth 0 quote-symbol-result))
-                   "quoted symbol was accepted")
+; String literals emit static string objects and print via the string path.
+(define string-literal-asm
+  (v2-x86-test-asm "(print \"hello\")"))
+(v2-x86-test-check (v2-x86-test-line? string-literal-asm "v2_const_str_1:")
+                   "missing static string constant label")
+(v2-x86-test-check (v2-x86-test-line? string-literal-asm ".quad 4")
+                   "missing string object type word")
+(v2-x86-test-check (v2-x86-test-line? string-literal-asm ".quad 5")
+                   "missing string object length word")
+(v2-x86-test-check (v2-x86-test-line? string-literal-asm
+                   ".byte 104, 101, 108, 108, 111")
+                   "string literal bytes mismatch")
+(v2-x86-test-check (v2-x86-test-line? string-literal-asm
+                   "v2_rt_print_string:")
+                   "missing runtime string print path")
+
+; Quoted symbols emit interned symbol constants and runtime intern calls.
+(define symbol-quote-asm
+  (v2-x86-test-asm "(print 'hello) (print \"hello\")"))
+(v2-x86-test-check (v2-x86-test-line? symbol-quote-asm "v2_const_sym_1:")
+                   "missing static symbol constant label")
+(v2-x86-test-check (v2-x86-test-line? symbol-quote-asm
+                   ".byte 104, 101, 108, 108, 111")
+                   "symbol literal bytes mismatch")
+(v2-x86-test-check (v2-x86-test-line? symbol-quote-asm "call v2_rt_intern")
+                   "missing symbol intern call")
+(v2-x86-test-check (v2-x86-test-line? symbol-quote-asm "v2_rt_intern:")
+                   "missing runtime intern helper")
+
+; String/symbol runtime primitive calls.
+(define string-prims-asm
+  (v2-x86-test-asm
+    "(print (string-byte-length \"abc\"))
+     (print (string-byte-code \"A\" 0))
+     (print (string-byte-take \"abcdef\" 3))
+     (print (string-byte-drop \"abcdef\" 2))
+     (print (string-byte-slice \"abcdef\" 1 4))
+     (print (string-append \"foo\" \"bar\"))
+     (print (string->symbol \"world\"))
+     (print (string? \"x\"))
+     (print (symbol? 'x))
+     (print (number? 1))
+     (print (integer? 1))
+     (print (eq? 'x 'x))"))
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_strlen")
+                   "missing string-byte-length call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_strcode")
+                   "missing string-byte-code call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_strtake")
+                   "missing string-byte-take call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_strdrop")
+                   "missing string-byte-drop call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_strslice")
+                   "missing string-byte-slice call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_strappend")
+                   "missing string-append call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_str_to_sym")
+                   "missing string->symbol call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_stringp")
+                   "missing string? call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_symbolp")
+                   "missing symbol? call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_numberp")
+                   "missing number?/integer? call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_eqp")
+                   "missing eq? call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "v2_rt_strappend:")
+                   "missing runtime string-append helper")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "v2_rt_type_error:")
+                   "missing runtime type error helper")
+
+; Bad string primitive arity is rejected at compile time.
+(define string-arity-result
+  (v2-x86-test-compile "(print (string-byte-slice \"abc\" 0))"
+                       "x86_string_arity.real"))
+(v2-x86-test-check (not (nth 0 string-arity-result))
+                   "bad string primitive arity was accepted")
 (v2-x86-test-check
-  (equal? (nth 1 quote-symbol-result)
-          "unsupported literal datum in x86-64 backend")
-  "quoted symbol error message mismatch")
+  (equal? (nth 1 string-arity-result)
+          "external string-byte-slice requires 3 arguments in x86-64 backend")
+  "string primitive arity error message mismatch")
 
 (define (update) nil)

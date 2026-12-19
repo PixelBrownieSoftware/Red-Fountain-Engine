@@ -18,8 +18,12 @@
 ;            [32 + 8*i] captured environment slots (tagged values; boxes for
 ;            captured mutable locals).
 ;   box:     [0] type=2, [8] tagged value.
-;   pair:    [0] type=3, [8] tagged car, [16] tagged cdr.  (reserved; backend
-;            pair/quote support lands with runtime list primitives)
+;   pair:    [0] type=3, [8] tagged car, [16] tagged cdr.
+;   string:  [0] type=4, [8] byte length (raw), [16 + i] UTF-8/byte data,
+;            followed by a NUL byte for host-ABI convenience.
+;   symbol:  [0] type=5, [8] byte length (raw), [16 + i] name bytes, NUL byte.
+;            Symbol objects are interned by the runtime so equal names share
+;            identity.
 ;
 ; Function calling convention (closure entry):
 ;   rdi = tagged closure value (self)
@@ -50,6 +54,8 @@
 (define v2-abi-obj-closure 1)
 (define v2-abi-obj-box 2)
 (define v2-abi-obj-pair 3)
+(define v2-abi-obj-string 4)
+(define v2-abi-obj-symbol 5)
 
 (define v2-abi-closure-type-offset 0)
 (define v2-abi-closure-code-offset 8)
@@ -64,6 +70,14 @@
 (define v2-abi-pair-car-offset 8)
 (define v2-abi-pair-cdr-offset 16)
 
+(define v2-abi-string-type-offset 0)
+(define v2-abi-string-length-offset 8)
+(define v2-abi-string-bytes-offset 16)
+
+(define v2-abi-symbol-type-offset 0)
+(define v2-abi-symbol-length-offset 8)
+(define v2-abi-symbol-bytes-offset 16)
+
 (define (v2-abi-fixnum-encode value)
   (* value v2-abi-fixnum-scale))
 
@@ -73,3 +87,9 @@
 (define (v2-abi-box-size) 16)
 
 (define (v2-abi-pair-size) 24)
+
+(define (v2-abi-string-size byte-length)
+  (+ v2-abi-string-bytes-offset byte-length 1))
+
+(define (v2-abi-symbol-size byte-length)
+  (+ v2-abi-symbol-bytes-offset byte-length 1))

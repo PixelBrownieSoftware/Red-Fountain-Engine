@@ -9,14 +9,17 @@
 ; Supported IR subset for this first backend slice:
 ;   - literals: integers (fixnum tagged), booleans, nil
 ;   - top-level define / define-persistent -> static global slots
-;   - external calls: + - * / = < > <= >= not print, plus core list/pair
-;     primitives: cons list car cdr pair? null? length nth
-;   - quote for integers/booleans/nil and proper/dotted pair/list data
-;     (constructed with runtime cons allocations)
+;   - external calls: + - * / = < > <= >= not print, plus core list/pair and
+;     string/symbol primitives: cons list car cdr pair? null? length nth,
+;     string? symbol? number? integer? string-byte-length string-byte-code
+;     string-byte-take string-byte-drop string-byte-slice string-append
+;     string->symbol eq?
+;   - literal strings and quoted symbols/lists (symbols interned at runtime;
+;     pair/list data constructed with runtime cons allocations)
 ;   - closure creation/calls, global calls, param/env/box/box-ref/box-set!,
 ;     set! on params/globals, let/if/temp/global atoms
-; Unsupported constructs (floats, strings/symbols, unknown externals,
-; tail-call optimization, GC) produce structured x86 errors for now.
+; Unsupported constructs (floats, unknown externals, tail-call optimization,
+; GC) produce structured x86 errors for now.
 
 (load-file "compiler/v2/abi.real")
 
@@ -24,6 +27,10 @@
 (define v2-x86-pending-functions nil)
 (define v2-x86-seen-functions nil)
 (define v2-x86-label-counter 0)
+(define v2-x86-string-constants nil)
+(define v2-x86-symbol-constants nil)
+(define v2-x86-string-counter 0)
+(define v2-x86-symbol-counter 0)
 
 (define (v2-x86-fail message source)
   (throw 'v2-x86-error
@@ -37,7 +44,11 @@
   (set! v2-x86-current-file (if (string? file) file ""))
   (set! v2-x86-pending-functions nil)
   (set! v2-x86-seen-functions nil)
-  (set! v2-x86-label-counter 0))
+  (set! v2-x86-label-counter 0)
+  (set! v2-x86-string-constants nil)
+  (set! v2-x86-symbol-constants nil)
+  (set! v2-x86-string-counter 0)
+  (set! v2-x86-symbol-counter 0))
 
 (define (v2-x86-fresh-label)
   (set! v2-x86-label-counter (+ v2-x86-label-counter 1))
@@ -57,6 +68,97 @@
 
 (define (v2-x86-global-label index)
   (string-append "v2_global_" (write-to-string index)))
+
+; ----------------------------------------------- static string/symbol data
+
+(define (v2-x86-constant-find value entries)
+  (cond
+    ((null? entries) #f)
+    ((equal? value (nth 0 (car entries))) (nth 1 (car entries)))
+    (else (v2-x86-constant-find value (cdr entries)))))
+
+(define (v2-x86-register-string value)
+  (let ((found (v2-x86-constant-find value v2-x86-string-constants)))
+    (if found
+        found
+        (let ((label
+                (string-append
+                  "v2_const_str_"
+                  (write-to-string (+ v2-x86-string-counter 1)))))
+          (set! v2-x86-string-counter (+ v2-x86-string-counter 1))
+          (set! v2-x86-string-constants
+                (append v2-x86-string-constants
+                        (list (list value label))))
+          label))))
+
+(define (v2-x86-register-symbol name)
+  (let ((found (v2-x86-constant-find name v2-x86-symbol-constants)))
+    (if found
+        found
+        (let ((label
+                (string-append
+                  "v2_const_sym_"
+                  (write-to-string (+ v2-x86-symbol-counter 1)))))
+          (set! v2-x86-symbol-counter (+ v2-x86-symbol-counter 1))
+          (set! v2-x86-symbol-constants
+                (append v2-x86-symbol-constants
+                        (list (list name label))))
+          label))))
+
+(define (v2-x86-byte-list-loop text index length acc)
+  (if (>= index length)
+      acc
+      (let ((code (string-byte-code text index))
+            (separator (if (= index 0) "" ", ")))
+        (v2-x86-byte-list-loop
+          text (+ index 1) length
+          (string-append acc separator (write-to-string code))))))
+
+(define (v2-x86-byte-list text)
+  (v2-x86-byte-list-loop text 0 (string-byte-length text) ""))
+
+(define (v2-x86-string-constant-lines entries)
+  (if (null? entries)
+      nil
+      (let* ((entry (car entries))
+             (value (nth 0 entry))
+             (label (nth 1 entry))
+             (length (string-byte-length value)))
+        (append
+          (list
+            ".align 16"
+            (string-append label ":")
+            ".quad 4"
+            (string-append ".quad " (write-to-string length)))
+          (if (= length 0)
+              (list ".byte 0")
+              (list
+                (string-append ".byte " (v2-x86-byte-list value))
+                ".byte 0"))
+          (v2-x86-string-constant-lines (cdr entries))))))
+
+(define (v2-x86-symbol-constant-lines entries)
+  (if (null? entries)
+      nil
+      (let* ((entry (car entries))
+             (name (nth 0 entry))
+             (label (nth 1 entry))
+             (length (string-byte-length name)))
+        (append
+          (list
+            ".align 8"
+            (string-append label ":"))
+          (if (= length 0)
+              (list ".byte 0")
+              (list
+                (string-append ".byte " (v2-x86-byte-list name))
+                ".byte 0"))
+          (v2-x86-symbol-constant-lines (cdr entries))))))
+
+(define (v2-x86-constant-lines)
+  (append
+    (v2-x86-string-constant-lines v2-x86-string-constants)
+    (v2-x86-symbol-constant-lines v2-x86-symbol-constants)))
 
 ; --------------------------------------------------------------- line helpers
 
@@ -181,23 +283,38 @@
 ; Compile a quoted datum into code that leaves the tagged value in rax.
 ; Pair/list data is built with runtime cons allocations.
 (define (v2-x86-compile-quote value frame source)
-  (if (pair? value)
-      (let ((car-value (car value))
-            (cdr-value (cdr value)))
-        (append
-          (v2-x86-compile-quote cdr-value frame source)
-          (list "push rax")
-          (v2-x86-compile-quote car-value frame source)
-          (list
-            "push rax"
-            "mov rsi, rsp"
-            "mov rdx, 2"
-            "call v2_rt_cons"
-            "add rsp, 16")))
-      (list
-        (string-append "mov rax, "
-                       (write-to-string
-                         (v2-x86-datum-value value source))))))
+  (cond
+    ((symbol? value)
+     (let* ((name (v2-x86-symbol-name value))
+            (length (string-byte-length name))
+            (label (v2-x86-register-symbol name)))
+       (list
+         (string-append "lea rdi, [rip + " label "]")
+         (string-append "mov rsi, " (write-to-string length))
+         "call v2_rt_intern")))
+    ((string? value)
+     (let ((label (v2-x86-register-string value)))
+       (list
+         (string-append "lea rax, [rip + " label "]")
+         "add rax, 4")))
+    ((pair? value)
+     (let ((car-value (car value))
+           (cdr-value (cdr value)))
+       (append
+         (v2-x86-compile-quote cdr-value frame source)
+         (list "push rax")
+         (v2-x86-compile-quote car-value frame source)
+         (list
+           "push rax"
+           "mov rsi, rsp"
+           "mov rdx, 2"
+           "call v2_rt_cons"
+           "add rsp, 16"))))
+    (else
+     (list
+       (string-append "mov rax, "
+                      (write-to-string
+                        (v2-x86-datum-value value source)))))))
 
 ; ------------------------------------------------------- external primitives
 
@@ -222,6 +339,18 @@
     ((equal? name 'null?) "v2_rt_nullp")
     ((equal? name 'length) "v2_rt_length")
     ((equal? name 'nth) "v2_rt_nth")
+    ((equal? name 'string?) "v2_rt_stringp")
+    ((equal? name 'symbol?) "v2_rt_symbolp")
+    ((equal? name 'number?) "v2_rt_numberp")
+    ((equal? name 'integer?) "v2_rt_numberp")
+    ((equal? name 'string-byte-length) "v2_rt_strlen")
+    ((equal? name 'string-byte-code) "v2_rt_strcode")
+    ((equal? name 'string-byte-take) "v2_rt_strtake")
+    ((equal? name 'string-byte-drop) "v2_rt_strdrop")
+    ((equal? name 'string-byte-slice) "v2_rt_strslice")
+    ((equal? name 'string-append) "v2_rt_strappend")
+    ((equal? name 'string->symbol) "v2_rt_str_to_sym")
+    ((equal? name 'eq?) "v2_rt_eqp")
     (else #f)))
 
 (define (v2-x86-validate-external name argc source)
@@ -237,19 +366,32 @@
     ((or (equal? name 'not) (equal? name 'print)
          (equal? name 'car) (equal? name 'cdr)
          (equal? name 'pair?) (equal? name 'null?)
-         (equal? name 'length))
+         (equal? name 'length)
+         (equal? name 'string?) (equal? name 'symbol?)
+         (equal? name 'number?) (equal? name 'integer?)
+         (equal? name 'string-byte-length)
+         (equal? name 'string->symbol))
      (if (not (= argc 1))
          (v2-x86-fail
            (string-append "external " (v2-x86-symbol-name name)
                           " requires 1 argument in x86-64 backend")
            source)))
-    ((or (equal? name 'cons) (equal? name 'nth))
+    ((or (equal? name 'cons) (equal? name 'nth)
+         (equal? name 'string-byte-code)
+         (equal? name 'string-byte-take)
+         (equal? name 'string-byte-drop)
+         (equal? name 'eq?))
      (if (not (= argc 2))
          (v2-x86-fail
            (string-append "external " (v2-x86-symbol-name name)
                           " requires 2 arguments in x86-64 backend")
            source)))
-    ((equal? name 'list) #t)
+    ((equal? name 'string-byte-slice)
+     (if (not (= argc 3))
+         (v2-x86-fail
+           "external string-byte-slice requires 3 arguments in x86-64 backend"
+           source)))
+    ((or (equal? name 'list) (equal? name 'string-append)) #t)
     ((equal? name '-)
      (if (< argc 1)
          (v2-x86-fail
@@ -275,9 +417,15 @@
         (data (v2-ir-data atom)))
     (cond
       ((equal? kind 'literal)
-       (list
-         (string-append "mov rax, "
-                        (write-to-string (v2-x86-datum-value data atom)))))
+       (if (string? data)
+           (let ((label (v2-x86-register-string data)))
+             (list
+               (string-append "lea rax, [rip + " label "]")
+               "add rax, 4"))
+           (list
+             (string-append "mov rax, "
+                            (write-to-string
+                              (v2-x86-datum-value data atom))))))
       ((equal? kind 'quote)
        (v2-x86-compile-quote data frame atom))
       ((equal? kind 'temp)
@@ -623,6 +771,16 @@
     "mov [rip + v2_heap_ptr], rcx"
     "ret"
 
+    "v2_rt_type_error:"
+    "mov rax, 1"
+    "mov rdi, 2"
+    "lea rsi, [rip + v2_err_type]"
+    "mov rdx, 19"
+    "syscall"
+    "mov rax, 60"
+    "mov rdi, 1"
+    "syscall"
+
     "v2_rt_add:"
     "xor rax, rax"
     "xor rcx, rcx"
@@ -630,6 +788,8 @@
     "cmp rcx, rdx"
     "jge v2_rt_add_done"
     "mov r8, [rsi + rcx*8]"
+    "test r8, 7"
+    "jne v2_rt_type_error"
     "add rax, r8"
     "inc rcx"
     "jmp v2_rt_add_loop"
@@ -637,16 +797,20 @@
     "ret"
 
     "v2_rt_sub:"
-    "cmp rdx, 1"
-    "je v2_rt_sub_neg"
     "cmp rdx, 0"
     "je v2_rt_sub_zero"
+    "cmp rdx, 1"
+    "je v2_rt_sub_neg"
     "mov rax, [rsi]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
     "mov rcx, 1"
     "v2_rt_sub_loop:"
     "cmp rcx, rdx"
     "jge v2_rt_sub_done"
     "mov r8, [rsi + rcx*8]"
+    "test r8, 7"
+    "jne v2_rt_type_error"
     "sub rax, r8"
     "inc rcx"
     "jmp v2_rt_sub_loop"
@@ -654,6 +818,8 @@
     "ret"
     "v2_rt_sub_neg:"
     "mov rax, [rsi]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
     "neg rax"
     "ret"
     "v2_rt_sub_zero:"
@@ -667,6 +833,8 @@
     "cmp rcx, rdx"
     "jge v2_rt_mul_done"
     "mov r8, [rsi + rcx*8]"
+    "test r8, 7"
+    "jne v2_rt_type_error"
     "imul rax, r8"
     "sar rax, 3"
     "inc rcx"
@@ -676,8 +844,12 @@
 
     "v2_rt_div:"
     "mov rax, [rsi]"
-    "sar rax, 3"
+    "test rax, 7"
+    "jne v2_rt_type_error"
     "mov rcx, [rsi + 8]"
+    "test rcx, 7"
+    "jne v2_rt_type_error"
+    "sar rax, 3"
     "sar rcx, 3"
     "test rcx, rcx"
     "je v2_rt_div_zero"
@@ -691,17 +863,66 @@
 
     "v2_rt_eq:"
     "mov rax, [rsi]"
-    "cmp rax, [rsi + 8]"
+    "mov rcx, [rsi + 8]"
+    "cmp rax, rcx"
     "je v2_rt_eq_true"
+    "mov r8, rax"
+    "and r8, 7"
+    "cmp r8, 4"
+    "jne v2_rt_eq_false"
+    "mov r8, rcx"
+    "and r8, 7"
+    "cmp r8, 4"
+    "jne v2_rt_eq_false"
+    "sub rax, 4"
+    "sub rcx, 4"
+    "mov r8, [rax]"
+    "cmp r8, [rcx]"
+    "jne v2_rt_eq_false"
+    "cmp r8, 4"
+    "je v2_rt_eq_bytes"
+    "cmp r8, 5"
+    "je v2_rt_eq_bytes"
+    "jmp v2_rt_eq_false"
+    "v2_rt_eq_bytes:"
+    "mov r8, [rax + 8]"
+    "cmp r8, [rcx + 8]"
+    "jne v2_rt_eq_false"
+    "xor r9, r9"
+    "v2_rt_eq_loop:"
+    "cmp r9, r8"
+    "jge v2_rt_eq_true"
+    "mov r10b, [rax + r9 + 16]"
+    "mov r11b, [rcx + r9 + 16]"
+    "cmp r10b, r11b"
+    "jne v2_rt_eq_false"
+    "inc r9"
+    "jmp v2_rt_eq_loop"
+    "v2_rt_eq_true:"
+    "mov rax, 2"
+    "ret"
+    "v2_rt_eq_false:"
     "mov rax, 1"
     "ret"
-    "v2_rt_eq_true:"
+
+    "v2_rt_eqp:"
+    "mov rax, [rsi]"
+    "cmp rax, [rsi + 8]"
+    "je v2_rt_eqp_true"
+    "mov rax, 1"
+    "ret"
+    "v2_rt_eqp_true:"
     "mov rax, 2"
     "ret"
 
     "v2_rt_lt:"
     "mov rax, [rsi]"
-    "cmp rax, [rsi + 8]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "mov rcx, [rsi + 8]"
+    "test rcx, 7"
+    "jne v2_rt_type_error"
+    "cmp rax, rcx"
     "jl v2_rt_lt_true"
     "mov rax, 1"
     "ret"
@@ -711,7 +932,12 @@
 
     "v2_rt_gt:"
     "mov rax, [rsi]"
-    "cmp rax, [rsi + 8]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "mov rcx, [rsi + 8]"
+    "test rcx, 7"
+    "jne v2_rt_type_error"
+    "cmp rax, rcx"
     "jg v2_rt_gt_true"
     "mov rax, 1"
     "ret"
@@ -721,7 +947,12 @@
 
     "v2_rt_le:"
     "mov rax, [rsi]"
-    "cmp rax, [rsi + 8]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "mov rcx, [rsi + 8]"
+    "test rcx, 7"
+    "jne v2_rt_type_error"
+    "cmp rax, rcx"
     "jle v2_rt_le_true"
     "mov rax, 1"
     "ret"
@@ -731,7 +962,12 @@
 
     "v2_rt_ge:"
     "mov rax, [rsi]"
-    "cmp rax, [rsi + 8]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "mov rcx, [rsi + 8]"
+    "test rcx, 7"
+    "jne v2_rt_type_error"
+    "cmp rax, rcx"
     "jge v2_rt_ge_true"
     "mov rax, 1"
     "ret"
@@ -887,6 +1123,324 @@
     "mov rax, 3"
     "ret"
 
+    "v2_rt_stringp:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_stringp_false"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_stringp_false"
+    "mov rax, 2"
+    "ret"
+    "v2_rt_stringp_false:"
+    "mov rax, 1"
+    "ret"
+
+    "v2_rt_symbolp:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_symbolp_false"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 5"
+    "jne v2_rt_symbolp_false"
+    "mov rax, 2"
+    "ret"
+    "v2_rt_symbolp_false:"
+    "mov rax, 1"
+    "ret"
+
+    "v2_rt_numberp:"
+    "mov rax, [rsi]"
+    "test rax, 7"
+    "jne v2_rt_numberp_false"
+    "mov rax, 2"
+    "ret"
+    "v2_rt_numberp_false:"
+    "mov rax, 1"
+    "ret"
+
+    "v2_rt_string_from_bytes:"
+    "mov r8, rdi"
+    "mov r9, rsi"
+    "mov rdi, r9"
+    "add rdi, 17"
+    "call v2_rt_alloc"
+    "mov qword ptr [rax], 4"
+    "mov [rax + 8], r9"
+    "xor rcx, rcx"
+    "v2_rt_string_from_bytes_loop:"
+    "cmp rcx, r9"
+    "jge v2_rt_string_from_bytes_done"
+    "mov dl, [r8 + rcx]"
+    "mov [rax + rcx + 16], dl"
+    "inc rcx"
+    "jmp v2_rt_string_from_bytes_loop"
+    "v2_rt_string_from_bytes_done:"
+    "mov byte ptr [rax + rcx + 16], 0"
+    "add rax, 4"
+    "ret"
+
+    "v2_rt_strlen:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov rax, [rax + 8]"
+    "shl rax, 3"
+    "ret"
+
+    "v2_rt_strcode:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov rcx, rax"
+    "mov rax, [rsi + 8]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "sar rax, 3"
+    "test rax, rax"
+    "jl v2_rt_strcode_nil"
+    "cmp rax, [rcx + 8]"
+    "jge v2_rt_strcode_nil"
+    "movzx rax, byte ptr [rcx + rax + 16]"
+    "shl rax, 3"
+    "ret"
+    "v2_rt_strcode_nil:"
+    "mov rax, 3"
+    "ret"
+
+    "v2_rt_strtake:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov r8, rax"
+    "mov rax, [rsi + 8]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "sar rax, 3"
+    "cmp rax, 0"
+    "jge v2_rt_strtake_nonneg"
+    "xor rax, rax"
+    "v2_rt_strtake_nonneg:"
+    "mov r9, [r8 + 8]"
+    "cmp rax, r9"
+    "jle v2_rt_strtake_clamped"
+    "mov rax, r9"
+    "v2_rt_strtake_clamped:"
+    "lea rdi, [r8 + 16]"
+    "mov rsi, rax"
+    "call v2_rt_string_from_bytes"
+    "ret"
+
+    "v2_rt_strdrop:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov r8, rax"
+    "mov rax, [rsi + 8]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "sar rax, 3"
+    "cmp rax, 0"
+    "jge v2_rt_strdrop_nonneg"
+    "xor rax, rax"
+    "v2_rt_strdrop_nonneg:"
+    "mov r9, [r8 + 8]"
+    "cmp rax, r9"
+    "jle v2_rt_strdrop_clamped"
+    "mov rax, r9"
+    "v2_rt_strdrop_clamped:"
+    "mov r10, r9"
+    "sub r10, rax"
+    "lea rdi, [r8 + rax + 16]"
+    "mov rsi, r10"
+    "call v2_rt_string_from_bytes"
+    "ret"
+
+    "v2_rt_strslice:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov r8, rax"
+    "mov r9, [r8 + 8]"
+    "mov rax, [rsi + 8]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "mov rcx, [rsi + 16]"
+    "test rcx, 7"
+    "jne v2_rt_type_error"
+    "sar rax, 3"
+    "sar rcx, 3"
+    "cmp rax, 0"
+    "jge v2_rt_strslice_start_nonneg"
+    "xor rax, rax"
+    "v2_rt_strslice_start_nonneg:"
+    "cmp rax, r9"
+    "jle v2_rt_strslice_start_clamped"
+    "mov rax, r9"
+    "v2_rt_strslice_start_clamped:"
+    "cmp rcx, 0"
+    "jge v2_rt_strslice_end_nonneg"
+    "xor rcx, rcx"
+    "v2_rt_strslice_end_nonneg:"
+    "cmp rcx, r9"
+    "jle v2_rt_strslice_end_clamped"
+    "mov rcx, r9"
+    "v2_rt_strslice_end_clamped:"
+    "cmp rcx, rax"
+    "jge v2_rt_strslice_range"
+    "mov rcx, rax"
+    "v2_rt_strslice_range:"
+    "mov r10, rcx"
+    "sub r10, rax"
+    "lea rdi, [r8 + rax + 16]"
+    "mov rsi, r10"
+    "call v2_rt_string_from_bytes"
+    "ret"
+
+    "v2_rt_strappend:"
+    "xor r8, r8"
+    "xor r9, r9"
+    "v2_rt_strappend_sum:"
+    "cmp r9, rdx"
+    "jge v2_rt_strappend_sum_done"
+    "mov rcx, [rsi + r9*8]"
+    "mov rax, rcx"
+    "and rax, 7"
+    "cmp rax, 4"
+    "jne v2_rt_type_error"
+    "sub rcx, 4"
+    "cmp qword ptr [rcx], 4"
+    "jne v2_rt_type_error"
+    "add r8, [rcx + 8]"
+    "inc r9"
+    "jmp v2_rt_strappend_sum"
+    "v2_rt_strappend_sum_done:"
+    "mov rdi, r8"
+    "add rdi, 17"
+    "call v2_rt_alloc"
+    "mov qword ptr [rax], 4"
+    "mov [rax + 8], r8"
+    "mov r8, rax"
+    "xor r9, r9"
+    "xor r10, r10"
+    "v2_rt_strappend_args:"
+    "cmp r9, rdx"
+    "jge v2_rt_strappend_done"
+    "mov rcx, [rsi + r9*8]"
+    "sub rcx, 4"
+    "mov rdi, [rcx + 8]"
+    "xor rax, rax"
+    "lea r11, [r8 + r10 + 16]"
+    "v2_rt_strappend_bytes:"
+    "cmp rax, rdi"
+    "jge v2_rt_strappend_next"
+    "mov r12b, [rcx + rax + 16]"
+    "mov [r11 + rax], r12b"
+    "inc rax"
+    "jmp v2_rt_strappend_bytes"
+    "v2_rt_strappend_next:"
+    "add r10, rdi"
+    "inc r9"
+    "jmp v2_rt_strappend_args"
+    "v2_rt_strappend_done:"
+    "mov byte ptr [r8 + r10 + 16], 0"
+    "lea rax, [r8 + 4]"
+    "ret"
+
+    "v2_rt_str_to_sym:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "lea rdi, [rax + 16]"
+    "mov rsi, [rax + 8]"
+    "call v2_rt_intern"
+    "ret"
+
+    "v2_rt_intern:"
+    "mov r8, rdi"
+    "mov r9, rsi"
+    "xor r10, r10"
+    "mov r11, [rip + v2_symbol_count]"
+    "v2_rt_intern_scan:"
+    "cmp r10, r11"
+    "jge v2_rt_intern_missing"
+    "lea rax, [rip + v2_symbol_table]"
+    "mov rax, [rax + r10*8]"
+    "cmp [rax + 8], r9"
+    "jne v2_rt_intern_next"
+    "xor rcx, rcx"
+    "v2_rt_intern_cmp:"
+    "cmp rcx, r9"
+    "jge v2_rt_intern_found"
+    "mov dl, [r8 + rcx]"
+    "cmp dl, [rax + rcx + 16]"
+    "jne v2_rt_intern_next"
+    "inc rcx"
+    "jmp v2_rt_intern_cmp"
+    "v2_rt_intern_found:"
+    "add rax, 4"
+    "ret"
+    "v2_rt_intern_next:"
+    "inc r10"
+    "jmp v2_rt_intern_scan"
+    "v2_rt_intern_missing:"
+    "mov rdi, r9"
+    "add rdi, 17"
+    "call v2_rt_alloc"
+    "mov qword ptr [rax], 5"
+    "mov [rax + 8], r9"
+    "xor rcx, rcx"
+    "v2_rt_intern_copy:"
+    "cmp rcx, r9"
+    "jge v2_rt_intern_copy_done"
+    "mov dl, [r8 + rcx]"
+    "mov [rax + rcx + 16], dl"
+    "inc rcx"
+    "jmp v2_rt_intern_copy"
+    "v2_rt_intern_copy_done:"
+    "mov byte ptr [rax + rcx + 16], 0"
+    "mov rcx, [rip + v2_symbol_count]"
+    "lea rdx, [rip + v2_symbol_table]"
+    "mov [rdx + rcx*8], rax"
+    "inc rcx"
+    "mov [rip + v2_symbol_count], rcx"
+    "add rax, 4"
+    "ret"
+
     "v2_rt_print:"
     "mov rax, [rsi]"
     "cmp rax, 1"
@@ -895,6 +1449,17 @@
     "je v2_rt_print_true"
     "cmp rax, 3"
     "je v2_rt_print_nil"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_print_fixnum"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "je v2_rt_print_string"
+    "cmp qword ptr [rax], 5"
+    "je v2_rt_print_string"
+    "jmp v2_rt_print_object"
+    "v2_rt_print_fixnum:"
     "sar rax, 3"
     "lea rdi, [rip + v2_print_buf + 32]"
     "sub rdi, 1"
@@ -951,7 +1516,24 @@
     "mov rdi, 1"
     "syscall"
     "mov rax, 3"
-    "ret"))
+    "ret"
+    "v2_rt_print_string:"
+    "mov rdx, [rax + 8]"
+    "lea rsi, [rax + 16]"
+    "mov rax, 1"
+    "mov rdi, 1"
+    "syscall"
+    "lea rsi, [rip + v2_str_nl]"
+    "mov rdx, 1"
+    "mov rax, 1"
+    "mov rdi, 1"
+    "syscall"
+    "mov rax, 3"
+    "ret"
+    "v2_rt_print_object:"
+    "lea rsi, [rip + v2_str_object]"
+    "mov rdx, 9"
+    "jmp v2_rt_print_syscall"))
 
 (define (v2-x86-global-lines count)
   (append
@@ -970,7 +1552,10 @@
     ".section .rodata"
     "v2_str_true: .byte 35, 116, 10"
     "v2_str_false: .byte 35, 102, 10"
-    "v2_str_nil: .byte 110, 105, 108, 10"))
+    "v2_str_nil: .byte 110, 105, 108, 10"
+    "v2_str_nl: .byte 10"
+    "v2_str_object: .byte 60, 111, 98, 106, 101, 99, 116, 62, 10"
+    "v2_err_type: .byte 82, 117, 110, 116, 105, 109, 101, 32, 116, 121, 112, 101, 32, 101, 114, 114, 111, 114, 10"))
 
 (define (v2-x86-bss-lines)
   (list
@@ -978,7 +1563,11 @@
     ".align 16"
     "v2_heap_base: .skip 4194304"
     ".align 8"
-    "v2_print_buf: .skip 32"))
+    "v2_print_buf: .skip 32"
+    ".align 8"
+    "v2_symbol_count: .skip 8"
+    ".align 8"
+    "v2_symbol_table: .skip 131072"))
 
 (define (v2-x86-compile-program irs file)
   (v2-x86-reset file)
@@ -1008,6 +1597,7 @@
              (v2-x86-runtime-lines)
              (v2-x86-global-lines global-count)
              (v2-x86-rodata-lines)
+             (v2-x86-constant-lines)
              (v2-x86-bss-lines))))
     (string-append (v2-x86-join all-lines) "\n")))
 
