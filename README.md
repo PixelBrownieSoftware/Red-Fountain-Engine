@@ -89,6 +89,9 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/v2/macro.real` — v2 `syntax-rules` pattern matcher/template
   expander with flat ellipsis, literals, multiple rules and basic binder
   hygiene for template-introduced lambda/let binders
+- `compiler/v2/ir.real` — v2 ANF IR lowering: explicit temp `let` bindings for
+  non-atomic subexpressions, left-to-right operand evaluation, tail calls,
+  spans and structured ANF errors
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

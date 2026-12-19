@@ -1,0 +1,254 @@
+; REAL compiler v2 ANF intermediate representation.
+;
+; Converts resolved core AST into A-normal form: every operator/operand/test/
+; assignment value is atomic, and non-atomic intermediates are explicitly bound
+; with let. Tail calls, if branches and lambda bodies remain in tail positions.
+;
+; IR nodes:
+;   (v2-ir kind data start end start-line start-column end-line end-column)
+;
+; Atom kinds:
+;   literal / quote      data = constant datum
+;   local / global / external  data = resolved binding descriptor
+;   temp                 data = fresh temporary symbol
+;   lambda               data = (params body-ir)
+;
+; Expression/control kinds:
+;   let    data = (temp-symbol rhs-ir body-ir)
+;   if     data = (test-atom then-ir else-ir)
+;   call   data = (operator-atom . argument-atom-list)
+;   set!   data = (binding-descriptor value-atom)
+;   define / define-persistent data = (global-index name expression-ir)
+
+(define (v2-ir? value)
+  (and (pair? value) (equal? (car value) 'v2-ir)))
+
+(define (v2-ir-kind ir) (nth 1 ir))
+(define (v2-ir-data ir) (nth 2 ir))
+(define (v2-ir-start ir) (nth 3 ir))
+(define (v2-ir-end ir) (nth 4 ir))
+(define (v2-ir-line ir) (nth 5 ir))
+(define (v2-ir-column ir) (nth 6 ir))
+(define (v2-ir-end-line ir) (nth 7 ir))
+(define (v2-ir-end-column ir) (nth 8 ir))
+
+(define (v2-ir-span ir)
+  (list (v2-ir-start ir) (v2-ir-end ir)
+        (v2-ir-line ir) (v2-ir-column ir)
+        (v2-ir-end-line ir) (v2-ir-end-column ir)))
+
+(define (v2-ir kind data source)
+  (list 'v2-ir kind data
+        (v2-ast-start source)
+        (v2-ast-end source)
+        (v2-ast-line source)
+        (v2-ast-column source)
+        (v2-ast-end-line source)
+        (v2-ast-end-column source)))
+
+(define (v2-ir-atom? ir)
+  (and (v2-ir? ir)
+       (let ((kind (v2-ir-kind ir)))
+         (or (equal? kind 'literal) (equal? kind 'quote)
+             (equal? kind 'local) (equal? kind 'global)
+             (equal? kind 'external) (equal? kind 'temp)
+             (equal? kind 'lambda)))))
+
+(define (v2-anf-fail message source file)
+  (throw 'v2-anf-error
+         (list message
+               (v2-ast-line source)
+               (v2-ast-column source)
+               (v2-ast-start source)
+               file)))
+
+(define v2-anf-temp-counter 0)
+
+(define (v2-anf-reset-temps)
+  (set! v2-anf-temp-counter 0))
+
+(define (v2-anf-fresh-temp)
+  (set! v2-anf-temp-counter (+ v2-anf-temp-counter 1))
+  (string->symbol
+    (string-append "v2_tmp_"
+                   (write-to-string v2-anf-temp-counter))))
+
+(define (v2-anf-is-atomic? ast)
+  (let ((kind (v2-ast-kind ast)))
+    (or (equal? kind 'literal) (equal? kind 'quote)
+        (equal? kind 'var) (equal? kind 'lambda))))
+
+; file is threaded separately by the public lowering entry point via a tiny
+; dynamic parameter to keep the recursive helpers compact.
+(define v2-anf-current-file "")
+
+(define (v2-anf-fail-current message source)
+  (v2-anf-fail message source v2-anf-current-file))
+
+(define (v2-anf-atomic-expr-current ast)
+  (let ((kind (v2-ast-kind ast))
+        (data (v2-ast-data ast)))
+    (cond
+      ((or (equal? kind 'literal) (equal? kind 'quote))
+       (v2-ir kind data ast))
+      ((equal? kind 'var)
+       (if (not (pair? data))
+           (v2-anf-fail-current "malformed resolved variable" ast)
+           (v2-ir (car data) data ast)))
+      ((equal? kind 'lambda)
+       (v2-ir 'lambda
+              (list (nth 0 data) (v2-anf-tail (nth 1 data)))
+              ast))
+      (else
+       (v2-anf-fail-current "expected atomic expression" ast)))))
+
+; --------------------------------------------------------------- normalization
+
+(define (v2-anf-atom ast continuation)
+  (if (v2-anf-is-atomic? ast)
+      (continuation (v2-anf-atomic-expr-current ast))
+      (let* ((rhs (v2-anf-tail ast))
+             (tmp (v2-anf-fresh-temp))
+             (atom (v2-ir 'temp tmp ast)))
+        (v2-ir 'let (list tmp rhs (continuation atom)) ast))))
+
+(define (v2-anf-args-loop args reversed continuation)
+  (if (null? args)
+      (continuation (reverse reversed))
+      (v2-anf-atom (car args)
+        (lambda (atom)
+          (v2-anf-args-loop (cdr args) (cons atom reversed)
+                            continuation)))))
+
+(define (v2-anf-call ast data)
+  (v2-anf-atom (car data)
+    (lambda (operator-atom)
+      (v2-anf-args-loop (cdr data) nil
+        (lambda (arg-atoms)
+          (v2-ir 'call (cons operator-atom arg-atoms) ast))))))
+
+(define (v2-anf-set! ast data)
+  (let ((binding (nth 0 data))
+        (value (nth 1 data)))
+    (v2-anf-atom value
+      (lambda (value-atom)
+        (v2-ir 'set! (list binding value-atom) ast)))))
+
+(define (v2-anf-begin asts parent)
+  (cond
+    ((null? asts) (v2-ir 'literal nil parent))
+    ((null? (cdr asts)) (v2-anf-tail (car asts)))
+    (else
+     (v2-anf-atom (car asts)
+       (lambda (ignored)
+         (v2-anf-begin (cdr asts) parent))))))
+
+(define (v2-anf-tail ast)
+  (let ((kind (v2-ast-kind ast))
+        (data (v2-ast-data ast)))
+    (cond
+      ((v2-anf-is-atomic? ast)
+       (v2-anf-atomic-expr-current ast))
+      ((equal? kind 'if)
+       (v2-anf-atom (nth 0 data)
+         (lambda (test-atom)
+           (v2-ir 'if
+                  (list test-atom
+                        (v2-anf-tail (nth 1 data))
+                        (v2-anf-tail (nth 2 data)))
+                  ast))))
+      ((equal? kind 'begin)
+       (v2-anf-begin data ast))
+      ((equal? kind 'set!)
+       (v2-anf-set! ast data))
+      ((equal? kind 'call)
+       (v2-anf-call ast data))
+      ((or (equal? kind 'define) (equal? kind 'define-persistent))
+       (v2-anf-fail-current "define is only allowed at top level" ast))
+      (else
+       (v2-anf-fail-current "unknown resolved core AST kind" ast)))))
+
+(define (v2-anf-lower-top ast)
+  (let ((kind (v2-ast-kind ast))
+        (data (v2-ast-data ast)))
+    (if (or (equal? kind 'define) (equal? kind 'define-persistent))
+        (v2-ir kind
+               (list (nth 0 data)
+                     (nth 1 data)
+                     (v2-anf-tail (nth 2 data)))
+               ast)
+        (v2-anf-tail ast))))
+
+(define (v2-anf-program-loop asts reversed)
+  (if (null? asts)
+      (reverse reversed)
+      (v2-anf-program-loop
+        (cdr asts)
+        (cons (v2-anf-lower-top (car asts)) reversed))))
+
+(define (v2-anf-lower-program asts file)
+  (set! v2-anf-current-file (if (string? file) file ""))
+  (v2-anf-reset-temps)
+  (v2-anf-program-loop asts nil))
+
+(define (v2-anf-lower-result asts file)
+  (let ((caught
+          (catch-result 'v2-anf-error
+            (lambda ()
+              (v2-anf-lower-program asts file)))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (let ((info (nth 1 caught)))
+          (list #f
+                (nth 0 info)
+                "anf"
+                (nth 4 info)
+                (nth 1 info)
+                (nth 2 info)
+                (nth 3 info))))))
+
+(define (v2-anf-lower asts file)
+  (let ((result (v2-anf-lower-result asts file)))
+    (if (nth 0 result)
+        (nth 1 result)
+        (error (nth 1 result)))))
+
+; ------------------------------------------------------------------ dumping
+
+(define (v2-anf-dump-list items)
+  (if (null? items)
+      nil
+      (cons (v2-anf-dump (car items))
+            (v2-anf-dump-list (cdr items)))))
+
+(define (v2-anf-dump ir)
+  (let ((kind (v2-ir-kind ir))
+        (data (v2-ir-data ir)))
+    (cond
+      ((or (equal? kind 'literal) (equal? kind 'quote))
+       (list kind data))
+      ((or (equal? kind 'local) (equal? kind 'global)
+           (equal? kind 'external))
+       data)
+      ((equal? kind 'temp) (list 'temp data))
+      ((equal? kind 'lambda)
+       (list 'lambda (nth 0 data) (v2-anf-dump (nth 1 data))))
+      ((equal? kind 'let)
+       (list 'let (nth 0 data)
+             (v2-anf-dump (nth 1 data))
+             (v2-anf-dump (nth 2 data))))
+      ((equal? kind 'if)
+       (list 'if
+             (v2-anf-dump (nth 0 data))
+             (v2-anf-dump (nth 1 data))
+             (v2-anf-dump (nth 2 data))))
+      ((equal? kind 'call)
+       (cons 'call
+             (cons (v2-anf-dump (car data))
+                   (v2-anf-dump-list (cdr data)))))
+      ((equal? kind 'set!)
+       (list 'set! (nth 0 data) (v2-anf-dump (nth 1 data))))
+      ((or (equal? kind 'define) (equal? kind 'define-persistent))
+       (list kind (nth 0 data) (nth 1 data)
+             (v2-anf-dump (nth 2 data))))
+      (else (list 'unknown kind)))))
