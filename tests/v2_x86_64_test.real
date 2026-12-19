@@ -205,6 +205,39 @@
 (v2-x86-test-check (v2-x86-test-line? list-prims-asm "call v2_rt_nth")
                    "missing runtime nth call")
 
+; Tail-call optimization: closure calls in tail position stage args, tear down
+; the frame, and tail-jump to the target closure entry.
+(define tail-asm
+  (v2-x86-test-asm
+    "(define (loop n)
+       (if (= n 0) 42 (loop (- n 1))))
+     (print (loop 10))"))
+(v2-x86-test-check (v2-x86-test-line? tail-asm "leave")
+                   "missing frame teardown in tail-call path")
+(v2-x86-test-check (v2-x86-test-line? tail-asm "jmp rcx")
+                   "missing tail-call indirect jump")
+(v2-x86-test-check (v2-x86-test-line? tail-asm
+                   "lea rsi, [rip + v2_tail_args]")
+                   "missing tail-call argument buffer pointer")
+(v2-x86-test-check (v2-x86-test-line? tail-asm
+                   "v2_tail_args: .skip 8192")
+                   "missing static tail-call argument buffer")
+(v2-x86-test-check (v2-x86-test-line? tail-asm
+                   "mov [rip + v2_tail_args + 0], rax")
+                   "missing tail-call argument staging store")
+
+; Mutual tail recursion also emits the tail-jump path.
+(define mutual-tail-asm
+  (v2-x86-test-asm
+    "(define (even-loop n) (if (= n 0) #t (odd-loop (- n 1))))
+     (define (odd-loop n) (if (= n 0) #f (even-loop (- n 1))))
+     (print (even-loop 10))"))
+(v2-x86-test-check (v2-x86-test-line? mutual-tail-asm "jmp rcx")
+                   "missing mutual tail-call jump")
+(v2-x86-test-check (v2-x86-test-line? mutual-tail-asm
+                   "v2_err_heap: .byte 72, 101, 97, 112, 32, 101, 120, 104, 97, 117, 115, 116, 101, 100, 10")
+                   "missing heap exhaustion error string")
+
 ; Deterministic compilation names/contents.
 (define det1
   (v2-x86-test-asm

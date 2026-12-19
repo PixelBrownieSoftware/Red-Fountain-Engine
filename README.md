@@ -103,9 +103,10 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   layouts and closure/runtime calling conventions
 - `compiler/v2/x86_64.real` — v2 x86-64/Linux backend (assembly-text stage):
   lowers closure-converted IR to freestanding GNU as Intel-syntax assembly with
-  static runtime helpers (bump allocator, arithmetic/comparison/print, syscalls,
-  pair/list and string/symbol primitives, interned symbols, runtime type checks)
-  for the native executable slice
+  static runtime helpers (bump allocator with bounds check, arithmetic/
+  comparison/print, syscalls, pair/list and string/symbol primitives, interned
+  symbols, runtime type checks) and constant-stack tail-call optimization for
+  closure calls in tail position
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

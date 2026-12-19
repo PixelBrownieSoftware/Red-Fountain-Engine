@@ -18,8 +18,11 @@
 ;     pair/list data constructed with runtime cons allocations)
 ;   - closure creation/calls, global calls, param/env/box/box-ref/box-set!,
 ;     set! on params/globals, let/if/temp/global atoms
-; Unsupported constructs (floats, unknown externals, tail-call optimization,
-; GC) produce structured x86 errors for now.
+;   - tail-call optimization for closure calls in tail position: arguments are
+;     staged in a static buffer, the current frame is torn down, and control
+;     tail-jumps to the target closure entry (constant stack space)
+; Unsupported constructs (floats, unknown externals, GC) produce structured
+; x86 errors for now.
 
 (load-file "compiler/v2/abi.real")
 
@@ -568,14 +571,58 @@
         "call rcx"
         (string-append "add rsp, " (write-to-string bytes))))))
 
-(define (v2-x86-compile-call ir frame)
+(define (v2-x86-copy-tail-args count index)
+  (if (>= index count)
+      nil
+      (append
+        (list
+          (string-append "mov rax, [rsp + "
+                         (write-to-string (* 8 index))
+                         "]")
+          (string-append "mov [rip + v2_tail_args + "
+                         (write-to-string (* 8 index))
+                         "], rax"))
+        (v2-x86-copy-tail-args count (+ index 1)))))
+
+(define (v2-x86-compile-tail-closure-call ir op args frame)
+  (let* ((argc (length args))
+         (slots (+ argc 1))
+         (bytes (* 8 slots)))
+    (if (> argc 1024)
+        (v2-x86-fail
+          "tail call has too many arguments in x86-64 backend"
+          ir)
+        (append
+          (list (string-append "sub rsp, " (write-to-string bytes)))
+          (v2-x86-compile-atom op frame)
+          (list
+            (string-append "mov [rsp + "
+                           (write-to-string (* 8 argc))
+                           "], rax"))
+          (v2-x86-compile-arg-list args frame 0)
+          (v2-x86-copy-tail-args argc 0)
+          (list
+            (string-append "mov rdi, [rsp + "
+                           (write-to-string (* 8 argc))
+                           "]")
+            "lea rsi, [rip + v2_tail_args]"
+            (string-append "mov rdx, " (write-to-string argc))
+            "mov rcx, rdi"
+            "sub rcx, 4"
+            "mov rcx, [rcx + 8]"
+            "leave"
+            "jmp rcx")))))
+
+(define (v2-x86-compile-call ir frame tail)
   (let* ((data (v2-ir-data ir))
          (op (car data))
          (args (cdr data)))
     (if (and (v2-ir? op)
              (equal? (v2-ir-kind op) 'external))
         (v2-x86-compile-external-call ir op args frame)
-        (v2-x86-compile-closure-call ir op args frame))))
+        (if tail
+            (v2-x86-compile-tail-closure-call ir op args frame)
+            (v2-x86-compile-closure-call ir op args frame)))))
 
 (define (v2-x86-compile-set! ir frame)
   (let* ((data (v2-ir-data ir))
@@ -603,7 +650,7 @@
       (else
        (v2-x86-fail "unsupported set! target in x86-64 backend" ir)))))
 
-(define (v2-x86-compile-expr ir frame)
+(define (v2-x86-compile-expr ir frame tail)
   (if (not (v2-ir? ir))
       (v2-x86-fail "invalid IR node in x86-64 backend" ir)
       (if (v2-x86-atom? ir)
@@ -617,10 +664,10 @@
                       (body (nth 2 data))
                       (offset (v2-x86-temp-offset temp frame ir)))
                  (append
-                   (v2-x86-compile-expr rhs frame)
+                   (v2-x86-compile-expr rhs frame #f)
                    (list
                      (string-append "mov " (v2-x86-slot offset) ", rax"))
-                   (v2-x86-compile-expr body frame))))
+                   (v2-x86-compile-expr body frame tail))))
               ((equal? kind 'if)
                (let* ((test (nth 0 data))
                       (then-expr (nth 1 data))
@@ -634,14 +681,14 @@
                      (string-append "je " false-label)
                      "cmp rax, 3"
                      (string-append "je " false-label))
-                   (v2-x86-compile-expr then-expr frame)
+                   (v2-x86-compile-expr then-expr frame tail)
                    (list
                      (string-append "jmp " end-label)
                      (string-append false-label ":"))
-                   (v2-x86-compile-expr else-expr frame)
+                   (v2-x86-compile-expr else-expr frame tail)
                    (list (string-append end-label ":")))))
               ((equal? kind 'call)
-               (v2-x86-compile-call ir frame))
+               (v2-x86-compile-call ir frame tail))
               ((equal? kind 'set!)
                (v2-x86-compile-set! ir frame))
               ((equal? kind 'box)
@@ -696,12 +743,12 @@
                (if (or (equal? kind 'define)
                        (equal? kind 'define-persistent))
                    (append
-                     (v2-x86-compile-expr (nth 2 data) frame)
+                     (v2-x86-compile-expr (nth 2 data) frame #f)
                      (list
                        (string-append "mov [rip + "
                                       (v2-x86-global-label (nth 0 data))
                                       "], rax")))
-                   (v2-x86-compile-expr ir frame))))
+                   (v2-x86-compile-expr ir frame #f))))
         (append code (v2-x86-compile-top (cdr irs) frame)))))
 
 (define (v2-x86-prologue-lines frame)
@@ -747,7 +794,7 @@
     (append
       header
       params-lines
-      (v2-x86-compile-expr body frame)
+      (v2-x86-compile-expr body frame #t)
       (list "leave" "ret"))))
 
 (define (v2-x86-drain-functions)
@@ -768,8 +815,23 @@
     "and rdi, -16"
     "mov rax, [rip + v2_heap_ptr]"
     "lea rcx, [rax + rdi]"
+    "push rdx"
+    "lea rdx, [rip + v2_heap_base]"
+    "add rdx, 4194304"
+    "cmp rcx, rdx"
+    "ja v2_rt_heap_error"
+    "pop rdx"
     "mov [rip + v2_heap_ptr], rcx"
     "ret"
+    "v2_rt_heap_error:"
+    "mov rax, 1"
+    "mov rdi, 2"
+    "lea rsi, [rip + v2_err_heap]"
+    "mov rdx, 15"
+    "syscall"
+    "mov rax, 60"
+    "mov rdi, 1"
+    "syscall"
 
     "v2_rt_type_error:"
     "mov rax, 1"
@@ -1555,7 +1617,8 @@
     "v2_str_nil: .byte 110, 105, 108, 10"
     "v2_str_nl: .byte 10"
     "v2_str_object: .byte 60, 111, 98, 106, 101, 99, 116, 62, 10"
-    "v2_err_type: .byte 82, 117, 110, 116, 105, 109, 101, 32, 116, 121, 112, 101, 32, 101, 114, 114, 111, 114, 10"))
+    "v2_err_type: .byte 82, 117, 110, 116, 105, 109, 101, 32, 116, 121, 112, 101, 32, 101, 114, 114, 111, 114, 10"
+    "v2_err_heap: .byte 72, 101, 97, 112, 32, 101, 120, 104, 97, 117, 115, 116, 101, 100, 10"))
 
 (define (v2-x86-bss-lines)
   (list
@@ -1567,7 +1630,9 @@
     ".align 8"
     "v2_symbol_count: .skip 8"
     ".align 8"
-    "v2_symbol_table: .skip 131072"))
+    "v2_symbol_table: .skip 131072"
+    ".align 8"
+    "v2_tail_args: .skip 8192"))
 
 (define (v2-x86-compile-program irs file)
   (v2-x86-reset file)
