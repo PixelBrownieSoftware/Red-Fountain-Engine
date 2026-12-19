@@ -75,6 +75,9 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/real_expr_compiler.real` — the REAL compiler (written in REAL)
 - `compiler/rvasm.real` — the REAL assembler (written in REAL), producing
   `rvm-code` bytecode from textual VM assembly
+- `compiler/v2/reader.real` — the REAL-native compiler v2 reader/lexer,
+  producing spanned syntax nodes (`v2-node`) plus plain-datum compatibility
+  helpers (`v2->datum`) for the clean native-compiler effort
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

@@ -233,11 +233,17 @@ portable save data.
   `callable?`, `eq?` and `equal?`. `eq?` is object identity; `equal?` compares
   scalars and proper lists structurally, not entities.
 - `string-append`, `string-byte-length`, `(string-byte-take text count)`,
-  `(string-byte-drop text count)`, `string-utf8-first-char`,
+  `(string-byte-drop text count)`, `(string-byte-slice text start end)`,
+  `(string-byte-code text index)`, `(string->number text)`,
+  `(string->symbol text)`, `string-utf8-first-char`,
   `string-utf8-rest`, `string-utf8-pop`, `string-utf8-codepoints`,
   `string-utf8-length`, `(string-utf8-take text count)`,
   `(string-utf8-drop text count)` and `(string-split-lines text)` (returns a
-  list of lines without trailing newline characters).
+  list of lines without trailing newline characters). `string-byte-code`
+  returns the unsigned byte at `index` or `nil` past the end;
+  `string-byte-slice` copies the byte range `[start, end)` (clamped to the
+  text length); `string->number` parses a complete finite decimal number or
+  returns `nil`; `string->symbol` creates a symbol named by the text.
   Byte slicing can split UTF-8; use UTF-8 helpers for character operations.
   `(string-utf8-first-char text)` returns the first code point as a string;
   `(string-utf8-rest text)` removes it and requires nonempty text.

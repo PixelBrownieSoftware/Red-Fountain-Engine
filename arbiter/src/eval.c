@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <limits.h>
+#include <errno.h>
 
 static lisp_value *builtin_add(lisp_env *env, lisp_value *args);
 static lisp_value *builtin_sub(lisp_env *env, lisp_value *args);
@@ -87,6 +88,10 @@ static lisp_value *builtin_string_split_lines(lisp_env *env, lisp_value *args);
 static lisp_value *builtin_string_byte_length(lisp_env *env, lisp_value *args);
 static lisp_value *builtin_string_byte_take(lisp_env *env, lisp_value *args);
 static lisp_value *builtin_string_byte_drop(lisp_env *env, lisp_value *args);
+static lisp_value *builtin_string_byte_code(lisp_env *env, lisp_value *args);
+static lisp_value *builtin_string_byte_slice(lisp_env *env, lisp_value *args);
+static lisp_value *builtin_string_to_number(lisp_env *env, lisp_value *args);
+static lisp_value *builtin_string_to_symbol(lisp_env *env, lisp_value *args);
 static lisp_value *builtin_string_utf8_pop(lisp_env *env, lisp_value *args);
 static lisp_value *builtin_string_utf8_first_char(lisp_env *env, lisp_value *args);
 static lisp_value *builtin_string_utf8_rest(lisp_env *env, lisp_value *args);
@@ -334,15 +339,16 @@ static bool validate_builtin(lisp_value *fn, lisp_value *args) {
         IS(builtin_string_byte_length) || IS(builtin_string_utf8_pop) ||
         IS(builtin_string_utf8_first_char) || IS(builtin_string_utf8_rest) ||
         IS(builtin_string_utf8_codepoints) || IS(builtin_string_utf8_length) ||
-        IS(builtin_string_split_lines))
+        IS(builtin_string_split_lines) || IS(builtin_string_to_number) ||
+        IS(builtin_string_to_symbol))
         ok = n == 1;
     else if (IS(builtin_cons) || IS(builtin_map) || IS(builtin_filter) ||
              IS(builtin_eq_p) || IS(builtin_equal_p) || IS(builtin_nth) ||
              IS(builtin_entity_get) || IS(builtin_string_byte_take) ||
              IS(builtin_string_byte_drop) || IS(builtin_string_utf8_take) ||
-             IS(builtin_string_utf8_drop))
+             IS(builtin_string_utf8_drop) || IS(builtin_string_byte_code))
         ok = n == 2;
-    else if (IS(builtin_entity_set)) ok = n == 3;
+    else if (IS(builtin_entity_set) || IS(builtin_string_byte_slice)) ok = n == 3;
     else if (IS(builtin_sub) || IS(builtin_div)) ok = n >= 1;
     else if (IS(builtin_lt) || IS(builtin_gt) || IS(builtin_lte) ||
              IS(builtin_gte) || IS(builtin_eq)) ok = n >= 2;
@@ -364,6 +370,7 @@ static bool validate_builtin(lisp_value *fn, lisp_value *args) {
     if (!ok) goto invalid;
     lisp_value *first = n ? args->data.cons.car : NULL;
     lisp_value *second = n > 1 ? args->data.cons.cdr->data.cons.car : NULL;
+    lisp_value *third = n > 2 ? args->data.cons.cdr->data.cons.cdr->data.cons.car : NULL;
     if (IS(builtin_add) || IS(builtin_sub) || IS(builtin_mul) ||
         IS(builtin_div) || IS(builtin_lt) || IS(builtin_gt) ||
         IS(builtin_lte) || IS(builtin_gte))
@@ -384,7 +391,8 @@ static bool validate_builtin(lisp_value *fn, lisp_value *args) {
         ok = first->type == LISP_NUMBER && isfinite(first->data.number) &&
              first->data.number >= 0 && first->data.number <= INT_MAX &&
              floor(first->data.number) == first->data.number && list_length(second) >= 0;
-    if (IS(builtin_string_byte_take) || IS(builtin_string_byte_drop))
+    if (IS(builtin_string_byte_take) || IS(builtin_string_byte_drop) ||
+        IS(builtin_string_byte_code))
         ok = first->type == LISP_STRING && second->type == LISP_NUMBER &&
              isfinite(second->data.number);
     if (IS(builtin_string_utf8_take) || IS(builtin_string_utf8_drop))
@@ -395,10 +403,15 @@ static bool validate_builtin(lisp_value *fn, lisp_value *args) {
         IS(builtin_string_byte_length) || IS(builtin_string_utf8_pop) ||
         IS(builtin_string_utf8_first_char) || IS(builtin_string_utf8_rest) ||
         IS(builtin_string_utf8_codepoints) || IS(builtin_string_utf8_length) ||
-        IS(builtin_string_split_lines))
+        IS(builtin_string_split_lines) || IS(builtin_string_to_number) ||
+        IS(builtin_string_to_symbol))
         ok = first->type == LISP_STRING;
     if (IS(builtin_entity_get) || IS(builtin_entity_set))
         ok = first->type == LISP_ENTITY && second->type == LISP_STRING;
+    if (IS(builtin_string_byte_slice))
+        ok = first->type == LISP_STRING && second->type == LISP_NUMBER &&
+             third->type == LISP_NUMBER && isfinite(second->data.number) &&
+             isfinite(third->data.number);
     if (IS(builtin_read_data) || IS(builtin_load_string) ||
         IS(builtin_load_string_global) || IS(builtin_read_all))
         ok = first->type == LISP_STRING;
@@ -2790,6 +2803,61 @@ static lisp_value *builtin_string_byte_drop(lisp_env *env, lisp_value *args) {
     return result;
 }
 
+static lisp_value *builtin_string_byte_code(lisp_env *env, lisp_value *args) {
+    (void)env;
+    const char *text = args->data.cons.car->data.string;
+    double index = args->data.cons.cdr->data.cons.car->data.number;
+    if (index < 0 || floor(index) != index) return lisp_nil();
+    size_t length = strlen(text);
+    if (index >= (double)length) return lisp_nil();
+    return lisp_number((double)(unsigned char)text[(size_t)index]);
+}
+
+static lisp_value *builtin_string_byte_slice(lisp_env *env, lisp_value *args) {
+    (void)env;
+    const char *text = args->data.cons.car->data.string;
+    double start_d = args->data.cons.cdr->data.cons.car->data.number;
+    double end_d = args->data.cons.cdr->data.cons.cdr->data.cons.car->data.number;
+    size_t length = strlen(text);
+    if (start_d < 0 || end_d < start_d || floor(start_d) != start_d ||
+        floor(end_d) != end_d) {
+        lisp_transaction_error("string-byte-slice expects a valid byte range");
+        return lisp_nil();
+    }
+    size_t start = (size_t)start_d;
+    size_t end = (size_t)end_d;
+    if (start > length) start = length;
+    if (end > length) end = length;
+    if (end < start) end = start;
+    size_t count = end - start;
+    char *out = malloc(count + 1);
+    if (!out) {
+        lisp_transaction_error("Out of memory slicing a string");
+        return lisp_nil();
+    }
+    memcpy(out, text + start, count);
+    out[count] = '\0';
+    lisp_value *result = lisp_string(out);
+    free(out);
+    return result;
+}
+
+static lisp_value *builtin_string_to_number(lisp_env *env, lisp_value *args) {
+    (void)env;
+    const char *text = args->data.cons.car->data.string;
+    char *end = NULL;
+    errno = 0;
+    double value = strtod(text, &end);
+    if (end == text || *end != '\0' || errno == ERANGE || !isfinite(value))
+        return lisp_nil();
+    return lisp_number(value);
+}
+
+static lisp_value *builtin_string_to_symbol(lisp_env *env, lisp_value *args) {
+    (void)env;
+    return lisp_symbol(args->data.cons.car->data.string);
+}
+
 static lisp_value *builtin_string_utf8_pop(lisp_env *env, lisp_value *args) {
     (void)env;
     const unsigned char *text = (const unsigned char *)args->data.cons.car->data.string;
@@ -3138,6 +3206,14 @@ lisp_env *lisp_global_env(void) {
                         lisp_builtin(builtin_string_utf8_take, "string-utf8-take"));
         lisp_env_define(global, "string-utf8-drop",
                         lisp_builtin(builtin_string_utf8_drop, "string-utf8-drop"));
+        lisp_env_define(global, "string-byte-code",
+                        lisp_builtin(builtin_string_byte_code, "string-byte-code"));
+        lisp_env_define(global, "string-byte-slice",
+                        lisp_builtin(builtin_string_byte_slice, "string-byte-slice"));
+        lisp_env_define(global, "string->number",
+                        lisp_builtin(builtin_string_to_number, "string->number"));
+        lisp_env_define(global, "string->symbol",
+                        lisp_builtin(builtin_string_to_symbol, "string->symbol"));
         lisp_env_define(global, "write-data",
                         lisp_builtin(builtin_write_data, "write-data"));
         lisp_env_define(global, "source-forms",

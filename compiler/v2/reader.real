@@ -1,0 +1,442 @@
+; REAL compiler v2 reader/lexer.
+;
+; REAL reads REAL. This module owns byte-level tokenization and S-expression
+; parsing, producing syntax nodes that retain exact source offsets and
+; line/column spans for every form and subform.
+;
+; Syntax node shape:
+;   (v2-node kind data start-offset end-offset
+;            start-line start-column end-line end-column)
+;
+; Kinds:
+;   atom       data is the datum (number/string/symbol/boolean/nil)
+;   list       data is (cons items tail); items is a list of syntax nodes;
+;              tail is nil for a proper list or a syntax node for a dotted tail
+;   quote      data is the quoted child syntax node
+;   quasiquote data is the child syntax node
+;   unquote    data is the child syntax node
+;   unquote-splicing data is the child syntax node
+;
+; The parser is intentionally dependency-light: it uses only basic REAL list,
+; string, byte-code and condition operations. The C reader remains the
+; differential oracle while v2 takes over.
+
+; ---------------------------------------------------------------- syntax nodes
+
+(define (v2-node kind data start end start-line start-column end-line end-column)
+  (list 'v2-node kind data start end
+        start-line start-column end-line end-column))
+
+(define (v2-node? value)
+  (and (pair? value) (equal? (car value) 'v2-node)))
+
+(define (v2-node-kind node) (nth 1 node))
+(define (v2-node-data node) (nth 2 node))
+(define (v2-node-start node) (nth 3 node))
+(define (v2-node-end node) (nth 4 node))
+(define (v2-node-line node) (nth 5 node))
+(define (v2-node-column node) (nth 6 node))
+(define (v2-node-end-line node) (nth 7 node))
+(define (v2-node-end-column node) (nth 8 node))
+
+(define (v2-node-span node)
+  (list (v2-node-start node) (v2-node-end node)
+        (v2-node-line node) (v2-node-column node)
+        (v2-node-end-line node) (v2-node-end-column node)))
+
+(define (v2-node-location node)
+  (list (v2-node-line node) (v2-node-column node)))
+
+(define (v2-node-atom? node)
+  (and (v2-node? node) (equal? (v2-node-kind node) 'atom)))
+
+(define (v2-node-list? node)
+  (and (v2-node? node) (equal? (v2-node-kind node) 'list)))
+
+(define (v2-datum-items items tail)
+  (if (null? items)
+      (if (null? tail)
+          nil
+          (v2->datum tail))
+      (cons (v2->datum (car items))
+            (v2-datum-items (cdr items) tail))))
+
+(define (v2->datum node)
+  (if (not (v2-node? node))
+      node
+      (let ((kind (v2-node-kind node))
+            (data (v2-node-data node)))
+        (cond
+          ((equal? kind 'atom) data)
+          ((equal? kind 'list)
+           (v2-datum-items (car data) (cdr data)))
+          ((equal? kind 'quote)
+           (list 'quote (v2->datum data)))
+          ((equal? kind 'quasiquote)
+           (list 'quasiquote (v2->datum data)))
+          ((equal? kind 'unquote)
+           (list 'unquote (v2->datum data)))
+          ((equal? kind 'unquote-splicing)
+           (list 'unquote-splicing (v2->datum data)))
+          (else
+           (error (string-append "v2->datum: unknown syntax kind "
+                                 (write-to-string kind))))))))
+
+; --------------------------------------------------------------- parser state
+
+(define v2r-text "")
+(define v2r-len 0)
+(define v2r-pos 0)
+(define v2r-line 1)
+(define v2r-col 1)
+(define v2r-file "")
+
+(define (v2r-reset text file)
+  (set! v2r-text text)
+  (set! v2r-len (string-byte-length text))
+  (set! v2r-pos 0)
+  (set! v2r-line 1)
+  (set! v2r-col 1)
+  (set! v2r-file file))
+
+(define (v2r-at offset)
+  (if (and (>= offset 0) (< offset v2r-len))
+      (string-byte-code v2r-text offset)
+      nil))
+
+(define (v2r-peek)
+  (v2r-at v2r-pos))
+
+(define (v2r-advance)
+  (if (< v2r-pos v2r-len)
+      (let ((code (v2r-at v2r-pos)))
+        (set! v2r-pos (+ v2r-pos 1))
+        (if (= code 10)
+            (begin
+              (set! v2r-line (+ v2r-line 1))
+              (set! v2r-col 1))
+            (set! v2r-col (+ v2r-col 1)))
+        code)
+      nil))
+
+(define (v2r-fail message)
+  (throw 'read-error
+         (list message v2r-pos v2r-line v2r-col v2r-file)))
+
+(define (v2r-whitespace-code? code)
+  (and (not (null? code))
+       (or (= code 32) (= code 9) (= code 10)
+           (= code 11) (= code 12) (= code 13))))
+
+(define (v2r-digit-code? code)
+  (and (not (null? code)) (>= code 48) (<= code 57)))
+
+(define (v2r-symbol-delimiter? code)
+  (or (null? code)
+      (v2r-whitespace-code? code)
+      (= code 40)  ; (
+      (= code 41)  ; )
+      (= code 39)  ; '
+      (= code 96)  ; `
+      (= code 44)  ; ,
+      (= code 64))) ; @
+
+; ------------------------------------------------------------------ comments
+
+(define (v2r-skip-line-comment)
+  (let ((code (v2r-peek)))
+    (if (null? code)
+        nil
+        (if (= code 10)
+            nil
+            (begin
+              (v2r-advance)
+              (v2r-skip-line-comment))))))
+
+(define (v2r-skip-block-comment depth)
+  (let ((code (v2r-peek)))
+    (cond
+      ((null? code)
+       (v2r-fail "Invalid REAL syntax"))
+      ((and (= code 35) (equal? (v2r-at (+ v2r-pos 1)) 124))
+       (v2r-advance)
+       (v2r-advance)
+       (v2r-skip-block-comment (+ depth 1)))
+      ((and (= code 124) (equal? (v2r-at (+ v2r-pos 1)) 35))
+       (v2r-advance)
+       (v2r-advance)
+       (if (= depth 1)
+           nil
+           (v2r-skip-block-comment (- depth 1))))
+      (else
+       (v2r-advance)
+       (v2r-skip-block-comment depth)))))
+
+(define (v2r-skip-ws)
+  (let ((code (v2r-peek)))
+    (cond
+      ((null? code) nil)
+      ((v2r-whitespace-code? code)
+       (v2r-advance)
+       (v2r-skip-ws))
+      ((= code 59) ; ;
+       (v2r-advance)
+       (v2r-skip-line-comment)
+       (v2r-skip-ws))
+      ((and (= code 35) (equal? (v2r-at (+ v2r-pos 1)) 124)) ; #|
+       (v2r-advance)
+       (v2r-advance)
+       (v2r-skip-block-comment 1)
+       (v2r-skip-ws))
+      (else nil))))
+
+; -------------------------------------------------------------------- strings
+
+(define (v2r-escape-string code raw)
+  (cond
+    ((= code 110) "\n")
+    ((= code 116) "\t")
+    ((= code 114) "\r")
+    ((= code 34) "\"")
+    ((= code 92) "\\")
+    (else raw)))
+
+(define (v2r-read-string-loop start start-line start-column out count)
+  (if (>= count 4095)
+      (v2r-fail "Invalid REAL syntax")
+      (let ((code (v2r-peek)))
+        (cond
+          ((null? code)
+           (v2r-fail "Invalid REAL syntax"))
+          ((= code 34)
+           (v2r-advance)
+           (v2-node 'atom out start v2r-pos
+                    start-line start-column v2r-line v2r-col))
+          ((= code 92)
+           (v2r-advance)
+           (if (null? (v2r-peek))
+               (v2r-fail "Invalid REAL syntax")
+               (let ((escaped-code (v2r-peek))
+                     (raw (string-byte-slice v2r-text v2r-pos (+ v2r-pos 1))))
+                 (v2r-advance)
+                 (v2r-read-string-loop
+                   start start-line start-column
+                   (string-append out (v2r-escape-string escaped-code raw))
+                   (+ count 1)))))
+          (else
+           (let ((raw (string-byte-slice v2r-text v2r-pos (+ v2r-pos 1))))
+             (v2r-advance)
+             (v2r-read-string-loop
+               start start-line start-column
+               (string-append out raw)
+               (+ count 1))))))))
+
+(define (v2r-read-string start start-line start-column)
+  (v2r-advance) ; opening quote
+  (v2r-read-string-loop start start-line start-column "" 0))
+
+; -------------------------------------------------------------------- symbols
+
+(define (v2r-symbol-value token)
+  (cond
+    ((equal? token "nil") nil)
+    ((or (equal? token "#t") (equal? token "#true")) #t)
+    ((or (equal? token "#f") (equal? token "#false")) #f)
+    (else (string->symbol token))))
+
+(define (v2r-read-symbol-loop start start-line start-column count)
+  (let ((code (v2r-peek)))
+    (if (v2r-symbol-delimiter? code)
+        (if (= count 0)
+            (v2r-fail "Invalid REAL syntax")
+            (let ((token (string-byte-slice v2r-text start (+ start count))))
+              (v2-node 'atom (v2r-symbol-value token)
+                       start v2r-pos start-line start-column
+                       v2r-line v2r-col)))
+        (if (>= count 255)
+            (v2r-fail "Invalid REAL syntax")
+            (begin
+              (v2r-advance)
+              (v2r-read-symbol-loop start start-line start-column
+                                    (+ count 1)))))))
+
+(define (v2r-read-symbol start start-line start-column)
+  (v2r-read-symbol-loop start start-line start-column 0))
+
+; -------------------------------------------------------------------- numbers
+
+(define (v2r-read-number-digits start start-line start-column)
+  (let ((code (v2r-peek)))
+    (if (and (not (null? code))
+             (or (v2r-digit-code? code) (= code 46))) ; .
+        (begin
+          (v2r-advance)
+          (v2r-read-number-digits start start-line start-column))
+        (v2r-finish-number start start-line start-column))))
+
+(define (v2r-number-trailing-ok? code)
+  (or (null? code)
+      (v2r-whitespace-code? code)
+      (= code 41) ; )
+      (= code 59))) ; ;
+
+(define (v2r-finish-number start start-line start-column)
+  (let ((token (string-byte-slice v2r-text start v2r-pos))
+        (next (v2r-peek)))
+    (if (not (v2r-number-trailing-ok? next))
+        (v2r-fail "Invalid REAL syntax")
+        (let ((number (string->number token)))
+          (if (null? number)
+              (v2r-fail "Invalid REAL syntax")
+              (v2-node 'atom number start v2r-pos
+                       start-line start-column v2r-line v2r-col))))))
+
+(define (v2r-read-number start start-line start-column)
+  (if (= (v2r-peek) 45) ; -
+      (v2r-advance)
+      nil)
+  (v2r-read-number-digits start start-line start-column))
+
+; --------------------------------------------------------------------- lists
+
+(define (v2r-dot-node? node)
+  (and (v2-node-atom? node)
+       (symbol? (v2-node-data node))
+       (equal? (v2-node-data node) '.)))
+
+(define (v2r-read-dotted-tail start start-line start-column items)
+  (if (null? items)
+      (v2r-fail "Invalid REAL syntax")
+      (begin
+        (v2r-skip-ws)
+        (if (or (null? (v2r-peek)) (= (v2r-peek) 41))
+            (v2r-fail "Invalid REAL syntax")
+            (let ((tail (v2r-read-one)))
+              (v2r-skip-ws)
+              (if (and (not (null? (v2r-peek))) (= (v2r-peek) 41))
+                  (begin
+                    (v2r-advance)
+                    (v2-node 'list
+                             (cons (reverse items) tail)
+                             start v2r-pos
+                             start-line start-column
+                             v2r-line v2r-col))
+                  (v2r-fail "Invalid REAL syntax")))))))
+
+(define (v2r-read-list-items start start-line start-column items)
+  (v2r-skip-ws)
+  (let ((code (v2r-peek)))
+    (cond
+      ((null? code)
+       (v2r-fail "Invalid REAL syntax"))
+      ((= code 41)
+       (v2r-advance)
+       (v2-node 'list
+                (cons (reverse items) nil)
+                start v2r-pos
+                start-line start-column
+                v2r-line v2r-col))
+      (else
+       (let ((item (v2r-read-one)))
+         (if (v2r-dot-node? item)
+             (v2r-read-dotted-tail start start-line start-column items)
+             (v2r-read-list-items start start-line start-column
+                                  (cons item items))))))))
+
+(define (v2r-read-list start start-line start-column)
+  (v2r-advance) ; (
+  (v2r-read-list-items start start-line start-column nil))
+
+; -------------------------------------------------------------------- quotes
+
+(define (v2r-finish-quote kind start start-line start-column)
+  (let ((child (v2r-read-one)))
+    (v2-node kind child start v2r-pos
+             start-line start-column v2r-line v2r-col)))
+
+; ---------------------------------------------------------------- entry points
+
+(define (v2r-read-one)
+  (v2r-skip-ws)
+  (if (>= v2r-pos v2r-len)
+      (v2r-fail "Invalid REAL syntax")
+      (let ((start v2r-pos)
+            (start-line v2r-line)
+            (start-column v2r-col)
+            (code (v2r-peek)))
+        (cond
+          ((= code 40) (v2r-read-list start start-line start-column))
+          ((= code 41)
+           (v2r-advance)
+           (v2r-fail "Invalid REAL syntax"))
+          ((= code 39)
+           (v2r-advance)
+           (v2r-finish-quote 'quote start start-line start-column))
+          ((= code 96)
+           (v2r-advance)
+           (v2r-finish-quote 'quasiquote start start-line start-column))
+          ((= code 44)
+           (v2r-advance)
+           (if (equal? (v2r-peek) 64)
+               (begin
+                 (v2r-advance)
+                 (v2r-finish-quote 'unquote-splicing
+                                   start start-line start-column))
+               (v2r-finish-quote 'unquote start start-line start-column)))
+          ((= code 34) (v2r-read-string start start-line start-column))
+          ((or (v2r-digit-code? code)
+               (and (= code 45)
+                    (v2r-digit-code? (v2r-at (+ v2r-pos 1)))))
+           (v2r-read-number start start-line start-column))
+          (else (v2r-read-symbol start start-line start-column))))))
+
+(define (v2r-read-forms acc)
+  (v2r-skip-ws)
+  (if (>= v2r-pos v2r-len)
+      (reverse acc)
+      (let ((form (v2r-read-one)))
+        (v2r-read-forms (cons form acc)))))
+
+(define (v2r-read-all-result-named text file)
+  (v2r-reset text file)
+  (let ((caught
+          (catch-result 'read-error
+            (lambda ()
+              (v2r-read-forms nil)))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (let ((info (nth 1 caught)))
+          (list #f
+                (nth 0 info)
+                "syntax"
+                (nth 4 info)
+                (nth 2 info)
+                (nth 3 info)
+                (nth 1 info))))))
+
+(define (v2r-read-all-result text)
+  (v2r-read-all-result-named text ""))
+
+(define (v2r-read-all text)
+  (let ((result (v2r-read-all-result text)))
+    (if (nth 0 result)
+        (nth 1 result)
+        (error (nth 1 result)))))
+
+(define (v2r-read-file-result path)
+  (let ((text (file-read path)))
+    (if (null? text)
+        (list #f "Could not read source file" "io" path 0 0 0)
+        (v2r-read-all-result-named text path))))
+
+(define (v2r-read-file path)
+  (let ((result (v2r-read-file-result path)))
+    (if (nth 0 result)
+        (nth 1 result)
+        (error (nth 1 result)))))
+
+(define (v2r-read-all-data text)
+  (map v2->datum (v2r-read-all text)))
+
+(define (v2r-read-file-data path)
+  (map v2->datum (v2r-read-file path)))
