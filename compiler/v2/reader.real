@@ -201,39 +201,57 @@
     ((= code 92) "\\")
     (else raw)))
 
-(define (v2r-read-string-loop start start-line start-column out count)
-  (if (>= count 4095)
-      (v2r-fail "Invalid REAL syntax")
-      (let ((code (v2r-peek)))
-        (cond
-          ((null? code)
-           (v2r-fail "Invalid REAL syntax"))
-          ((= code 34)
-           (v2r-advance)
-           (v2-node 'atom out start v2r-pos
-                    start-line start-column v2r-line v2r-col))
-          ((= code 92)
-           (v2r-advance)
-           (if (null? (v2r-peek))
-               (v2r-fail "Invalid REAL syntax")
-               (let ((escaped-code (v2r-peek))
-                     (raw (string-byte-slice v2r-text v2r-pos (+ v2r-pos 1))))
-                 (v2r-advance)
-                 (v2r-read-string-loop
-                   start start-line start-column
-                   (string-append out (v2r-escape-string escaped-code raw))
-                   (+ count 1)))))
-          (else
-           (let ((raw (string-byte-slice v2r-text v2r-pos (+ v2r-pos 1))))
+(define (v2r-join-chunks chunks)
+  (cond
+    ((null? chunks) "")
+    ((null? (cdr chunks)) (car chunks))
+    (else
+     (string-append (car chunks) (v2r-join-chunks (cdr chunks))))))
+
+(define (v2r-read-string-loop start start-line start-column
+                             chunk-start chunks count)
+  (let ((code (v2r-peek)))
+    (cond
+      ((null? code)
+       (v2r-fail "Invalid REAL syntax"))
+      ((= code 34)
+       (let ((chunks
+               (if (> v2r-pos chunk-start)
+                   (cons (string-byte-slice v2r-text chunk-start v2r-pos)
+                         chunks)
+                   chunks)))
+         (v2r-advance)
+         (v2-node 'atom (v2r-join-chunks (reverse chunks))
+                  start v2r-pos
+                  start-line start-column v2r-line v2r-col)))
+      ((>= count 4095)
+       (v2r-fail "Invalid REAL syntax"))
+      ((= code 92)
+           (let ((chunks
+                   (if (> v2r-pos chunk-start)
+                       (cons (string-byte-slice v2r-text chunk-start v2r-pos)
+                             chunks)
+                       chunks)))
              (v2r-advance)
-             (v2r-read-string-loop
-               start start-line start-column
-               (string-append out raw)
-               (+ count 1))))))))
+             (if (null? (v2r-peek))
+                 (v2r-fail "Invalid REAL syntax")
+                 (let ((escaped-code (v2r-peek))
+                       (raw (string-byte-slice v2r-text v2r-pos (+ v2r-pos 1))))
+                   (v2r-advance)
+                   (v2r-read-string-loop
+                     start start-line start-column
+                     v2r-pos
+                     (cons (v2r-escape-string escaped-code raw) chunks)
+                     (+ count 1))))))
+          (else
+           (v2r-advance)
+           (v2r-read-string-loop
+             start start-line start-column
+             chunk-start chunks (+ count 1))))))
 
 (define (v2r-read-string start start-line start-column)
   (v2r-advance) ; opening quote
-  (v2r-read-string-loop start start-line start-column "" 0))
+  (v2r-read-string-loop start start-line start-column v2r-pos nil 0))
 
 ; -------------------------------------------------------------------- symbols
 

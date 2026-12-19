@@ -32,6 +32,10 @@
 (v2r-test-check (equal? (v2-node-span (nth 1 span-forms))
                         (list 6 13 2 1 2 8))
                 "dotted list span was wrong")
+(v2r-test-check
+  (equal? (v2-node-span (car (v2r-read-all "\"ab\"")))
+          (list 0 4 1 1 1 5))
+  "string atom span was wrong")
 (v2r-test-check (equal? (v2-node-kind (nth 2 span-forms)) 'quote)
                 "quote sugar did not produce a quote syntax node")
 (v2r-test-check (equal? (v2-node-span (nth 2 span-forms))
@@ -89,12 +93,22 @@
     "'a `(a ,b ,@c) ''x"
     "\"\" \"raw\nnewline\" \"esc \\n \\t \\r \\\" \\\\ \\q\""
     "abc;def"
+    "foo;bar baz"
+    "foo\"bar\""
+    "1(a)"
+    "1'a"
+    "1\"a\""
+    "1.2x"
+    "1.2.3x"
+    "\r\n(a b)\r\n(c d)"
+    "(a\r\n b"
     "foo@"
     "@"
     "@x"
     "#| unterminated"
     "("
     ")"
+    "(. a)"
     "(a . )"
     "(a . b c)"
     "(a . b"
