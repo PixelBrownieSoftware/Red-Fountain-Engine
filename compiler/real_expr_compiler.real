@@ -2886,17 +2886,17 @@
                  (nth 2 instr)))
           (else instr)))))
 
-(define (rxc-thread-code code aliases)
+(define (rxc-thread-code code aliases acc)
   (if (null? code)
-      nil
-      (cons (rxc-thread-instr (car code) aliases)
-            (rxc-thread-code (cdr code) aliases))))
+      (reverse acc)
+      (rxc-thread-code (cdr code) aliases
+        (cons (rxc-thread-instr (car code) aliases) acc))))
 
 (define (rxc-thread-jumps code)
   (let ((aliases (rxc-collect-jump-aliases code nil)))
     (if (null? aliases)
         code
-        (rxc-thread-code code aliases))))
+        (rxc-thread-code code aliases nil))))
 
 (define (rxc-optimize-code code)
   (rxc-fast-dce
