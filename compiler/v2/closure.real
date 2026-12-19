@@ -1,0 +1,422 @@
+; REAL compiler v2 closure conversion.
+;
+; Converts optimized ANF IR into closure-converted IR suitable for a native
+; backend.  Every nested lambda becomes a closed closure:
+;   data = (label params captures body)
+; where captures is a list of atoms evaluated in the enclosing lambda (the
+; values stored into the closure environment) and body references them through
+; env atoms.
+;
+; Captured local variables are uniformly boxed so multiple closures and the
+; originating frame share mutation.  Non-captured locals stay direct params.
+;
+; Closure-converted atom kinds:
+;   literal / quote / global / external / temp
+;   param     data = (index name)
+;   env       data = (index name)
+;   box-ref   data = location atom (param / env / temp holding the box)
+;   lambda    data = (label params capture-atoms body-ir)
+;
+; New expression kinds:
+;   box       data = initial atom (expression returning a fresh box)
+;   box-set!  data = (box-location-atom value-atom)
+;   set!      target is (param index name) or (global name index)
+
+(define v2-clo-current-file "")
+(define v2-clo-fn-counter 0)
+(define v2-clo-box-counter 0)
+
+(define (v2-clo-fail message source)
+  (throw 'v2-closure-error
+         (list message
+               (v2-ir-line source)
+               (v2-ir-column source)
+               (v2-ir-start source)
+               v2-clo-current-file)))
+
+(define (v2-clo-reset)
+  (set! v2-clo-fn-counter 0)
+  (set! v2-clo-box-counter 0))
+
+(define (v2-clo-fresh-fn)
+  (set! v2-clo-fn-counter (+ v2-clo-fn-counter 1))
+  (string->symbol
+    (string-append "v2_fn_"
+                   (write-to-string v2-clo-fn-counter))))
+
+(define (v2-clo-fresh-box)
+  (set! v2-clo-box-counter (+ v2-clo-box-counter 1))
+  (string->symbol
+    (string-append "v2_box_"
+                   (write-to-string v2-clo-box-counter))))
+
+(define (v2-clo-member? item items)
+  (cond
+    ((null? items) #f)
+    ((equal? item (car items)) #t)
+    (else (v2-clo-member? item (cdr items)))))
+
+; --------------------------------------------------------------- environments
+
+; Access records:
+;   (boxed location-atom)             ; read = box-ref, write = box-set!
+;   (value value-atom target-target)  ; read = value-atom, write = set!
+; Context entries:
+;   (key access)                      ; key = (name depth index)
+
+(define (v2-clo-access-boxed location)
+  (list 'boxed location))
+
+(define (v2-clo-access-value atom target)
+  (list 'value atom target))
+
+(define (v2-clo-ctx-find key ctx)
+  (cond
+    ((null? ctx) #f)
+    ((equal? key (nth 0 (car ctx))) (nth 1 (car ctx)))
+    (else (v2-clo-ctx-find key (cdr ctx)))))
+
+(define (v2-clo-local-key name depth index)
+  (list name depth index))
+
+(define (v2-clo-binding-key binding)
+  (v2-clo-local-key (nth 1 binding) (nth 2 binding) (nth 3 binding)))
+
+; ------------------------------------------------------- free-variable analysis
+
+(define (v2-clo-add-free key state)
+  (if (v2-clo-member? key (nth 0 state))
+      state
+      (list (append (nth 0 state) (list key))
+            (nth 1 state))))
+
+(define (v2-clo-add-captured index state)
+  (if (v2-clo-member? index (nth 1 state))
+      state
+      (list (nth 0 state)
+            (append (nth 1 state) (list index)))))
+
+(define (v2-clo-analyze-local name depth index nest state)
+  (let ((relative (- depth nest)))
+    (cond
+      ((> relative 0)
+       (v2-clo-add-free
+         (v2-clo-local-key name relative index) state))
+      ((and (= relative 0) (> nest 0))
+       (v2-clo-add-captured index state))
+      (else state))))
+
+(define (v2-clo-analyze-list items nest state)
+  (if (null? items)
+      state
+      (v2-clo-analyze-list (cdr items) nest
+        (v2-clo-analyze-node (car items) nest state))))
+
+(define (v2-clo-analyze-binding binding nest state)
+  (if (and (pair? binding)
+           (equal? (car binding) 'local))
+      (v2-clo-analyze-local (nth 1 binding) (nth 2 binding)
+                            (nth 3 binding) nest state)
+      state))
+
+(define (v2-clo-analyze-node ir nest state)
+  (if (not (v2-ir? ir))
+      state
+      (let ((kind (v2-ir-kind ir))
+            (data (v2-ir-data ir)))
+        (cond
+          ((equal? kind 'local)
+           (v2-clo-analyze-local (nth 1 data) (nth 2 data)
+                                 (nth 3 data) nest state))
+          ((equal? kind 'lambda)
+           (v2-clo-analyze-node (nth 1 data) (+ nest 1) state))
+          ((equal? kind 'let)
+           (v2-clo-analyze-node
+             (nth 2 data) nest
+             (v2-clo-analyze-node (nth 1 data) nest state)))
+          ((equal? kind 'if)
+           (v2-clo-analyze-node
+             (nth 2 data) nest
+             (v2-clo-analyze-node
+               (nth 1 data) nest
+               (v2-clo-analyze-node (nth 0 data) nest state))))
+          ((equal? kind 'call)
+           (v2-clo-analyze-list data nest state))
+          ((equal? kind 'set!)
+           (v2-clo-analyze-node
+             (nth 1 data) nest
+             (v2-clo-analyze-binding (nth 0 data) nest state)))
+          ((or (equal? kind 'define)
+               (equal? kind 'define-persistent))
+           (v2-clo-analyze-node (nth 2 data) nest state))
+          (else state)))))
+
+; ----------------------------------------------------------- lambda conversion
+
+(define (v2-clo-build-envs free-keys parent-ctx index ir captures ctx)
+  (if (null? free-keys)
+      (list (reverse captures) ctx)
+      (let* ((key (car free-keys))
+             (name (nth 0 key))
+             (depth (nth 1 key))
+             (param-index (nth 2 key))
+             (parent-key (v2-clo-local-key name (- depth 1) param-index))
+             (parent-access (v2-clo-ctx-find parent-key parent-ctx)))
+        (if (not parent-access)
+            (v2-clo-fail
+              (string-append "unresolved free variable in closure: "
+                             (write-to-string name))
+              ir)
+            (let* ((capture-atom (nth 1 parent-access))
+                   (env-atom (v2-ir 'env (list index name) ir))
+                   (entry (list key (v2-clo-access-boxed env-atom))))
+              (v2-clo-build-envs
+                (cdr free-keys) parent-ctx (+ index 1) ir
+                (cons capture-atom captures)
+                (cons entry ctx)))))))
+
+(define (v2-clo-build-params params index captured-indices ir ctx wrappers)
+  (if (null? params)
+      (list ctx (reverse wrappers))
+      (let ((name (car params)))
+        (if (v2-clo-member? index captured-indices)
+            (let* ((box-temp (v2-clo-fresh-box))
+                   (temp-atom (v2-ir 'temp box-temp ir))
+                   (key (v2-clo-local-key name 0 index))
+                   (entry (list key (v2-clo-access-boxed temp-atom))))
+              (v2-clo-build-params
+                (cdr params) (+ index 1) captured-indices ir
+                (cons entry ctx)
+                (cons (list box-temp index name) wrappers)))
+            (let* ((param-atom (v2-ir 'param (list index name) ir))
+                   (target (list 'param index name))
+                   (key (v2-clo-local-key name 0 index))
+                   (entry (list key
+                                (v2-clo-access-value param-atom target))))
+              (v2-clo-build-params
+                (cdr params) (+ index 1) captured-indices ir
+                (cons entry ctx) wrappers))))))
+
+(define (v2-clo-wrap-boxes wrappers body source)
+  (if (null? wrappers)
+      body
+      (let* ((wrapper (car wrappers))
+             (box-temp (nth 0 wrapper))
+             (index (nth 1 wrapper))
+             (name (nth 2 wrapper))
+             (param-atom (v2-ir 'param (list index name) source))
+             (box-expr (v2-ir 'box param-atom source))
+             (rest (v2-clo-wrap-boxes (cdr wrappers) body source)))
+        (v2-ir 'let (list box-temp box-expr rest) source))))
+
+(define (v2-clo-convert-lambda ir parent-ctx)
+  (let* ((data (v2-ir-data ir))
+         (params (nth 0 data))
+         (body (nth 1 data))
+         (analysis (v2-clo-analyze-node body 0 (list nil nil)))
+         (free-keys (nth 0 analysis))
+         (captured-indices (nth 1 analysis))
+         (label (v2-clo-fresh-fn))
+         (env-built (v2-clo-build-envs
+                      free-keys parent-ctx 0 ir nil nil))
+         (captures (nth 0 env-built))
+         (env-ctx (nth 1 env-built))
+         (param-built (v2-clo-build-params
+                        params 0 captured-indices ir nil nil))
+         (param-ctx (nth 0 param-built))
+         (wrappers (nth 1 param-built))
+         (ctx (append param-ctx env-ctx))
+         (converted-body (v2-clo-convert-expr body ctx))
+         (wrapped-body (v2-clo-wrap-boxes
+                         wrappers converted-body ir)))
+    (v2-ir 'lambda
+           (list label params captures wrapped-body)
+           ir)))
+
+; ------------------------------------------------------------ node conversion
+
+(define (v2-clo-retag atom source)
+  (v2-ir (v2-ir-kind atom) (v2-ir-data atom) source))
+
+(define (v2-clo-convert-local-atom atom ctx)
+  (let* ((data (v2-ir-data atom))
+         (name (nth 1 data))
+         (depth (nth 2 data))
+         (index (nth 3 data))
+         (key (v2-clo-local-key name depth index))
+         (access (v2-clo-ctx-find key ctx)))
+    (if (not access)
+        (v2-clo-fail
+          (string-append "unresolved local in closure conversion: "
+                         (write-to-string name))
+          atom)
+        (if (equal? (nth 0 access) 'boxed)
+            (v2-ir 'box-ref (nth 1 access) atom)
+            (v2-clo-retag (nth 1 access) atom)))))
+
+(define (v2-clo-convert-atom atom ctx)
+  (let ((kind (v2-ir-kind atom)))
+    (cond
+      ((equal? kind 'local)
+       (v2-clo-convert-local-atom atom ctx))
+      ((equal? kind 'lambda)
+       (v2-clo-convert-lambda atom ctx))
+      ((or (equal? kind 'literal) (equal? kind 'quote)
+           (equal? kind 'global) (equal? kind 'external)
+           (equal? kind 'temp))
+       atom)
+      (else
+       (v2-clo-fail "expected ANF atom during closure conversion" atom)))))
+
+(define (v2-clo-convert-atom-list atoms ctx)
+  (if (null? atoms)
+      nil
+      (cons (v2-clo-convert-atom (car atoms) ctx)
+            (v2-clo-convert-atom-list (cdr atoms) ctx))))
+
+(define (v2-clo-convert-set! ir ctx)
+  (let* ((data (v2-ir-data ir))
+         (binding (nth 0 data))
+         (value (v2-clo-convert-atom (nth 1 data) ctx)))
+    (cond
+      ((equal? (car binding) 'local)
+       (let* ((key (v2-clo-binding-key binding))
+              (access (v2-clo-ctx-find key ctx)))
+         (if (not access)
+             (v2-clo-fail
+               "unresolved set! target in closure conversion"
+               ir)
+             (if (equal? (nth 0 access) 'boxed)
+                 (v2-ir 'box-set! (list (nth 1 access) value) ir)
+                 (v2-ir 'set!
+                        (list (nth 2 access) value)
+                        ir)))))
+      ((equal? (car binding) 'global)
+       (v2-ir 'set! (list binding value) ir))
+      (else
+       (v2-clo-fail "unsupported set! target in closure conversion" ir)))))
+
+(define (v2-clo-convert-expr ir ctx)
+  (if (not (v2-ir? ir))
+      ir
+      (if (v2-ir-atom? ir)
+          (v2-clo-convert-atom ir ctx)
+          (let ((kind (v2-ir-kind ir))
+                (data (v2-ir-data ir)))
+            (cond
+              ((equal? kind 'let)
+               (v2-ir 'let
+                      (list (nth 0 data)
+                            (v2-clo-convert-expr (nth 1 data) ctx)
+                            (v2-clo-convert-expr (nth 2 data) ctx))
+                      ir))
+              ((equal? kind 'if)
+               (v2-ir 'if
+                      (list (v2-clo-convert-atom (nth 0 data) ctx)
+                            (v2-clo-convert-expr (nth 1 data) ctx)
+                            (v2-clo-convert-expr (nth 2 data) ctx))
+                      ir))
+              ((equal? kind 'call)
+               (v2-ir 'call
+                      (cons (v2-clo-convert-atom (car data) ctx)
+                            (v2-clo-convert-atom-list (cdr data) ctx))
+                      ir))
+              ((equal? kind 'set!)
+               (v2-clo-convert-set! ir ctx))
+              ((or (equal? kind 'define)
+                   (equal? kind 'define-persistent))
+               (v2-ir kind
+                      (list (nth 0 data)
+                            (nth 1 data)
+                            (v2-clo-convert-expr (nth 2 data) ctx))
+                      ir))
+              (else
+               (v2-clo-fail "unknown ANF node during closure conversion" ir)))))))
+
+(define (v2-clo-convert-program-loop irs reversed)
+  (if (null? irs)
+      (reverse reversed)
+      (v2-clo-convert-program-loop
+        (cdr irs)
+        (cons (v2-clo-convert-expr (car irs) nil) reversed))))
+
+(define (v2-clo-convert-program irs)
+  (v2-clo-convert-program-loop irs nil))
+
+; ------------------------------------------------------------------- public
+
+(define (v2-closure-convert-result irs file)
+  (set! v2-clo-current-file (if (string? file) file ""))
+  (v2-clo-reset)
+  (let ((caught
+          (catch-result 'v2-closure-error
+            (lambda ()
+              (v2-clo-convert-program irs)))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (let ((info (nth 1 caught)))
+          (list #f
+                (nth 0 info)
+                "closure"
+                (nth 4 info)
+                (nth 1 info)
+                (nth 2 info)
+                (nth 3 info))))))
+
+(define (v2-closure-convert irs file)
+  (let ((result (v2-closure-convert-result irs file)))
+    (if (nth 0 result)
+        (nth 1 result)
+        (error (nth 1 result)))))
+
+; --------------------------------------------------------------------- dump
+
+(define (v2-closure-dump-list irs)
+  (if (null? irs)
+      nil
+      (cons (v2-closure-dump (car irs))
+            (v2-closure-dump-list (cdr irs)))))
+
+(define (v2-closure-dump ir)
+  (let ((kind (v2-ir-kind ir))
+        (data (v2-ir-data ir)))
+    (cond
+      ((equal? kind 'literal) (list 'literal data))
+      ((equal? kind 'quote) (list 'quote data))
+      ((or (equal? kind 'global) (equal? kind 'external)) data)
+      ((equal? kind 'temp) (list 'temp data))
+      ((equal? kind 'param) (cons 'param data))
+      ((equal? kind 'env) (cons 'env data))
+      ((equal? kind 'box-ref)
+       (list 'box-ref (v2-closure-dump data)))
+      ((equal? kind 'lambda)
+       (list 'lambda
+             (nth 0 data)
+             (nth 1 data)
+             (v2-closure-dump-list (nth 2 data))
+             (v2-closure-dump (nth 3 data))))
+      ((equal? kind 'let)
+       (list 'let (nth 0 data)
+             (v2-closure-dump (nth 1 data))
+             (v2-closure-dump (nth 2 data))))
+      ((equal? kind 'if)
+       (list 'if
+             (v2-closure-dump (nth 0 data))
+             (v2-closure-dump (nth 1 data))
+             (v2-closure-dump (nth 2 data))))
+      ((equal? kind 'call)
+       (cons 'call
+             (cons (v2-closure-dump (car data))
+                   (v2-closure-dump-list (cdr data)))))
+      ((equal? kind 'set!)
+       (list 'set! (nth 0 data) (v2-closure-dump (nth 1 data))))
+      ((equal? kind 'box)
+       (list 'box (v2-closure-dump data)))
+      ((equal? kind 'box-set!)
+       (list 'box-set!
+             (v2-closure-dump (nth 0 data))
+             (v2-closure-dump (nth 1 data))))
+      ((or (equal? kind 'define) (equal? kind 'define-persistent))
+       (list kind (nth 0 data) (nth 1 data)
+             (v2-closure-dump (nth 2 data))))
+      (else (list 'unknown kind)))))

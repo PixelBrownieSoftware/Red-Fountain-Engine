@@ -95,6 +95,9 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/v2/optimize.real` — v2 ANF optimizer: constant-if folding,
   dead pure `let` elimination and single-use pure temp substitution while
   preserving spans and semantics
+- `compiler/v2/closure.real` — v2 closure conversion: free-variable analysis,
+  closure labels/environments, captured-parameter boxing for shared mutation,
+  `param`/`env`/`box-ref`/`box`/`box-set!` IR kinds and deterministic names
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger
