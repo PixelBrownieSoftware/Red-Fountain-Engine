@@ -1,0 +1,119 @@
+; REAL compiler v2 core AST lowering tests.
+(load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/core.real")
+
+(define (v2-core-check condition message)
+  (if condition #t (error message)))
+
+(define program-result
+  (v2-frontend-result
+    "(define x 1)\n(define (add x y) (+ x y))\n(print (add x 2))"))
+(v2-core-check (nth 0 program-result)
+               "core frontend rejected valid program")
+(define program-asts (nth 1 program-result))
+(v2-core-check
+  (equal? (v2-ast-dump-list program-asts)
+          '((define x (literal 1))
+            (define add
+              (lambda (x y)
+                (call (var +) (var x) (var y))))
+            (call (var print)
+                  (call (var add) (var x) (literal 2)))))
+  "core AST dump mismatch")
+
+(v2-core-check
+  (equal? (v2-ast-span (nth 0 program-asts))
+          '(0 12 1 1 1 13))
+  "define AST span mismatch")
+(v2-core-check
+  (equal? (v2-ast-span (nth 1 program-asts))
+          '(13 39 2 1 2 27))
+  "function define AST span mismatch")
+(v2-core-check
+  (equal? (v2-ast-location (nth 2 program-asts))
+          '(3 1))
+  "top-level expression location mismatch")
+
+; Derived/simple core forms stay explicit.
+(v2-core-check
+  (equal? (v2-ast-dump (nth 0 (nth 1 (v2-frontend-result "(if x 1)"))))
+          '(if (var x) (literal 1) (literal nil)))
+  "if without else did not lower to nil literal")
+(v2-core-check
+  (equal? (v2-ast-dump
+            (nth 0 (nth 1 (v2-frontend-result
+                            "(lambda (x) (begin (set! x (+ x 1)) x))"))))
+          '(lambda (x)
+             (begin (set! x (call (var +) (var x) (literal 1)))
+                    (var x))))
+  "lambda/begin/set! lowering mismatch")
+(v2-core-check
+  (equal? (v2-ast-dump (nth 0 (nth 1 (v2-frontend-result "()"))))
+          '(literal nil))
+  "empty list did not lower to nil literal")
+(v2-core-check
+  (equal? (v2-ast-dump
+            (nth 0 (nth 1 (v2-frontend-result
+                            "(define-persistent state 7)"))))
+          '(define-persistent state (literal 7)))
+  "define-persistent lowering mismatch")
+(v2-core-check
+  (equal? (v2-ast-dump (nth 0 (nth 1 (v2-frontend-result "'(a b)"))))
+          '(quote (a b)))
+  "quote sugar lowering mismatch")
+(v2-core-check
+  (equal? (write-data
+            (v2-ast-dump (nth 0 (nth 1 (v2-frontend-result
+                                         "(quote (a . b))")))))
+          "(quote (a . b))")
+  "dotted quote lowering mismatch")
+
+; Error reporting keeps the structured tuple shape.
+(define reader-error (v2-frontend-result "("))
+(v2-core-check (not (nth 0 reader-error))
+               "reader error was accepted")
+(v2-core-check (equal? (nth 2 reader-error) "syntax")
+               "reader error kind was wrong")
+
+(define if-error (v2-frontend-result "(if 1)"))
+(v2-core-check (not (nth 0 if-error))
+               "malformed if was accepted")
+(v2-core-check (equal? (nth 2 if-error) "core")
+               "core error kind was wrong")
+(v2-core-check (= (nth 4 if-error) 1)
+               "core error line was wrong")
+
+(define duplicate-param-error
+  (v2-frontend-result "(lambda (x x) x)"))
+(v2-core-check (not (nth 0 duplicate-param-error))
+               "duplicate lambda parameter was accepted")
+(v2-core-check (equal? (nth 2 duplicate-param-error) "core")
+               "duplicate parameter error kind was wrong")
+
+(define local-define-error
+  (v2-frontend-result "(lambda () (define x 1))"))
+(v2-core-check (not (nth 0 local-define-error))
+               "local define was accepted by core lowering")
+(v2-core-check (equal? (nth 2 local-define-error) "core")
+               "local define error kind was wrong")
+
+(define quasiquote-error (v2-frontend-result "`(a ,b)"))
+(v2-core-check (not (nth 0 quasiquote-error))
+               "unexpanded quasiquote was accepted by core lowering")
+(v2-core-check (equal? (nth 2 quasiquote-error) "core")
+               "quasiquote error kind was wrong")
+
+(define dotted-call-error (v2-frontend-result "(a . b)"))
+(v2-core-check (not (nth 0 dotted-call-error))
+               "dotted call form was accepted")
+(v2-core-check (equal? (nth 2 dotted-call-error) "core")
+               "dotted call error kind was wrong")
+
+(define named-error
+  (v2-frontend-result-named "(if 1)" "sample.real"))
+(v2-core-check (not (nth 0 named-error))
+               "named core error was accepted")
+(v2-core-check (equal? (nth 3 named-error) "sample.real")
+               "named core error did not preserve file name")
+
+(define (update) nil)
