@@ -147,4 +147,40 @@
                   (literal 1))))
   "optimizer lost or mis-substituted outer temp through shadowing let")
 
+; Safe immediate lambda call from let expansion is beta-inlined to a temp let
+; (avoiding runtime closure allocation), while mutated/captured parameters stay
+; as ordinary lambda calls.
+(v2-opt-check
+  (equal? (v2-opt-dump-text "(define (f x) (let ((y 1)) (+ x y)))")
+          '((define 0 f
+              (lambda (x)
+                (let v2_tmp_1
+                  (literal 1)
+                  (call (external +)
+                        (local x 0 0)
+                        (temp v2_tmp_1)))))))
+  "safe let lambda was not beta-inlined")
+(v2-opt-check
+  (equal? (v2-opt-dump-text
+            "(define (f) (let ((x 1)) (set! x 2) x))")
+          '((define 0 f
+              (lambda nil
+                (call
+                  (lambda (x)
+                    (let v2_tmp_1
+                      (set! (local x 0 0) (literal 2))
+                      (local x 0 0)))
+                  (literal 1))))))
+  "mutated let lambda parameter was incorrectly inlined")
+(v2-opt-check
+  (equal? (v2-opt-dump-text
+            "(define (f) (let ((x 1)) (lambda () x)))")
+          '((define 0 f
+              (lambda nil
+                (call
+                  (lambda (x)
+                    (lambda nil (local x 1 0)))
+                  (literal 1))))))
+  "captured let lambda parameter was incorrectly inlined")
+
 (define (update) nil)

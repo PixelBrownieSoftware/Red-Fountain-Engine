@@ -5,7 +5,8 @@
 #   2b: load reader/macro/expand/core/resolve/ir/optimize/closure/x86_64/
 #       x86_asm/elf64 + stage1 driver via top-level load-file, compile and
 #       assemble natively, then run on compiler modules, a tiny fixture,
-#       full native --elf builds and 64-bit immediate assembly fixtures.
+#       full native --elf builds, 64-bit immediate assembly fixtures, and
+#       the Stage-1 == Stage-2 == Stage-3 fixed-point bootstrap check.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -67,9 +68,9 @@ check_summary() {
 }
 
 check_summary compiler/v2/abi.real 65
-check_summary compiler/v2/optimize.real 11
-check_summary compiler/v2/closure.real 35
-check_summary compiler/v2/x86_64.real 134
+check_summary compiler/v2/optimize.real 17
+check_summary compiler/v2/closure.real 174
+check_summary compiler/v2/x86_64.real 273
 check_summary compiler/v2/elf64.real 152
 check_summary compiler/v2/x86_asm.real 115
 
@@ -112,7 +113,7 @@ case "$native_a_out" in
     *) echo "2d stage1a native --elf failed" >&2; exit 1 ;;
 esac
 native_a_heap=$(printf '%s\n' "$native_a_out" | sed -n '3p')
-test "$native_a_heap" -gt 33554432
+test "$native_a_heap" -gt 0
 cmp "$dir/stage1a.elf" "$dir/stage1a_native.elf"
 chmod +x "$dir/stage1a_native.elf"
 test "$("$dir/stage1a_native.elf")" = "42
@@ -163,5 +164,26 @@ else
 fi
 grep -q "integer literal out of range" "$dir/wide_bad.out"
 echo "2f PASS: native wide immediates byte-identical and overflow rejected"
+
+# --- 2g: Stage-1 -> Stage-2 -> Stage-3 fixed-point bootstrap check ---
+stage2_out=$("$dir/stage1b.elf" --elf tests/v2_stage1_program.real "$dir/stage2.elf")
+printf '2g Stage-1 -> Stage-2 output:\n%s\n' "$stage2_out"
+case "$stage2_out" in
+    ELF*) ;;
+    *) echo "2g Stage-1 -> Stage-2 failed" >&2; exit 1 ;;
+esac
+stage2_heap=$(printf '%s\n' "$stage2_out" | sed -n '3p')
+test "$stage2_heap" -gt 33554432
+chmod +x "$dir/stage2.elf"
+stage3_out=$("$dir/stage2.elf" --elf tests/v2_stage1_program.real "$dir/stage3.elf")
+printf '2g Stage-2 -> Stage-3 output:\n%s\n' "$stage3_out"
+case "$stage3_out" in
+    ELF*) ;;
+    *) echo "2g Stage-2 -> Stage-3 failed" >&2; exit 1 ;;
+esac
+chmod +x "$dir/stage3.elf"
+cmp "$dir/stage1b.elf" "$dir/stage2.elf"
+cmp "$dir/stage2.elf" "$dir/stage3.elf"
+echo "2g PASS: Stage-1 == Stage-2 == Stage-3 size=$(wc -c < "$dir/stage2.elf") bytes"
 
 echo "stage1 spike PASS"

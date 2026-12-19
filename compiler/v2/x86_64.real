@@ -30,6 +30,7 @@
 ; x86 errors for now.
 
 (load-file "compiler/v2/abi.real")
+(load-file "compiler/v2/ir.real")
 
 (define v2-x86-current-file "")
 (define v2-x86-pending-functions nil)
@@ -170,31 +171,24 @@
 
 ; --------------------------------------------------------------- line helpers
 
-(define (v2-x86-join-chunk-loop lines remaining chunk acc)
-  (if (null? lines)
-      (reverse (if (> (string-byte-length chunk) 0) (cons chunk acc) acc))
-      (if (= remaining 0)
-          (v2-x86-join-chunk-loop lines 256 "" (cons chunk acc))
-          (v2-x86-join-chunk-loop
-            (cdr lines) (- remaining 1)
-            (if (> (string-byte-length chunk) 0)
-                (string-append chunk "\n" (car lines))
-                (car lines))
-            acc))))
+(define (v2-x86-join-pass lines acc)
+  (cond
+    ((null? lines) (reverse acc))
+    ((null? (cdr lines)) (reverse (cons (car lines) acc)))
+    (else
+     (v2-x86-join-pass
+       (cdr (cdr lines))
+       (cons (string-append (car lines) "\n" (car (cdr lines))) acc)))))
 
-(define (v2-x86-join-chunks chunks acc)
-  (if (null? chunks)
-      acc
-      (v2-x86-join-chunks
-        (cdr chunks)
-        (if (> (string-byte-length acc) 0)
-            (string-append acc "\n" (car chunks))
-            (car chunks)))))
+(define (v2-x86-join-lines lines)
+  (if (null? lines)
+      ""
+      (if (null? (cdr lines))
+          (car lines)
+          (v2-x86-join-lines (v2-x86-join-pass lines nil)))))
 
 (define (v2-x86-join lines)
-  (v2-x86-join-chunks
-    (v2-x86-join-chunk-loop lines 256 "" nil)
-    ""))
+  (v2-x86-join-lines lines))
 
 ; -------------------------------------------------------------------- frames
 
@@ -1924,9 +1918,18 @@
     "ret"
 
     "v2_rt_append_copy:"
-    "cmp rdi, 3"
-    "je v2_rt_append_copy_tail"
-    "mov rax, rdi"
+    "push r12"
+    "push r13"
+    "push r14"
+    "push r15"
+    "mov r12, rdi"
+    "mov r13, rsi"
+    "xor r14, r14"
+    "xor r15, r15"
+    "v2_rt_append_copy_loop:"
+    "cmp r12, 3"
+    "je v2_rt_append_copy_done"
+    "mov rax, r12"
     "mov rcx, rax"
     "and rcx, 7"
     "cmp rcx, 4"
@@ -1935,20 +1938,36 @@
     "cmp qword ptr [rax], 3"
     "jne v2_rt_type_error"
     "mov r8, [rax + 8]"
-    "mov rdi, [rax + 16]"
-    "push r8"
-    "call v2_rt_append_copy"
-    "pop r8"
-    "mov r9, rax"
+    "mov r9, [rax + 16]"
     "mov rdi, 24"
     "call v2_rt_alloc"
     "mov qword ptr [rax], 3"
     "mov [rax + 8], r8"
-    "mov [rax + 16], r9"
-    "add rax, 4"
-    "ret"
-    "v2_rt_append_copy_tail:"
-    "mov rax, rsi"
+    "mov qword ptr [rax + 16], 3"
+    "test r15, r15"
+    "je v2_rt_append_copy_first"
+    "lea rcx, [rax + 4]"
+    "mov [r15 + 16], rcx"
+    "jmp v2_rt_append_copy_advance"
+    "v2_rt_append_copy_first:"
+    "lea r14, [rax + 4]"
+    "v2_rt_append_copy_advance:"
+    "mov r15, rax"
+    "mov r12, r9"
+    "jmp v2_rt_append_copy_loop"
+    "v2_rt_append_copy_done:"
+    "test r15, r15"
+    "je v2_rt_append_copy_empty"
+    "mov [r15 + 16], r13"
+    "mov rax, r14"
+    "jmp v2_rt_append_copy_return"
+    "v2_rt_append_copy_empty:"
+    "mov rax, r13"
+    "v2_rt_append_copy_return:"
+    "pop r15"
+    "pop r14"
+    "pop r13"
+    "pop r12"
     "ret"
 
     "v2_rt_append:"

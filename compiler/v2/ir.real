@@ -20,6 +20,8 @@
 ;   set!   data = (binding-descriptor value-atom)
 ;   define / define-persistent data = (global-index name expression-ir)
 
+(load-file "compiler/v2/core.real")
+
 (define (v2-ir? value)
   (and (pair? value) (equal? (car value) 'v2-ir)))
 

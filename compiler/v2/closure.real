@@ -22,6 +22,8 @@
 ;   box-set!  data = (box-location-atom value-atom)
 ;   set!      target is (param index name) or (global name index)
 
+(load-file "compiler/v2/ir.real")
+
 (define v2-clo-current-file "")
 (define v2-clo-fn-counter 0)
 (define v2-clo-box-counter 0)

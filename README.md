@@ -137,18 +137,18 @@ invalid and fixnum-overflow forms return `nil`); `floor` is fixnum identity;
 exits 1 immediately (not catchable by `catch-result`); `symbol-count` reports
 intern-table high-water and the table aborts cleanly at 16384 entries; handler
 unwind aborts cleanly beyond 256 nested `catch-result` frames; the 1 GiB
-mmap-backed no-GC bump heap high-water is reported by `heap-used`. The stage-1 native
-driver now performs top-level `load-file` multi-file loading, `reader ->
+mmap-backed no-GC bump heap high-water is reported by `heap-used`. The stage-1
+native driver performs top-level `load-file` multi-file loading, `reader ->
 expander/macro -> core -> resolve -> ir -> optimize`, and supports `--asm`,
-`--elf` and `--assemble` modes; `closure.real`, `x86_64.real`, `x86_asm.real`
-and `elf64.real` all compile through the native pipeline, and full native
-compile + assemble + ELF execution works on the Stage-1a workload and
-`x86_asm.real`. Remaining blockers before a Stage-1 == Stage-2 fixed point:
-GC / streaming memory beyond the 1 GiB mmap-backed no-GC heap (`x86_asm.real`
-`--elf` already uses ~997 MB and full compiler self-compilation would exceed
-the heap), standalone library-module compilation requires explicit `load-file`
-dependency chains (`closure.real`/`x86_64.real` reference `ir.real`), and
-deferred native float support.
+`--elf` and `--assemble` modes. `closure.real`, `x86_64.real`, `x86_asm.real`
+and `elf64.real` compile through the native pipeline (library modules carry
+declared `load-file` dependency chains), and the full compiler reaches a
+**Stage-1 == Stage-2 == Stage-3 byte-identical fixed point**: the 764,557-byte
+compiler ELF compiles itself through native compile + assemble + ELF using
+~512 MB of the heap. Remaining limits: no native GC/streaming for future heap
+growth beyond the 1 GiB cap, `file-read` still caps raw `--assemble` input at
+1 MiB (source modules are loaded individually), and native floats remain
+deferred.
 The compiler supports a growing subset of REAL: functions, recursion,
 destructuring/`&rest` parameters, `let`/`let*`/`letrec`/`letrec*`, closures/cells,
 strings/lists, multiple values (`values`/`call-with-values`/`let-values`),

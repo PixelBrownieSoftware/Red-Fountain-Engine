@@ -20,6 +20,8 @@
 ;   set!              data is (name value-ast)
 ;   call              data is (cons operator-ast argument-asts)
 
+(load-file "compiler/v2/reader.real")
+
 ; --------------------------------------------------------------- core AST
 
 (define (v2-ast? value)

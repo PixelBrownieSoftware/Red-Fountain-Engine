@@ -118,6 +118,143 @@
                atom))
       atom))
 
+; --------------------------------------------------- immediate lambda calls
+
+; The expander lowers let/let*/cond temporaries to immediately-invoked lambdas.
+; Inlining safe immediate lambda calls before closure conversion removes heap
+; closure allocation (and unnecessary parameter boxing/capture) for derived
+; binding forms.  Unsafe cases (a parameter mutated or captured by a nested
+; lambda) remain ordinary closures so existing semantics are preserved.
+
+(define (v2-opt-beta-temps params)
+  (if (null? params)
+      nil
+      (cons (v2-anf-fresh-temp)
+            (v2-opt-beta-temps (cdr params)))))
+
+(define (v2-opt-beta-safe-list items param-count nest)
+  (if (null? items)
+      #t
+      (if (v2-opt-beta-safe? (car items) param-count nest)
+          (v2-opt-beta-safe-list (cdr items) param-count nest)
+          #f)))
+
+(define (v2-opt-beta-safe? ir param-count nest)
+  (if (not (v2-ir? ir))
+      #t
+      (let ((kind (v2-ir-kind ir))
+            (data (v2-ir-data ir)))
+        (cond
+          ((equal? kind 'local)
+           (let ((depth (nth 2 data))
+                 (index (nth 3 data)))
+             (if (and (> nest 0) (= depth nest) (< index param-count))
+                 #f
+                 #t)))
+          ((equal? kind 'set!)
+           (let ((binding (nth 0 data)))
+             (if (and (pair? binding) (equal? (car binding) 'local))
+                 (let ((depth (nth 2 binding))
+                       (index (nth 3 binding)))
+                   (if (and (= depth nest) (< index param-count))
+                       #f
+                       (v2-opt-beta-safe? (nth 1 data) param-count nest)))
+                 (v2-opt-beta-safe? (nth 1 data) param-count nest))))
+          ((equal? kind 'lambda)
+           (v2-opt-beta-safe? (nth 1 data) param-count (+ nest 1)))
+          ((equal? kind 'let)
+           (and (v2-opt-beta-safe? (nth 1 data) param-count nest)
+                (v2-opt-beta-safe? (nth 2 data) param-count nest)))
+          ((equal? kind 'if)
+           (and (v2-opt-beta-safe? (nth 0 data) param-count nest)
+                (v2-opt-beta-safe? (nth 1 data) param-count nest)
+                (v2-opt-beta-safe? (nth 2 data) param-count nest)))
+          ((equal? kind 'call)
+           (v2-opt-beta-safe-list data param-count nest))
+          ((or (equal? kind 'define)
+               (equal? kind 'define-persistent))
+           (v2-opt-beta-safe? (nth 2 data) param-count nest))
+          (else #t)))))
+
+(define (v2-opt-beta-rewrite-list items temps nest)
+  (if (null? items)
+      nil
+      (cons (v2-opt-beta-rewrite (car items) temps nest)
+            (v2-opt-beta-rewrite-list (cdr items) temps nest))))
+
+(define (v2-opt-beta-rewrite ir temps nest)
+  (if (not (v2-ir? ir))
+      ir
+      (let ((kind (v2-ir-kind ir))
+            (data (v2-ir-data ir)))
+        (cond
+          ((equal? kind 'local)
+           (let ((name (nth 1 data))
+                 (depth (nth 2 data))
+                 (index (nth 3 data)))
+             (cond
+               ((= depth nest)
+                (if (< index (length temps))
+                    (v2-ir 'temp (nth index temps) ir)
+                    ir))
+               ((> depth nest)
+                (v2-ir 'local
+                       (list 'local name (- depth 1) index)
+                       ir))
+               (else ir))))
+          ((equal? kind 'lambda)
+           (v2-ir 'lambda
+                  (list (nth 0 data)
+                        (v2-opt-beta-rewrite (nth 1 data) temps (+ nest 1)))
+                  ir))
+          ((equal? kind 'let)
+           (v2-ir 'let
+                  (list (nth 0 data)
+                        (v2-opt-beta-rewrite (nth 1 data) temps nest)
+                        (v2-opt-beta-rewrite (nth 2 data) temps nest))
+                  ir))
+          ((equal? kind 'if)
+           (v2-ir 'if
+                  (list (v2-opt-beta-rewrite (nth 0 data) temps nest)
+                        (v2-opt-beta-rewrite (nth 1 data) temps nest)
+                        (v2-opt-beta-rewrite (nth 2 data) temps nest))
+                  ir))
+          ((equal? kind 'call)
+           (v2-ir 'call
+                  (v2-opt-beta-rewrite-list data temps nest)
+                  ir))
+          ((equal? kind 'set!)
+           (let ((binding (nth 0 data))
+                 (value (v2-opt-beta-rewrite (nth 1 data) temps nest)))
+             (if (and (pair? binding) (equal? (car binding) 'local))
+                 (let ((name (nth 1 binding))
+                       (depth (nth 2 binding))
+                       (index (nth 3 binding)))
+                   (if (> depth nest)
+                       (v2-ir 'set!
+                              (list (list 'local name (- depth 1) index)
+                                    value)
+                              ir)
+                       (v2-ir 'set! (list binding value) ir)))
+                 (v2-ir 'set! (list binding value) ir))))
+          ((or (equal? kind 'define)
+               (equal? kind 'define-persistent))
+           (v2-ir kind
+                  (list (nth 0 data)
+                        (nth 1 data)
+                        (v2-opt-beta-rewrite (nth 2 data) temps nest))
+                  ir))
+          (else ir)))))
+
+(define (v2-opt-beta-bind temps args body source)
+  (if (null? temps)
+      body
+      (v2-ir 'let
+             (list (car temps)
+                   (car args)
+                   (v2-opt-beta-bind (cdr temps) (cdr args) body source))
+             source)))
+
 (define (v2-opt-expr ir)
   (if (not (v2-ir? ir))
       ir
@@ -151,7 +288,21 @@
           ((equal? kind 'call)
            (let* ((operator (v2-opt-atom (car data)))
                   (args (v2-opt-atom-list (cdr data))))
-             (v2-ir 'call (cons operator args) ir)))
+             (if (and (v2-ir? operator)
+                      (equal? (v2-ir-kind operator) 'lambda))
+                 (let* ((lambda-data (v2-ir-data operator))
+                        (params (nth 0 lambda-data))
+                        (body (nth 1 lambda-data)))
+                   (if (and (= (length params) (length args))
+                            (v2-opt-beta-safe?
+                              body (length params) 0))
+                       (let* ((temps (v2-opt-beta-temps params))
+                              (rewritten
+                                (v2-opt-beta-rewrite body temps 0)))
+                         (v2-opt-beta-bind
+                           temps args rewritten ir))
+                       (v2-ir 'call (cons operator args) ir)))
+                 (v2-ir 'call (cons operator args) ir))))
           ((equal? kind 'set!)
            (v2-ir 'set!
                   (list (nth 0 data)
