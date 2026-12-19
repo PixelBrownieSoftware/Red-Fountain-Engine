@@ -238,6 +238,52 @@
                    "v2_err_heap: .byte 72, 101, 97, 112, 32, 101, 120, 104, 97, 117, 115, 116, 101, 100, 10")
                    "missing heap exhaustion error string")
 
+; Parameter/global set! descriptor indexing contracts.
+(define set-param-asm
+  (v2-x86-test-asm
+    "(define (mut0 x) (set! x 5) x)
+     (define (mut1 a b) (set! b 9) b)
+     (print (mut0 1))
+     (print (mut1 2 3))"))
+(v2-x86-test-check (v2-x86-test-line? set-param-asm "mov rax, 40")
+                   "missing set! param0 literal value")
+(v2-x86-test-check (v2-x86-test-line? set-param-asm "mov rax, 72")
+                   "missing set! param1 literal value")
+(v2-x86-test-check (v2-x86-test-line? set-param-asm
+                   "mov [rbp - 16], rax")
+                   "missing set! param0 slot store")
+(v2-x86-test-check (v2-x86-test-line? set-param-asm
+                   "mov [rbp - 24], rax")
+                   "missing set! param1 slot store")
+(v2-x86-test-check (v2-x86-test-line? set-param-asm
+                   "mov rax, [rbp - 16]")
+                   "missing param0 readback")
+(v2-x86-test-check (v2-x86-test-line? set-param-asm
+                   "mov rax, [rbp - 24]")
+                   "missing param1 readback")
+(define set-global-asm
+  (v2-x86-test-asm
+    "(define g 1)
+     (define (set-g) (set! g 7))
+     (print (set-g))"))
+(v2-x86-test-check (v2-x86-test-line? set-global-asm
+                   "mov [rip + v2_global_0], rax")
+                   "missing global set! store")
+
+; Nested tail-call argument staging/reentrancy shape.
+(define tail-reentry-asm
+  (v2-x86-test-asm
+    "(define (id x) x)
+     (define (tail-id x) (id x))
+     (define (loop n)
+       (if (= n 0) 0 (loop (tail-id (- n 1)))))
+     (print (loop 3))"))
+(v2-x86-test-check (v2-x86-test-line? tail-reentry-asm "jmp rcx")
+                   "missing tail-call jump in reentrant tail test")
+(v2-x86-test-check (v2-x86-test-line? tail-reentry-asm
+                   "lea rsi, [rip + v2_tail_args]")
+                   "missing tail staging buffer pointer in reentrant test")
+
 ; Freestanding syscall externals and _start argc/argv capture wiring.
 (define syscall-asm
   (v2-x86-test-asm

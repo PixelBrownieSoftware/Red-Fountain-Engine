@@ -179,6 +179,17 @@
                   (literal 0))))))
   "mutable captured closure mismatch")
 
+; Global set! stays a global descriptor through closure conversion.
+(v2-clo-check
+  (equal? (v2-clo-dump-text
+            "(define g 1)
+             (define (set-g) (set! g 7))")
+          '((define 0 g (literal 1))
+            (define 1 set-g
+              (lambda v2_fn_1 nil nil
+                (set! (global g 0) (literal 7))))))
+  "global set! closure conversion mismatch")
+
 ; Converted atom spans preserve the original use-site location.
 (define span-converted
   (v2-clo-converted "(define (f x)\n  (+ x 1))"))

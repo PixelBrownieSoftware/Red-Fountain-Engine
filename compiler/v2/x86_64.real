@@ -601,6 +601,12 @@
                          "], rax"))
         (v2-x86-copy-tail-args count (+ index 1)))))
 
+; Tail staging invariant: operator/args are fully evaluated on the stack before
+; copying into v2_tail_args. Nested calls (including tail calls) during argument
+; evaluation may freely reuse v2_tail_args; no calls occur after staging and
+; before leave/jmp rcx. The target prologue copies params from v2_tail_args
+; before its body can call or tail-call anything, so the static buffer is free
+; again by the time nested execution resumes.
 (define (v2-x86-compile-tail-closure-call ir op args frame)
   (let* ((argc (length args))
          (slots (+ argc 1))
@@ -641,6 +647,9 @@
             (v2-x86-compile-tail-closure-call ir op args frame)
             (v2-x86-compile-closure-call ir op args frame)))))
 
+; set! targets are binding descriptors, unlike atom payloads:
+;   param target = (param index name)   vs param atom data = (index name)
+;   global target = (global name index) vs global atom data = (global name index)
 (define (v2-x86-compile-set! ir frame)
   (let* ((data (v2-ir-data ir))
          (target (nth 0 data))

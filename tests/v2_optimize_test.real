@@ -103,4 +103,48 @@
 (v2-opt-check (null? (v2-optimize nil))
               "optimizer did not handle empty program")
 
+; Nested let shadowing the same temp name must not confuse use counting or
+; substitute across the inner binding.
+(define shadow-source (list 'v2-ast 'literal 0 0 1 1 1 1 1))
+(define shadow-call
+  (v2-ir 'call
+         (cons (v2-ir 'external (list 'external 'g) shadow-source) nil)
+         shadow-source))
+(define shadow-inner
+  (v2-ir 'let
+         (list 'v2_tmp_1 shadow-call
+               (v2-ir 'temp 'v2_tmp_1 shadow-source))
+         shadow-source))
+(define shadow-outer
+  (v2-ir 'let
+         (list 'v2_tmp_1
+               (v2-ir 'literal 1 shadow-source)
+               shadow-inner)
+         shadow-source))
+(v2-opt-check
+  (equal? (v2-anf-dump-list (v2-optimize (list shadow-outer)))
+          '((let v2_tmp_1 (call (external g)) (temp v2_tmp_1))))
+  "optimizer substituted into a shadowed nested let binding")
+
+; Outer temp used once outside a shadowing inner let; substitution must leave
+; the shadowed inner binding untouched.
+(define shadow-use-call
+  (v2-ir 'call
+         (cons (v2-ir 'external (list 'external '+) shadow-source)
+               (list shadow-inner
+                     (v2-ir 'temp 'v2_tmp_1 shadow-source)))
+         shadow-source))
+(define shadow-use-outer
+  (v2-ir 'let
+         (list 'v2_tmp_1
+               (v2-ir 'literal 1 shadow-source)
+               shadow-use-call)
+         shadow-source))
+(v2-opt-check
+  (equal? (v2-anf-dump-list (v2-optimize (list shadow-use-outer)))
+          '((call (external +)
+                  (let v2_tmp_1 (call (external g)) (temp v2_tmp_1))
+                  (literal 1))))
+  "optimizer lost or mis-substituted outer temp through shadowing let")
+
 (define (update) nil)

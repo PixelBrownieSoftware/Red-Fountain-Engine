@@ -376,59 +376,6 @@
                  (v2-macro-iteration-bindings
                    (cdr bindings) vars index)))))))
 
-; ----------------------------------------------------------- template expansion
-
-(define (v2-macro-rename-find name renames)
-  (cond
-    ((null? renames) nil)
-    ((equal? name (nth 0 (car renames))) (nth 1 (car renames)))
-    (else (v2-macro-rename-find name (cdr renames)))))
-
-(define (v2-macro-repeat-vars-in template bindings acc)
-  (cond
-    ((symbol? template)
-     (let ((entry (v2-macro-binding-find template bindings)))
-       (if (and (not (null? entry))
-                (nth 2 entry)
-                (not (v2-macro-member? template acc)))
-           (cons template acc)
-           acc)))
-    ((pair? template)
-     (v2-macro-repeat-vars-in
-       (cdr template) bindings
-       (v2-macro-repeat-vars-in (car template) bindings acc)))
-    (else acc)))
-
-(define (v2-macro-check-repeat-lengths vars bindings expected source file)
-  (cond
-    ((null? vars) #t)
-    (else
-     (let ((entry (v2-macro-binding-find (car vars) bindings)))
-       (if (or (null? entry)
-               (not (nth 2 entry))
-               (not (= (length (nth 1 entry)) expected)))
-           (v2-macro-fail
-             "syntax-rules repeated variables have different lengths"
-             source file)
-           (v2-macro-check-repeat-lengths
-             (cdr vars) bindings expected source file))))))
-
-(define (v2-macro-iteration-bindings bindings vars index)
-  (cond
-    ((null? bindings) nil)
-    (else
-     (let ((entry (car bindings)))
-       (if (and (nth 2 entry)
-                (v2-macro-member? (nth 0 entry) vars))
-           (cons (list (nth 0 entry)
-                       (nth index (nth 1 entry))
-                       #f)
-                 (v2-macro-iteration-bindings
-                   (cdr bindings) vars index))
-           (cons entry
-                 (v2-macro-iteration-bindings
-                   (cdr bindings) vars index)))))))
-
 (define (v2-macro-rename-binder name bindings renames source file)
   (if (not (symbol? name))
       (v2-macro-fail "template binder must be a symbol" source file)

@@ -21,6 +21,21 @@ printf 'alpha from fixture\nbeta line\n' >"$dir/input.txt"
 printf 'stale output that must be truncated completely\n' >"$dir/output.txt"
 
 cat >"$dir/program.real" <<'EOF'
+(define g 10)
+(define (bump-g) (set! g (+ g 1)) g)
+(set! g 20)
+(if (not (= (bump-g) 21)) (exit 7))
+(define (mut-test x y)
+  (set! x (+ x 1))
+  (let ((z (lambda () (set! y (+ y x)) y)))
+    (set! y (+ y 1))
+    (z)))
+(if (not (= (mut-test 1 2) 5)) (exit 6))
+(define (id x) x)
+(define (tail-id x) (id x))
+(define (tail-loop n)
+  (if (= n 0) 0 (tail-loop (tail-id (- n 1)))))
+(if (not (= (tail-loop 10) 0)) (exit 8))
 (define cli (args))
 (define in-path (nth 1 cli))
 (define out-path (nth 2 cli))

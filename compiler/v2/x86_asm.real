@@ -162,6 +162,10 @@
       nil
       (cons 0 (v2-asm-zero-list (- count 1)))))
 
+(define (v2-asm-check-imm-range value low high message)
+  (if (or (< value low) (> value high))
+      (v2-asm-fail message v2-asm-current-line)))
+
 (define (v2-asm-low3 code)
   (if (>= code 8) (- code 8) code))
 
@@ -686,10 +690,14 @@
             (v2-asm-emit-u8 (+ 184 (v2-asm-low3 code)))
             (v2-asm-emit-bytes (v2-asm-le-bytes value 8)))
            ((= size 32)
+            (v2-asm-check-imm-range
+              value -2147483648 4294967295 "mov imm32 out of range")
             (v2-asm-emit-rex #f #f #f (v2-asm-ext code) #f)
             (v2-asm-emit-u8 (+ 184 (v2-asm-low3 code)))
             (v2-asm-emit-bytes (v2-asm-le-bytes value 4)))
            (else
+            (v2-asm-check-imm-range
+              value -128 255 "mov imm8 out of range")
             (v2-asm-emit-rex #f #f #f (v2-asm-ext code)
                              (and (>= code 4) (< code 8)))
             (v2-asm-emit-u8 (+ 176 (v2-asm-low3 code)))
@@ -717,9 +725,14 @@
                           v2-asm-current-line)
              (if (= size 8)
                  (begin
+                   (v2-asm-check-imm-range
+                     value -128 255 "mov memory imm8 out of range")
                    (v2-asm-emit-mem-instr (list 198) 8 0 a)
                    (v2-asm-emit-u8 value))
                  (begin
+                   (v2-asm-check-imm-range
+                     value -2147483648 2147483647
+                     "mov memory imm32 out of range")
                    (v2-asm-emit-mem-instr (list 199) 64 0 a)
                    (v2-asm-emit-u32 value))))))
       (else

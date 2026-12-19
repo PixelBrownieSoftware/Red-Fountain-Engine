@@ -57,6 +57,86 @@
   (equal? (nth 2 tiny-image) nil)
   "tiny assembly unexpectedly emitted fixups")
 
+; mov memory immediate range checking (imm32 sign-extended, imm8 byte).
+(define mov-imm-ok
+  (v2-asm-assemble-result
+    ".text\n_start:\n mov qword ptr [rax], -2147483648\n ret\n"
+    "mov_imm.s"))
+(v2-elf-test-check (nth 0 mov-imm-ok)
+                   "valid qword imm32 was rejected")
+(define mov-imm-bad
+  (v2-asm-assemble-result
+    ".text\n_start:\n mov qword ptr [rax], 2147483648\n ret\n"
+    "mov_imm.s"))
+(v2-elf-test-check (not (nth 0 mov-imm-bad))
+                   "out-of-range qword imm32 was accepted")
+(v2-elf-test-check
+  (equal? (nth 1 mov-imm-bad) "mov memory imm32 out of range")
+  "qword imm32 range error message mismatch")
+(v2-elf-test-check (equal? (nth 2 mov-imm-bad) "asm")
+                   "qword imm32 range error kind mismatch")
+(define mov-imm-byte-bad
+  (v2-asm-assemble-result
+    ".text\n_start:\n mov byte ptr [rax], 256\n ret\n"
+    "mov_imm.s"))
+(v2-elf-test-check (not (nth 0 mov-imm-byte-bad))
+                   "out-of-range byte immediate was accepted")
+(v2-elf-test-check
+  (equal? (nth 1 mov-imm-byte-bad) "mov memory imm8 out of range")
+  "byte imm8 range error message mismatch")
+(define mov-reg-bad
+  (v2-asm-assemble-result
+    ".text\n_start:\n mov eax, 4294967296\n ret\n"
+    "mov_imm.s"))
+(v2-elf-test-check (not (nth 0 mov-reg-bad))
+                   "out-of-range register imm32 was accepted")
+(v2-elf-test-check (equal? (nth 1 mov-reg-bad) "mov imm32 out of range")
+                   "register imm32 range error message mismatch")
+
+; Assembler rel32/rip32 fixups match ELF64 consumer layout.
+(define rel-image-result
+  (v2-asm-assemble-result
+    ".text\n_start:\n jmp target\n ret\ntarget:\n ret\n"
+    "rel_fixup.s"))
+(v2-elf-test-check (nth 0 rel-image-result)
+                   "relative jump assembly failed")
+(define rel-elf-result
+  (v2-elf64-emit-image-result (nth 1 rel-image-result)))
+(v2-elf-test-check (nth 0 rel-elf-result)
+                   "relative jump ELF emit failed")
+(define rel-bytes (nth 1 rel-elf-result))
+(v2-elf-test-check
+  (equal? (list (nth 128 rel-bytes) (nth 129 rel-bytes)
+                (nth 130 rel-bytes) (nth 131 rel-bytes)
+                (nth 132 rel-bytes) (nth 133 rel-bytes)
+                (nth 134 rel-bytes))
+          (list 233 1 0 0 0 195 195))
+  "rel32 fixup patched displacement mismatch")
+
+(define rip-image-result
+  (v2-asm-assemble-result
+    ".text\n_start:\n lea rax, [rip + data_label]\n ret\n.data\ndata_label: .quad 7\n"
+    "rip_fixup.s"))
+(v2-elf-test-check (nth 0 rip-image-result)
+                   "rip-relative assembly failed")
+(define rip-elf-result
+  (v2-elf64-emit-image-result (nth 1 rip-image-result)))
+(v2-elf-test-check (nth 0 rip-elf-result)
+                   "rip-relative ELF emit failed")
+(define rip-bytes (nth 1 rip-elf-result))
+(v2-elf-test-check
+  (equal? (list (nth 128 rip-bytes) (nth 129 rip-bytes)
+                (nth 130 rip-bytes) (nth 131 rip-bytes)
+                (nth 132 rip-bytes) (nth 133 rip-bytes)
+                (nth 134 rip-bytes) (nth 135 rip-bytes))
+          (list 72 141 5 1 0 0 0 195))
+  "rip32 fixup patched displacement mismatch")
+(v2-elf-test-check
+  (equal? (list (nth 136 rip-bytes) (nth 137 rip-bytes)
+                (nth 138 rip-bytes) (nth 139 rip-bytes))
+          (list 7 0 0 0))
+  "rip-relative data label address mismatch")
+
 ; End-to-end REAL source -> closure IR -> x86 asm -> ELF64 bytes.
 (define (v2-elf-test-closure-ir text)
   (let ((expanded (v2-expand-result text)))

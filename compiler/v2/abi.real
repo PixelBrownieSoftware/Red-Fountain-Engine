@@ -35,7 +35,13 @@
 ;   rsi = pointer to tagged argument array
 ;   rdx = raw argument count
 ;   result in rax (tagged value)
-; No libc ABI is assumed; runtime helpers and syscalls are leaf/internal code.
+; Generated function code keeps live values on the rbp stack frame and never
+; relies on r12-r15 being preserved across calls. Runtime helpers may use
+; r8-r15 as scratch/internal state; helpers that call another helper keep
+; state across it in r12-r15. v2_rt_alloc preserves rsi/rdx/r8-r15 and only
+; clobbers rax/rcx/rdi, so internal helpers may use it while holding live state
+; in those registers. No libc ABI is assumed; runtime helpers and syscalls are
+; leaf/internal code.
 ;
 ; Linux x86-64 syscall ABI used directly by the native runtime:
 ;   rax = syscall number, args rdi/rsi/rdx/r10/r8/r9; result in rax (negative

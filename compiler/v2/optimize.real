@@ -35,8 +35,11 @@
           ((equal? kind 'lambda)
            (v2-opt-count-temp (nth 1 data) temp))
           ((equal? kind 'let)
-           (+ (v2-opt-count-temp (nth 1 data) temp)
-              (v2-opt-count-temp (nth 2 data) temp)))
+           (let ((bound (nth 0 data)))
+             (+ (v2-opt-count-temp (nth 1 data) temp)
+                (if (equal? bound temp)
+                    0
+                    (v2-opt-count-temp (nth 2 data) temp)))))
           ((equal? kind 'if)
            (+ (v2-opt-count-temp (nth 0 data) temp)
               (v2-opt-count-temp (nth 1 data) temp)
@@ -69,11 +72,14 @@
                         (v2-opt-substitute (nth 1 data) temp replacement))
                   ir))
           ((equal? kind 'let)
-           (v2-ir 'let
-                  (list (nth 0 data)
-                        (v2-opt-substitute (nth 1 data) temp replacement)
-                        (v2-opt-substitute (nth 2 data) temp replacement))
-                  ir))
+           (let ((bound (nth 0 data)))
+             (v2-ir 'let
+                    (list bound
+                          (v2-opt-substitute (nth 1 data) temp replacement)
+                          (if (equal? bound temp)
+                              (nth 2 data)
+                              (v2-opt-substitute (nth 2 data) temp replacement)))
+                    ir)))
           ((equal? kind 'if)
            (v2-ir 'if
                   (list (v2-opt-substitute (nth 0 data) temp replacement)
