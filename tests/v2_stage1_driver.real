@@ -3,7 +3,8 @@
 ; This file is appended after compiler/v2/{reader,core,resolve,ir,optimize}.real
 ; when building the stage-1 native binary.  It reads argv[1] via args/file-read,
 ; runs reader -> core -> resolve -> ir -> optimize, and prints a compact summary
-; plus final bump-heap usage (heap-used).
+; plus final bump-heap usage (heap-used) and symbol-table high-water
+; (symbol-count; no GC/unintern in the native runtime).
 (define cli (args))
 (define in-path (nth 1 cli))
 (define source-text (if (= (arg-count) 2) (file-read in-path) nil))
@@ -27,4 +28,5 @@
                                   (print "OK")
                                   (print (length optimized))
                                   (print (heap-used))
+                                  (print (symbol-count))
                                   (exit 0))))))))))))

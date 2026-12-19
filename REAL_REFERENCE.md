@@ -243,7 +243,9 @@ portable save data.
   returns the unsigned byte at `index` or `nil` past the end;
   `string-byte-slice` copies the byte range `[start, end)` (clamped to the
   text length); `string->number` parses a complete finite decimal number or
-  returns `nil`; `string->symbol` creates a symbol named by the text.
+  returns `nil` (the freestanding compiler v2 runtime currently accepts integer
+  fixnums only and returns `nil` for non-integers or out-of-range values);
+  `string->symbol` creates a symbol named by the text.
   Byte slicing can split UTF-8; use UTF-8 helpers for character operations.
   `(string-utf8-first-char text)` returns the first code point as a string;
   `(string-utf8-rest text)` removes it and requires nonempty text.
@@ -331,7 +333,7 @@ interpreter-global functions.
   evaluation. Validate its shape. `(write-data value)` serializes supported
   data; `(write-to-string value)` is for display, not lossless persistence.
   Runtime entities/functions are not a portable data schema.
-- `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `floor` are host math functions. `floor` accepts one finite number.
+- `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `floor` are host math functions. `floor` accepts one finite number (the compiler v2 native runtime currently implements fixnum identity only and rejects non-numbers).
   `random-u32` is seeded by the game host. Headless supports `--seed`,
   `--step-us`, `--duration-us`, `(simulation-time-us)` and
   `(simulation-step-us)`; a duration must be an exact number of fixed steps.

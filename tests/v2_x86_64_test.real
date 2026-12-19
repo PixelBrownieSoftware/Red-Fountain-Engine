@@ -294,7 +294,13 @@
      (print (string->number \"1\"))
      (print (catch-result 'x (lambda () (throw 'x 1))))
      (error \"x\")
-     (print (heap-used))"))
+     (print (heap-used))
+     (print (symbol-count))
+     (print (file-write-bytes \"x\" '(1)))
+     (print (floor 1))
+     (print (string-split-lines \"a\"))
+     (print (gensym))
+     (print (apply (lambda (x) x) '(1)))"))
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_equalp")
                    "missing equal? call")
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_append")
@@ -315,6 +321,33 @@
                    "missing error call")
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_heap_used")
                    "missing heap-used call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_symbol_count")
+                   "missing symbol-count call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm
+                   "call v2_rt_file_write_bytes")
+                   "missing file-write-bytes call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_floor")
+                   "missing floor call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm
+                   "call v2_rt_string_split_lines")
+                   "missing string-split-lines call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_gensym")
+                   "missing gensym call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_apply")
+                   "missing apply call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "v2_rt_symbol_full:")
+                   "missing symbol table overflow guard")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "v2_rt_handler_full:")
+                   "missing handler stack overflow guard")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm
+                   "v2_handler_stack: .skip 8192")
+                   "missing expanded handler stack slot")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm
+                   "v2_file_buffer: .skip 4096")
+                   "missing file-write-bytes buffer slot")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm
+                   "v2_gensym_buf: .skip 512")
+                   "missing gensym buffer slot")
 (define heap-used-arity
   (v2-x86-test-compile "(print (heap-used 1))" "x86_builtins.real"))
 (v2-x86-test-check (not (nth 0 heap-used-arity))
@@ -323,6 +356,30 @@
   (equal? (nth 1 heap-used-arity)
           "external heap-used requires 0 arguments in x86-64 backend")
   "heap-used arity error mismatch")
+(define symbol-count-arity
+  (v2-x86-test-compile "(print (symbol-count 1))" "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 symbol-count-arity))
+                   "symbol-count with an argument was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 symbol-count-arity)
+          "external symbol-count requires 0 arguments in x86-64 backend")
+  "symbol-count arity error mismatch")
+(define gensym-arity
+  (v2-x86-test-compile "(print (gensym \"a\" \"b\"))" "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 gensym-arity))
+                   "gensym with two arguments was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 gensym-arity)
+          "external gensym requires 0 or 1 arguments in x86-64 backend")
+  "gensym arity error mismatch")
+(define apply-arity
+  (v2-x86-test-compile "(print (apply (lambda (x) x)))" "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 apply-arity))
+                   "apply with one argument was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 apply-arity)
+          "external apply requires 2 arguments in x86-64 backend")
+  "apply arity error mismatch")
 
 ; Freestanding syscall externals and _start argc/argv capture wiring.
 (define syscall-asm

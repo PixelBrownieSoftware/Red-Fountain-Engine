@@ -61,7 +61,7 @@ echo "2b PASS build: asm=$(wc -c < "$dir/stage1b.s") bytes elf=$(wc -c < "$dir/s
 out_abi=$("$dir/stage1b.elf" compiler/v2/abi.real)
 printf '2b abi.real output:\n%s\n' "$out_abi"
 case "$out_abi" in
-    OK*56*) ;;
+    OK*61*) ;;
     *) echo "2b abi.real summary mismatch" >&2; exit 1 ;;
 esac
 

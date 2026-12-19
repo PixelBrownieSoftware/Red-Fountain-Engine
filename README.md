@@ -107,16 +107,37 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   arithmetic/comparison/print, Linux syscalls, argv/argc capture,
   `args`/`arg-count`/`exit`/`file-read`/`file-write`/`file-exists?`,
   pair/list/string/symbol primitives, interned symbols, runtime type checks,
-  `equal?`/`append`/`reverse`/`map`/`write-to-string`/`string->number`,
-  `catch-result`/`throw`/`error` handler stack and `heap-used`) and
+  `equal?`/`append`/`reverse`/`map`/`write-to-string`/`string->number`/
+  `file-write-bytes`/`floor`/`string-split-lines`/`gensym`/`apply`/
+  `symbol-count`, `catch-result`/`throw`/`error` with a 256-record handler
+  stack, a guarded 16384-entry symbol intern table and `heap-used`) and
   constant-stack tail-call optimization for closure calls in tail position
 - `compiler/v2/x86_asm.real` — v2 internal x86-64 machine-code assembler:
   encodes the backend/runtime instruction subset, section directives, labels,
   rel32/rip32 fixups, `.byte`/`.quad`/`.align`/`.skip` into section byte images
-  without a host assembler
+  without a host assembler; buffers section bytes directly in reverse byte
+  lists and uses host/native-portable floor division
 - `compiler/v2/elf64.real` — v2 ELF64 executable writer: lays out text/data/
   rodata/bss into a freestanding static x86-64 ET_EXEC with one PT_LOAD,
-  resolves fixups and emits raw executable bytes (plus optional hex/file-write)
+  resolves fixups through a sorted label tree and emits raw executable bytes
+  (plus optional hex/file-write)
+
+Native v2 runtime policy: `string->number` is integer-only (non-integer,
+invalid and fixnum-overflow forms return `nil`); `floor` is fixnum identity;
+`apply` takes a function and one argument list; `error` writes to stderr and
+exits 1 immediately (not catchable by `catch-result`); `symbol-count` reports
+intern-table high-water and the table aborts cleanly at 16384 entries; handler
+unwind aborts cleanly beyond 256 nested `catch-result` frames; the 32 MiB
+no-GC bump heap high-water is reported by `heap-used`. The stage-1 native
+driver runs `reader -> core -> resolve -> ir -> optimize` directly without the
+expander/macro pass, so arbitrary `.real` sources still need expansion and
+multi-file loading before full self-host. Remaining blockers to natively
+compiling `closure.real`, `x86_64.real`, `x86_asm.real` and `elf64.real`:
+native expander/macro stage and `load-file`/concatenation (`x86_64.real` and
+`elf64.real` have top-level `load-file`), GC/headroom beyond the 32 MiB heap
+(native assembler+ELF exhausts it on the ~3.5k-line Stage-1a image), fixnum-
+bounded literal parsing for assembler immediates beyond 2^60-1, and deferred
+float support.
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

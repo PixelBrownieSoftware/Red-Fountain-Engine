@@ -51,8 +51,17 @@
 ;   v2-abi-max-argv entries; (arg-count) returns raw argc.  (file-read) reads
 ;   at most v2-abi-max-file-size bytes and returns nil on errors/missing/
 ;   too-large files or insufficient heap; (file-write) returns #t/#f;
-;   (file-exists?) uses access(F_OK).  The bump heap remains
-;   v2-abi-heap-size bytes.
+;   (file-exists?) uses access(F_OK).  (file-write-bytes path bytes)
+;   streams a byte list 0..255 through a fixed 4096-byte .bss buffer.
+;   (string-split-lines s) always yields newline+1 line strings including
+;   empty leading/trailing segments.  (gensym)/(gensym prefix) use a monotonic
+;   counter and a 512-byte .bss buffer (prefix <= 480 bytes).  The symbol intern
+;   table holds 16384 entries and aborts cleanly when full; (symbol-count)
+;   reports current count (no GC, so this is also high-water).  (floor x)
+;   accepts fixnums only and returns identity; non-numbers are type errors.
+;   (error msg) is NOT catchable by catch-result in the host semantics; native
+;   prints the string message (or generic runtime error) to stderr and exits 1.
+;   The bump heap remains v2-abi-heap-size bytes.
 
 (define v2-abi-tag-mask 7)
 
@@ -134,3 +143,8 @@
 (define v2-abi-file-mode 420) ; 0644 octal
 (define v2-abi-stat-size 144)
 (define v2-abi-stat-size-offset 48)
+(define v2-abi-file-buffer-size 4096)
+(define v2-abi-symbol-table-limit 16384)
+(define v2-abi-gensym-buffer-size 512)
+(define v2-abi-gensym-max-prefix 480)
+(define v2-abi-handler-capacity 256)

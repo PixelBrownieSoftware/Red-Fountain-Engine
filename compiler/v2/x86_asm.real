@@ -22,35 +22,29 @@
 
 (define v2-asm-current-line 0)
 (define v2-asm-section "text")
-(define v2-asm-text-chunks nil)
-(define v2-asm-text-chunk "")
+; Section bytes are accumulated as reverse-order byte lists (newest byte at
+; the head) and reversed once in v2-asm-build-image.  This avoids per-byte hex
+; string allocation/conversion on the assembler hot path.
+(define v2-asm-text-bytes nil)
 (define v2-asm-text-len 0)
-(define v2-asm-data-chunks nil)
-(define v2-asm-data-chunk "")
+(define v2-asm-data-bytes nil)
 (define v2-asm-data-len 0)
-(define v2-asm-rodata-chunks nil)
-(define v2-asm-rodata-chunk "")
+(define v2-asm-rodata-bytes nil)
 (define v2-asm-rodata-len 0)
 (define v2-asm-bss-len 0)
-(define v2-asm-line-hex "")
 (define v2-asm-labels nil)
 (define v2-asm-fixups nil)
-(define v2-asm-chunk-hex-limit 512)
 
 (define (v2-asm-reset)
   (set! v2-asm-current-line 0)
   (set! v2-asm-section "text")
-  (set! v2-asm-text-chunks nil)
-  (set! v2-asm-text-chunk "")
+  (set! v2-asm-text-bytes nil)
   (set! v2-asm-text-len 0)
-  (set! v2-asm-data-chunks nil)
-  (set! v2-asm-data-chunk "")
+  (set! v2-asm-data-bytes nil)
   (set! v2-asm-data-len 0)
-  (set! v2-asm-rodata-chunks nil)
-  (set! v2-asm-rodata-chunk "")
+  (set! v2-asm-rodata-bytes nil)
   (set! v2-asm-rodata-len 0)
   (set! v2-asm-bss-len 0)
-  (set! v2-asm-line-hex "")
   (set! v2-asm-labels nil)
   (set! v2-asm-fixups nil))
 
@@ -78,7 +72,9 @@
   (let* ((length (string-byte-length text))
          (start (v2-asm-trim-start text 0 length))
          (end (v2-asm-trim-end text start length)))
-    (string-byte-slice text start end)))
+    (if (and (= start 0) (= end length))
+        text
+        (string-byte-slice text start end))))
 
 (define (v2-asm-find-byte text code start end)
   (if (>= start end)
@@ -152,15 +148,23 @@
 
 ; ------------------------------------------------------------- byte helpers
 
+; Floor division/modulo written so it works both on the host (where / yields a
+; float and floor produces an integer) and natively (where / truncates toward
+; zero and floor is fixnum identity).  d is always positive here.
+(define (v2-asm-floor-div n d)
+  (if (< n 0)
+      (- 0 (floor (/ (+ (- 0 n) d -1) d)))
+      (floor (/ n d))))
+
 (define (v2-asm-mod n d)
-  (- n (* d (floor (/ n d)))))
+  (- n (* d (v2-asm-floor-div n d))))
 
 (define (v2-asm-le-bytes-loop n count acc)
   (if (= count 0)
       (reverse acc)
       (let ((byte (v2-asm-mod n 256)))
         (v2-asm-le-bytes-loop
-          (floor (/ n 256)) (- count 1)
+          (v2-asm-floor-div n 256) (- count 1)
           (cons byte acc)))))
 
 (define (v2-asm-le-bytes n count)
@@ -191,98 +195,29 @@
     ((equal? v2-asm-section "bss") v2-asm-bss-len)
     (else (v2-asm-fail "unknown assembler section" v2-asm-current-line))))
 
-(define v2-asm-hex-digits "0123456789abcdef")
-
-(define (v2-asm-hex-digit value)
-  (string-byte-slice v2-asm-hex-digits value (+ value 1)))
-
-(define (v2-asm-bytes->hex-loop bytes acc)
+(define (v2-asm-rev-append-bytes bytes acc)
   (if (null? bytes)
       acc
-      (let ((byte (car bytes)))
-        (v2-asm-bytes->hex-loop
-          (cdr bytes)
-          (string-append acc
-                         (v2-asm-hex-digit (floor (/ byte 16)))
-                         (v2-asm-hex-digit (v2-asm-mod byte 16)))))))
-
-(define (v2-asm-bytes->hex bytes)
-  (v2-asm-bytes->hex-loop bytes ""))
-
-(define (v2-asm-hex-digit-value code)
-  (if (and (>= code 48) (<= code 57))
-      (- code 48)
-      (if (and (>= code 97) (<= code 102))
-          (- code 87)
-          (if (and (>= code 65) (<= code 70))
-              (- code 55)
-              (v2-asm-fail "bad hex digit in section buffer"
-                           v2-asm-current-line)))))
-
-(define (v2-asm-hex->bytes-loop text index length acc)
-  (if (>= index length)
-      (reverse acc)
-      (let* ((high (v2-asm-hex-digit-value (string-byte-code text index)))
-             (low (v2-asm-hex-digit-value (string-byte-code text (+ index 1))))
-             (byte (+ (* high 16) low)))
-        (v2-asm-hex->bytes-loop text (+ index 2) length (cons byte acc)))))
-
-(define (v2-asm-hex->bytes text)
-  (v2-asm-hex->bytes-loop text 0 (string-byte-length text) nil))
+      (v2-asm-rev-append-bytes (cdr bytes) (cons (car bytes) acc))))
 
 (define (v2-asm-emit-bytes bytes)
   (let ((count (length bytes)))
     (cond
       ((equal? v2-asm-section "text")
-       (set! v2-asm-line-hex
-             (string-append v2-asm-line-hex (v2-asm-bytes->hex bytes)))
+       (set! v2-asm-text-bytes
+             (v2-asm-rev-append-bytes bytes v2-asm-text-bytes))
        (set! v2-asm-text-len (+ v2-asm-text-len count)))
       ((equal? v2-asm-section "data")
-       (set! v2-asm-line-hex
-             (string-append v2-asm-line-hex (v2-asm-bytes->hex bytes)))
+       (set! v2-asm-data-bytes
+             (v2-asm-rev-append-bytes bytes v2-asm-data-bytes))
        (set! v2-asm-data-len (+ v2-asm-data-len count)))
       ((equal? v2-asm-section "rodata")
-       (set! v2-asm-line-hex
-             (string-append v2-asm-line-hex (v2-asm-bytes->hex bytes)))
+       (set! v2-asm-rodata-bytes
+             (v2-asm-rev-append-bytes bytes v2-asm-rodata-bytes))
        (set! v2-asm-rodata-len (+ v2-asm-rodata-len count)))
       ((equal? v2-asm-section "bss")
        (v2-asm-fail "cannot emit bytes into bss" v2-asm-current-line))
       (else (v2-asm-fail "unknown assembler section" v2-asm-current-line)))))
-
-(define (v2-asm-flush-line)
-  (if (> (string-byte-length v2-asm-line-hex) 0)
-      (begin
-        (cond
-          ((equal? v2-asm-section "text")
-           (set! v2-asm-text-chunk
-                 (string-append v2-asm-text-chunk v2-asm-line-hex))
-           (if (>= (string-byte-length v2-asm-text-chunk)
-                   v2-asm-chunk-hex-limit)
-               (begin
-                 (set! v2-asm-text-chunks
-                       (cons v2-asm-text-chunk v2-asm-text-chunks))
-                 (set! v2-asm-text-chunk ""))))
-          ((equal? v2-asm-section "data")
-           (set! v2-asm-data-chunk
-                 (string-append v2-asm-data-chunk v2-asm-line-hex))
-           (if (>= (string-byte-length v2-asm-data-chunk)
-                   v2-asm-chunk-hex-limit)
-               (begin
-                 (set! v2-asm-data-chunks
-                       (cons v2-asm-data-chunk v2-asm-data-chunks))
-                 (set! v2-asm-data-chunk ""))))
-          ((equal? v2-asm-section "rodata")
-           (set! v2-asm-rodata-chunk
-                 (string-append v2-asm-rodata-chunk v2-asm-line-hex))
-           (if (>= (string-byte-length v2-asm-rodata-chunk)
-                   v2-asm-chunk-hex-limit)
-               (begin
-                 (set! v2-asm-rodata-chunks
-                       (cons v2-asm-rodata-chunk v2-asm-rodata-chunks))
-                 (set! v2-asm-rodata-chunk ""))))
-          ((equal? v2-asm-section "bss") nil)
-          (else (v2-asm-fail "unknown assembler section" v2-asm-current-line)))
-        (set! v2-asm-line-hex ""))))
 
 (define (v2-asm-emit-u8 value)
   (v2-asm-emit-bytes (list (v2-asm-mod value 256))))
@@ -355,15 +290,116 @@
     (list "r8b" 8 8) (list "r9b" 8 9) (list "r10b" 8 10) (list "r11b" 8 11)
     (list "r12b" 8 12) (list "r13b" 8 13) (list "r14b" 8 14) (list "r15b" 8 15)))
 
-(define (v2-asm-register-lookup name)
-  (v2-asm-register-lookup-loop name v2-asm-register-table))
+(define (v2-asm-reg-value ctx code width name)
+  (list 'reg width code name))
 
-(define (v2-asm-register-lookup-loop name table)
-  (cond
-    ((null? table) #f)
-    ((equal? name (nth 0 (car table)))
-     (list 'reg (nth 1 (car table)) (nth 2 (car table)) name))
-    (else (v2-asm-register-lookup-loop name (cdr table)))))
+; Register names are decoded directly from length/first-byte patterns instead
+; of scanning the 64-entry register table per operand.  This is a hot path in
+; the stage-1 assembler image (tens of thousands of operands).
+(define (v2-asm-register-lookup name)
+  (let ((len (string-byte-length name)))
+    (cond
+      ((= len 0) #f)
+      ((= (string-byte-code name 0) 114) ; r...
+       (cond
+         ((= len 2)
+          (let ((c1 (string-byte-code name 1)))
+            (cond ((= c1 56) (v2-asm-reg-value 'r 8 64 name)) ; r8
+                  ((= c1 57) (v2-asm-reg-value 'r 9 64 name)) ; r9
+                  (else #f))))
+         ((= len 3)
+          (let ((c1 (string-byte-code name 1))
+                (c2 (string-byte-code name 2)))
+            (cond
+              ((and (= c1 97) (= c2 120)) (v2-asm-reg-value 'r 0 64 name)) ; rax
+              ((and (= c1 99) (= c2 120)) (v2-asm-reg-value 'r 1 64 name)) ; rcx
+              ((and (= c1 100) (= c2 120)) (v2-asm-reg-value 'r 2 64 name)) ; rdx
+              ((and (= c1 98) (= c2 120)) (v2-asm-reg-value 'r 3 64 name)) ; rbx
+              ((and (= c1 115) (= c2 112)) (v2-asm-reg-value 'r 4 64 name)) ; rsp
+              ((and (= c1 98) (= c2 112)) (v2-asm-reg-value 'r 5 64 name)) ; rbp
+              ((and (= c1 115) (= c2 105)) (v2-asm-reg-value 'r 6 64 name)) ; rsi
+              ((and (= c1 100) (= c2 105)) (v2-asm-reg-value 'r 7 64 name)) ; rdi
+              ((and (= c1 49) (>= c2 48) (<= c2 53))
+               (v2-asm-reg-value 'r (+ 10 (- c2 48)) 64 name)) ; r10..r15
+              ((and (= c1 56) (= c2 100)) (v2-asm-reg-value 'r 8 32 name)) ; r8d
+              ((and (= c1 57) (= c2 100)) (v2-asm-reg-value 'r 9 32 name)) ; r9d
+              ((and (= c1 56) (= c2 98)) (v2-asm-reg-value 'r 8 8 name)) ; r8b
+              ((and (= c1 57) (= c2 98)) (v2-asm-reg-value 'r 9 8 name)) ; r9b
+              (else #f))))
+         ((= len 4)
+          (let ((c1 (string-byte-code name 1))
+                (c2 (string-byte-code name 2))
+                (c3 (string-byte-code name 3)))
+            (if (and (= c1 49) (>= c2 48) (<= c2 53))
+                (let ((code (+ 10 (- c2 48))))
+                  (cond ((= c3 100) (v2-asm-reg-value 'r code 32 name))
+                        ((= c3 98) (v2-asm-reg-value 'r code 8 name))
+                        (else #f)))
+                #f)))
+         (else #f)))
+      ((= (string-byte-code name 0) 101) ; e...
+       (if (not (= len 3))
+           #f
+           (let ((c1 (string-byte-code name 1))
+                 (c2 (string-byte-code name 2)))
+             (cond
+               ((= c2 120) ; ...x: eax/ecx/edx/ebx
+                (cond ((= c1 97) (v2-asm-reg-value 'e 0 32 name))
+                      ((= c1 99) (v2-asm-reg-value 'e 1 32 name))
+                      ((= c1 100) (v2-asm-reg-value 'e 2 32 name))
+                      ((= c1 98) (v2-asm-reg-value 'e 3 32 name))
+                      (else #f)))
+               ((= c2 112) ; ...p: esp/ebp
+                (cond ((= c1 115) (v2-asm-reg-value 'e 4 32 name))
+                      ((= c1 98) (v2-asm-reg-value 'e 5 32 name))
+                      (else #f)))
+               ((= c2 105) ; ...i: esi/edi
+                (cond ((= c1 115) (v2-asm-reg-value 'e 6 32 name))
+                      ((= c1 100) (v2-asm-reg-value 'e 7 32 name))
+                      (else #f)))
+               (else #f)))))
+      ((= (string-byte-code name 0) 97) ; a...
+       (if (and (= len 2) (= (string-byte-code name 1) 108))
+           (v2-asm-reg-value 'a 0 8 name) ; al
+           #f))
+      ((= (string-byte-code name 0) 98) ; b...
+       (cond
+         ((and (= len 2) (= (string-byte-code name 1) 108))
+          (v2-asm-reg-value 'b 3 8 name)) ; bl
+         ((and (= len 3) (= (string-byte-code name 1) 112)
+               (= (string-byte-code name 2) 108))
+          (v2-asm-reg-value 'b 5 8 name)) ; bpl
+         (else #f)))
+      ((= (string-byte-code name 0) 99) ; c...
+       (if (and (= len 2) (= (string-byte-code name 1) 108))
+           (v2-asm-reg-value 'c 1 8 name) ; cl
+           #f))
+      ((= (string-byte-code name 0) 100) ; d...
+       (cond
+         ((and (= len 2) (= (string-byte-code name 1) 108))
+          (v2-asm-reg-value 'd 2 8 name)) ; dl
+         ((and (= len 3) (= (string-byte-code name 1) 105)
+               (= (string-byte-code name 2) 108))
+          (v2-asm-reg-value 'd 7 8 name)) ; dil
+         (else #f)))
+      ((= (string-byte-code name 0) 115) ; s...
+       (cond
+         ((and (= len 3) (= (string-byte-code name 1) 112)
+               (= (string-byte-code name 2) 108))
+          (v2-asm-reg-value 's 4 8 name)) ; spl
+         ((and (= len 3) (= (string-byte-code name 1) 105)
+               (= (string-byte-code name 2) 108))
+          (v2-asm-reg-value 's 6 8 name)) ; sil
+         (else #f)))
+      (else #f))))
+
+(define (v2-asm-numeric-start? text)
+  (let ((len (string-byte-length text)))
+    (and (> len 0)
+         (let ((code (string-byte-code text 0)))
+           (or (and (>= code 48) (<= code 57))
+               (= code 45)
+               (= code 43))))))
 
 ; ------------------------------------------------------------- operands
 
@@ -371,24 +407,29 @@
 
 (define (v2-asm-parse-operand text)
   (let ((s (v2-asm-trim text)))
-    (cond
-      ((v2-asm-prefix? s "byte ptr ")
-       (v2-asm-parse-memory-operand
-         (v2-asm-trim (v2-asm-strip-prefix s "byte ptr ")) "byte"))
-      ((v2-asm-prefix? s "qword ptr ")
-       (v2-asm-parse-memory-operand
-         (v2-asm-trim (v2-asm-strip-prefix s "qword ptr ")) "qword"))
-      ((and (> (string-byte-length s) 1)
-            (= (string-byte-code s 0) 91)
-            (= (string-byte-code s (- (string-byte-length s) 1)) 93))
-       (v2-asm-parse-memory-operand s #f))
-      (else
-       (let ((reg (v2-asm-register-lookup s)))
-         (if reg
-             reg
-             (let ((number (string->number s)))
-               (if number
-                   (list 'imm number)
+    (let ((len (string-byte-length s)))
+      (cond
+        ((and (> len 0) (= (string-byte-code s 0) 98)
+              (v2-asm-prefix? s "byte ptr "))
+         (v2-asm-parse-memory-operand
+           (v2-asm-trim (string-byte-slice s 9 len)) "byte"))
+        ((and (> len 0) (= (string-byte-code s 0) 113)
+              (v2-asm-prefix? s "qword ptr "))
+         (v2-asm-parse-memory-operand
+           (v2-asm-trim (string-byte-slice s 10 len)) "qword"))
+        ((and (> len 1)
+              (= (string-byte-code s 0) 91)
+              (= (string-byte-code s (- len 1)) 93))
+         (v2-asm-parse-memory-operand s #f))
+        (else
+         (let ((reg (v2-asm-register-lookup s)))
+           (if reg
+               reg
+               (if (v2-asm-numeric-start? s)
+                   (let ((number (string->number s)))
+                     (if number
+                         (list 'imm number)
+                         (list 'label s)))
                    (list 'label s)))))))))
 
 (define (v2-asm-parse-memory-operand bracket-text size)
@@ -419,11 +460,15 @@
           ((equal? token "-")
            (if (null? rest)
                (v2-asm-fail "dangling - in memory operand" v2-asm-current-line)
-               (let ((number (string->number (car rest))))
-                 (if number
-                     (v2-asm-parse-memory-terms
-                       (cdr rest) size base index scale
-                       (- disp number) rip label)
+               (let ((arg (car rest)))
+                 (if (v2-asm-numeric-start? arg)
+                     (let ((number (string->number arg)))
+                       (if number
+                           (v2-asm-parse-memory-terms
+                             (cdr rest) size base index scale
+                             (- disp number) rip label)
+                           (v2-asm-fail "unsupported negative memory term"
+                                        v2-asm-current-line)))
                      (v2-asm-fail "unsupported negative memory term"
                                   v2-asm-current-line)))))
           (else
@@ -434,7 +479,10 @@
                                  (string-byte-slice token (+ star 1)
                                                     (string-byte-length token))))
                         (reg (v2-asm-register-lookup left))
-                        (scale-value (string->number right)))
+                        (scale-value
+                          (if (v2-asm-numeric-start? right)
+                              (string->number right)
+                              #f)))
                    (if (or (not reg) (not scale-value) index)
                        (v2-asm-fail
                          (string-append "bad scaled index: " token)
@@ -462,15 +510,21 @@
                           (v2-asm-parse-memory-terms
                             rest size base index scale disp #t label)))
                      (else
-                      (let ((number (string->number token)))
-                        (if number
-                            (v2-asm-parse-memory-terms
-                              rest size base index scale (+ disp number) rip label)
-                            (if label
-                                (v2-asm-fail "multiple labels in memory operand"
-                                             v2-asm-current-line)
-                                (v2-asm-parse-memory-terms
-                                  rest size base index scale disp rip token))))))))))))))
+                      (if (v2-asm-numeric-start? token)
+                         (let ((number (string->number token)))
+                           (if number
+                               (v2-asm-parse-memory-terms
+                                 rest size base index scale (+ disp number) rip label)
+                               (if label
+                                   (v2-asm-fail "multiple labels in memory operand"
+                                                v2-asm-current-line)
+                                   (v2-asm-parse-memory-terms
+                                     rest size base index scale disp rip token))))
+                         (if label
+                             (v2-asm-fail "multiple labels in memory operand"
+                                          v2-asm-current-line)
+                             (v2-asm-parse-memory-terms
+                               rest size base index scale disp rip token)))))))))))))
 
 ; ------------------------------------------------------- instruction emit
 
@@ -569,6 +623,16 @@
 
 ; --------------------------------------------------------------- parsing
 
+; Returns #f at end of line, a nonnegative whitespace index, or -(colon+1).
+(define (v2-asm-scan-line-head text index end)
+  (if (>= index end)
+      #f
+      (let ((code (string-byte-code text index)))
+        (cond
+          ((= code 58) (- 0 (+ index 1)))
+          ((v2-asm-whitespace-byte? code) index)
+          (else (v2-asm-scan-line-head text (+ index 1) end))))))
+
 (define (v2-asm-process-lines lines)
   (if (null? lines)
       #t
@@ -576,42 +640,36 @@
         (v2-asm-next-line!)
         (let ((line (v2-asm-trim (car lines))))
           (if (> (string-byte-length line) 0)
-              (begin
-                (v2-asm-process-line line)
-                (v2-asm-flush-line))))
+              (v2-asm-process-line line)))
         (v2-asm-process-lines (cdr lines)))))
 
 (define (v2-asm-process-line line)
-  (let ((colon (v2-asm-find-byte line 58 0 (string-byte-length line))))
-    (if colon
-        (let* ((name (v2-asm-trim (string-byte-slice line 0 colon)))
-               (rest (v2-asm-trim
-                       (string-byte-slice line (+ colon 1)
-                                          (string-byte-length line)))))
-          (if (= (string-byte-length name) 0)
-              (v2-asm-fail "empty label name" v2-asm-current-line)
-              (v2-asm-add-label name))
-          (if (> (string-byte-length rest) 0)
-              (v2-asm-process-line rest)))
-        (let* ((operands (v2-asm-split-whitespace line)))
-          (if (null? operands)
-              #t
-              (let* ((head (car operands))
-                     (rest (cdr operands))
-                     (operand-text (if (null? rest)
-                                       ""
-                                       (v2-asm-join-space rest))))
-                (if (and (> (string-byte-length head) 0)
-                         (= (string-byte-code head 0) 46))
-                    (v2-asm-process-directive head operand-text)
-                    (v2-asm-process-instruction head operand-text))))))))
-
-(define (v2-asm-join-space items)
-  (if (null? items)
-      ""
-      (if (null? (cdr items))
-          (car items)
-          (string-append (car items) " " (v2-asm-join-space (cdr items))))))
+  (let* ((length (string-byte-length line))
+         (stop (v2-asm-scan-line-head line 0 length)))
+    (cond
+      ((not stop)
+       (if (= (string-byte-code line 0) 46)
+           (v2-asm-process-directive line "")
+           (v2-asm-process-instruction line "")))
+      ((< stop 0)
+       (let* ((colon (- (- 0 stop) 1))
+              (name (v2-asm-trim (string-byte-slice line 0 colon)))
+              (rest (v2-asm-trim
+                      (string-byte-slice line (+ colon 1) length))))
+         (if (= (string-byte-length name) 0)
+             (v2-asm-fail "empty label name" v2-asm-current-line)
+             (v2-asm-add-label name))
+         (if (> (string-byte-length rest) 0)
+             (v2-asm-process-line rest))))
+      (else
+       (let* ((head (string-byte-slice line 0 stop))
+              (operand-text
+                (v2-asm-trim (string-byte-slice line stop length))))
+         (if (= (string-byte-length head) 0)
+             #t
+             (if (= (string-byte-code head 0) 46)
+                 (v2-asm-process-directive head operand-text)
+                 (v2-asm-process-instruction head operand-text))))))))
 
 (define (v2-asm-process-directive head text)
   (cond
@@ -1045,40 +1103,12 @@
 
 ; ------------------------------------------------------------------ public
 
-(define (v2-asm-hex-chunks->byte-lists chunks)
-  (if (null? chunks)
-      nil
-      (let ((bytes (v2-asm-hex->bytes (car chunks))))
-        (if (null? bytes)
-            (v2-asm-hex-chunks->byte-lists (cdr chunks))
-            (cons bytes (v2-asm-hex-chunks->byte-lists (cdr chunks)))))))
-
-(define (v2-asm-section-chunks->bytes chunks current)
-  (let* ((forward (reverse chunks))
-         (all-chunks (if (> (string-byte-length current) 0)
-                         (append forward (list current))
-                         forward))
-         (byte-lists (v2-asm-hex-chunks->byte-lists all-chunks)))
-    (if (null? byte-lists)
-        nil
-        (apply append byte-lists))))
-
 (define (v2-asm-build-image)
-  (v2-asm-flush-line)
   (list
     (list
-      (list "text"
-            (v2-asm-section-chunks->bytes
-              v2-asm-text-chunks v2-asm-text-chunk)
-            v2-asm-text-len)
-      (list "data"
-            (v2-asm-section-chunks->bytes
-              v2-asm-data-chunks v2-asm-data-chunk)
-            v2-asm-data-len)
-      (list "rodata"
-            (v2-asm-section-chunks->bytes
-              v2-asm-rodata-chunks v2-asm-rodata-chunk)
-            v2-asm-rodata-len)
+      (list "text" (reverse v2-asm-text-bytes) v2-asm-text-len)
+      (list "data" (reverse v2-asm-data-bytes) v2-asm-data-len)
+      (list "rodata" (reverse v2-asm-rodata-bytes) v2-asm-rodata-len)
       (list "bss" nil v2-asm-bss-len))
     (reverse v2-asm-labels)
     (reverse v2-asm-fixups)))
