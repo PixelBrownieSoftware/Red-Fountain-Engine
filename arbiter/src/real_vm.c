@@ -2575,6 +2575,42 @@ static lisp_value *builtin_rvm_world_stop(lisp_env *env, lisp_value *args) {
     return lisp_bool(true);
 }
 
+bool real_vm_world_active(void) {
+    return world_active;
+}
+
+bool real_vm_world_has_label(const char *name) {
+    if (!world_active || !name) return false;
+    uint32_t target = 0;
+    return vm_machine_find_label(&world_machine, name, &target);
+}
+
+void real_vm_world_stop(void) {
+    if (world_active) {
+        vm_machine_destroy(&world_machine);
+        world_active = false;
+    }
+}
+
+bool real_vm_world_call_hook(lisp_env *env, const char *name, lisp_value **result) {
+    if (!world_active || !name) {
+        lisp_transaction_error("rvm-world-call: no active world");
+        return false;
+    }
+    lisp_value *name_value = lisp_symbol(name);
+    lisp_value *args = lisp_cons(name_value, lisp_nil());
+    lisp_release(&name_value);
+    lisp_value *res = builtin_rvm_world_call(env, args);
+    lisp_release(&args);
+    if (lisp_error_occurred()) {
+        if (res) lisp_release(&res);
+        return false;
+    }
+    if (result) *result = res;
+    else lisp_release(&res);
+    return true;
+}
+
 void real_vm_bindings_register(lisp_env *env) {
     if (!env) return;
     lisp_env_define(env, "rvm-run", lisp_builtin(builtin_rvm_run, "rvm-run"));

@@ -86,7 +86,7 @@
             (request-quit)))))
 
 (define (engine-project-has-event-hooks?)
-  (if (rvm-world-active?)
+  (if (engine-external-compiled-world?)
       (engine-compiled-project-has-event-hooks?)
       (or (callable? on-input-event)
       (callable? on-key-pressed)
@@ -107,7 +107,7 @@
       (callable? on-quit))))
 
 (define (engine-dispatch-input-event event)
-  (if (rvm-world-active?)
+  (if (engine-external-compiled-world?)
       (engine-compiled-dispatch-input-event event)
       (engine-dispatch-input-event-interpreted event)))
 
@@ -183,8 +183,10 @@
 (define (engine-reload-project)
   (engine-command-refresh-menu)
   (let ((path (engine-startup-project)))
-    (if (engine-compiled-reload path)
-        nil
+    (if (engine-external-compiled-world?)
+        (if (engine-compiled-reload path)
+            nil
+            (engine-launch-project path))
         (engine-launch-project path))))
 
 (define (engine-update)
@@ -197,13 +199,13 @@
           (engine-dispatch-input-events events)
           (if (or (null? events)
                   (not (engine-project-has-event-hooks?)))
-              (if (rvm-world-active?)
+              (if (engine-external-compiled-world?)
                   (engine-compiled-hook 'update nil)
                   (if (callable? update) (update) nil))
               nil)))))
 
 (define (engine-render)
-  (if (rvm-world-active?)
+  (if (engine-external-compiled-world?)
       (engine-compiled-hook 'render nil)
       (if (callable? render) (render) nil))
   (engine-command-render))

@@ -438,9 +438,10 @@
 (define (rvasm-label-exists? labels name)
   (not (null? (rvasm-bucket-lookup labels name))))
 
-(define (rvasm-first-pass instructions index labels)
+(define (rvasm-first-pass instructions index labels line-number
+                            current-source lines sources)
   (if (null? instructions)
-      (list labels index)
+      (list labels index (reverse lines) (reverse sources))
       (let ((instr (car instructions)))
         (cond
           ((rvasm-label-form? instr)
@@ -453,13 +454,32 @@
                                              (write-to-string name)))
                  (rvasm-first-pass (cdr instructions) index
                    (rvasm-bucket-add labels (rvasm-label-bucket name)
-                                     (list name index))))))
+                                     (list name index))
+                   (+ line-number 1) current-source lines sources))))
           ((rvasm-src-form? instr)
            (rvasm-check-src-form instr)
-           (rvasm-first-pass (cdr instructions) index labels))
+           (let ((entry (list (nth 1 instr) (nth 2 instr) (nth 3 instr))))
+             (if (equal? entry current-source)
+                 (rvasm-first-pass (cdr instructions) index labels
+                   (+ line-number 1) current-source lines sources)
+                 (rvasm-first-pass (cdr instructions) index labels
+                   (+ line-number 1) entry lines
+                   (cons (list index (nth 1 instr) (nth 2 instr)
+                               (nth 3 instr))
+                         sources)))))
           (else
-           (rvasm-first-pass (cdr instructions)
-             (+ index (rvasm-instruction-size instr)) labels))))))
+           (let* ((size (rvasm-instruction-size instr))
+                  (next-lines
+                    (rvasm-prepend-reversed
+                      (rvasm-repeat line-number size) lines)))
+             (rvasm-first-pass (cdr instructions)
+               (+ index size) labels (+ line-number 1)
+               current-source next-lines sources)))))))
+
+(define (rvasm-first-pass-start instructions)
+  (rvasm-first-pass instructions 0
+    (rvasm-empty-buckets rvasm-label-bucket-count)
+    0 nil nil nil))
 
 (define (rvasm-mem-form? value)
   (and (pair? value) (equal? (car value) 'mem)))
@@ -837,8 +857,7 @@
 (define (rvasm-assemble program)
   (if (not (and (pair? program) (equal? (car program) 'asm)))
       (rvasm-error "program must be (asm ...)"))
-  (let* ((first (rvasm-first-pass (cdr program) 0
-                                  (rvasm-empty-buckets rvasm-label-bucket-count)))
+  (let* ((first (rvasm-first-pass-start (cdr program)))
          (labels (nth 0 first))
          (total-words (nth 1 first))
          (encoded (rvasm-encode-all (cdr program) labels nil 0 total-words nil)))
@@ -846,6 +865,6 @@
           (list 'version 12)
           (list 'words (nth 0 encoded))
           (list 'consts (nth 1 encoded))
-          (list 'lines (rvasm-build-line-map (cdr program) 0))
+          (list 'lines (nth 2 first))
           (list 'labels (rvasm-flatten-labels labels nil))
-          (list 'sources (rvasm-build-source-map (cdr program) 0 nil nil)))))
+          (list 'sources (nth 3 first)))))

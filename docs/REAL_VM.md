@@ -501,14 +501,24 @@ restore, call hooks on, and hot-reload `rvm-code` project artifacts with
 callbacks) execute through `rvm-world-call` with persistent globals/memory;
 `rb-reload-world-file` rebuilds and restarts a world after source changes.
 The engine bridge tries manifest projects on the compiled world path first:
-`engine-compiled-launch` lazily loads `compiler/real_build.real`, builds the
-project bytecode, starts a persistent VM world, and dispatches project hooks
-(`update`, `render`, event callbacks) through `rvm-world-call` while the
-bootstrap handles the global command overlay and input dispatch. On build or
-startup failure it falls back to the C interpreter. Watched project changes
-trigger compiled rebuild/restart through `engine-compiled-reload`; single-file
-engine projects still use the C interpreter path, and broader compiled
-engine/API coverage is the next step. `rxc-compile-files`/`rxc-compile-project`
+`engine-compiled-launch` lazily loads `compiler/real_build.real` and prefers a
+full compiled engine-bootstrap world (`rb-build-engine-world-bytecode`: the
+REAL bootstrap, engine libraries, events and project sources compiled as one
+bytecode world). Full-world artifacts are cached under the platform cache
+directory with a source mtime/size stamp (`engine-cache-path` /
+`engine-source-stamp`, `REDEN_CACHE_DIR` override); `REDEN_BUILD_ENGINE_WORLD=1`
+builds or refreshes the cache, and `REDEN_ENGINE_WORLD_ARTIFACT` loads an
+explicit test artifact. When the full world is active, C invokes compiled
+`engine-update`/`engine-render`/`engine-reload-project` labels directly, and
+navigation/input/overlay logic runs in compiled REAL with no C-interpreter
+dispatch. If no fresh full-world artifact is available, it falls back to the
+project-only compiled world and then the C interpreter. Project switches
+requested from inside the compiled world are queued and handled by C between
+frames. `define-persistent` is compiled as top-level initialization and
+project hook functions take precedence over `events.real` null placeholders.
+Watched project changes trigger rebuild/restart; single-file engine projects
+still use the C interpreter path, and broader compiled engine/API coverage plus
+automatic cache warming are the next steps. `rxc-compile-files`/`rxc-compile-project`
 wrap top-level forms with source metadata, emit `(src ...)` annotations during
 codegen, and preserve nested locations where unchanged so runtime errors and
 debug snapshots report REAL file/line/column positions. Parameter
@@ -523,9 +533,11 @@ self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
-future compiler work is broader compiled engine/API coverage and single-file
-compiled launcher cutover, cross-block constant propagation and loop
-optimizations, function inlining/dead function removal, richer diagnostics and
-further VM/runtime performance tuning.
+future compiler work is automatic cache warming/incremental runtime
+compilation (hot reload and `try-eval` without the C evaluator), broader
+compiled engine/API coverage and single-file compiled launcher cutover,
+cross-block constant propagation and loop optimizations, function inlining/dead
+function removal, richer diagnostics and further VM/runtime performance
+tuning.
 Keep opcode numbers and encoding versioned; add instructions only when
 exercised by tests.

@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
@@ -216,7 +220,7 @@ bool project_read_manifest(const char *manifest_path, ProjectManifest *out) {
 
 bool project_manifest_root(const char *manifest_path, char *out, size_t out_size) {
     if (!manifest_path || !out || out_size == 0) return false;
-    char canonical[PROJECT_PATH_MAX];
+    char canonical[PATH_MAX];
 #ifdef _WIN32
     if (!_fullpath(canonical, manifest_path, sizeof(canonical)))
         snprintf(canonical, sizeof(canonical), "%s", manifest_path);

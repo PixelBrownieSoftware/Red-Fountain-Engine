@@ -974,6 +974,19 @@
   (equal? (rvm-run (rvasm-assemble (rxc-compile '(= 2 2)))) (list #t))
   "Constant scalar equality folding produced wrong output")
 
+; Phase 1 bootstrap-compatible definitions: define-persistent and hook override.
+(define bootstrap-form-program
+  (rxc-compile-program
+    '((define hook #f)
+      (define-persistent persistent-value 7)
+      (define (hook) 42)
+      (print (hook))
+      (print persistent-value))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble bootstrap-form-program))
+          (list 42 7))
+  "define-persistent/hook override compiled incorrectly")
+
 ; Malformed macros must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program
                        ((define-macro (bad) ))))))

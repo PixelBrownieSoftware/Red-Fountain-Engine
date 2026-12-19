@@ -17,29 +17,86 @@
               (set! compiled-runtime-last-error (nth 1 loaded))
               #f)))))
 
+(define (engine-compiled-start-bytecode bytecode label manifest-path)
+  (let ((started
+          (try-eval (list 'rvm-world-start (list 'quote bytecode)))))
+    (if (nth 0 started)
+        (begin
+          (set! compiled-runtime-last-error nil)
+          (print (string-append label manifest-path))
+          #t)
+        (begin
+          (set! compiled-runtime-last-error (nth 1 started))
+          (rvm-world-stop)
+          #f))))
+
+(define (engine-compiled-launch-full manifest-path)
+  (let ((artifact (getenv "REDEN_ENGINE_WORLD_ARTIFACT")))
+    (cond
+      ((and artifact (not (equal? artifact "")) (file-exists? artifact))
+       (let ((loaded (try-eval (list 'rb-load-bytecode artifact))))
+         (if (nth 0 loaded)
+             (engine-compiled-start-bytecode
+               (nth 1 loaded)
+               "[GAME] Running compiled engine world: "
+               manifest-path)
+             (begin
+               (set! compiled-runtime-last-error (nth 1 loaded))
+               #f))))
+      ((equal? (getenv "REDEN_BUILD_ENGINE_WORLD") "1")
+       (let ((built
+               (try-eval
+                 (list 'rb-build-engine-world-cached manifest-path))))
+         (if (not (nth 0 built))
+             (begin
+               (set! compiled-runtime-last-error (nth 1 built))
+               #f)
+             (engine-compiled-start-bytecode
+               (nth 1 built)
+               "[GAME] Running compiled engine world: "
+               manifest-path))))
+      (else
+       (let ((fresh
+               (try-eval
+                 (list 'rb-engine-world-cache-fresh? manifest-path))))
+         (if (and (nth 0 fresh) (nth 1 fresh))
+             (let ((loaded
+                     (try-eval
+                       (list 'rb-load-engine-world-cache manifest-path))))
+               (if (nth 0 loaded)
+                   (engine-compiled-start-bytecode
+                     (nth 1 loaded)
+                     "[GAME] Running compiled engine world: "
+                     manifest-path)
+                   (begin
+                     (set! compiled-runtime-last-error (nth 1 loaded))
+                     #f)))
+             #f))))))
+
+(define (engine-compiled-launch-project manifest-path)
+  (let ((built (try-eval (list 'rb-build-project-bytecode manifest-path))))
+    (if (not (nth 0 built))
+        (begin
+          (set! compiled-runtime-last-error (nth 1 built))
+          #f)
+        (engine-compiled-start-bytecode
+          (nth 1 built)
+          "[GAME] Running compiled project: "
+          manifest-path))))
+
 (define (engine-compiled-launch manifest-path)
   (if (not (engine-compiled-ensure-runtime))
       #f
-      (let ((built (try-eval (list 'rb-build-project-bytecode manifest-path))))
-        (if (not (nth 0 built))
-            (begin
-              (set! compiled-runtime-last-error (nth 1 built))
-              #f)
-            (let ((started
-                    (try-eval
-                      (list 'rvm-world-start (list 'quote (nth 1 built))))))
-              (if (nth 0 started)
-                  (begin
-                    (set! compiled-runtime-last-error nil)
-                    (print (string-append "[GAME] Running compiled project: " manifest-path))
-                    #t)
-                  (begin
-                    (set! compiled-runtime-last-error (nth 1 started))
-                    (rvm-world-stop)
-                    #f)))))))
+      (if (engine-compiled-launch-full manifest-path)
+          #t
+          (engine-compiled-launch-project manifest-path))))
 
 (define (engine-compiled-last-error)
   compiled-runtime-last-error)
+
+(define (engine-external-compiled-world?)
+  (and (rvm-world-active?)
+       (not (rvm-world-has-label? 'engine-update))))
 
 (define (engine-compiled-active?)
   (rvm-world-active?))
@@ -49,11 +106,18 @@
 
 (define (engine-compiled-hook name args)
   (if (and (rvm-world-active?) (rvm-world-has-label? name))
-      (apply rvm-world-call (cons name args))
+      (cond
+        ((null? args) (rvm-world-call name))
+        ((null? (cdr args)) (rvm-world-call name (car args)))
+        ((null? (cdr (cdr args)))
+         (rvm-world-call name (car args) (nth 1 args)))
+        ((null? (cdr (cdr (cdr args))))
+         (rvm-world-call name (car args) (nth 1 args) (nth 2 args)))
+        (else nil))
       nil))
 
 (define (engine-compiled-reload manifest-path)
-  (if (and (rvm-world-active?) manifest-path)
+  (if (and (engine-external-compiled-world?) manifest-path)
       (begin
         (rvm-world-stop)
         (engine-compiled-launch manifest-path))

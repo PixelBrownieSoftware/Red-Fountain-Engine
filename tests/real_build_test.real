@@ -4,6 +4,16 @@
 (define (rb-test-check condition message)
   (if condition #t (error message)))
 
+(rb-test-check
+  (not (null? (rb-engine-world-sources
+                "tests/fixtures/compiler-world/manifest.real")))
+  "Engine world source discovery returned no paths")
+(rb-test-check
+  (> (string-byte-length
+       (rb-engine-world-stamp "tests/fixtures/compiler-world/manifest.real"))
+     0)
+  "Engine world source stamp was empty")
+
 (define artifact-path "/tmp/opencode/compiled-world-test.rvm")
 (rb-build-project-file "tests/fixtures/compiler-world/manifest.real" artifact-path)
 (rb-test-check (file-exists? artifact-path)

@@ -254,8 +254,20 @@ lisp_value *lisp_retain(lisp_value *value) {
     return value;
 }
 
+static bool rvm_closure_value_p(const lisp_value *value) {
+    if (!value || value->type != LISP_CONS) return false;
+    const lisp_value *marker = value->data.cons.car;
+    if (!marker || marker->type != LISP_SYMBOL ||
+        strcmp(marker->data.symbol, "rvm-closure") != 0)
+        return false;
+    const lisp_value *rest = value->data.cons.cdr;
+    return rest && rest->type == LISP_CONS && rest->data.cons.car &&
+           rest->data.cons.car->type == LISP_NUMBER;
+}
+
 bool lisp_is_callable(const lisp_value *value) {
-    return value && (value->type == LISP_FUNCTION || value->type == LISP_BUILTIN);
+    return value && (value->type == LISP_FUNCTION || value->type == LISP_BUILTIN ||
+                     rvm_closure_value_p(value));
 }
 
 void lisp_release(lisp_value **value) {

@@ -86,9 +86,10 @@ conditions (`catch`/`catch-result`/`throw`), `try-eval`, standard prelude and
 macro definitions in compiled projects, `map`/`filter`,
 quasiquote, procedural macros, hygienic `syntax-rules` macros, full
 direct/indirect tail-call lowering, persistent world hook execution and
-artifact hot reload (`rb-start-world-file`/`rb-reload-world-file`), engine
-manifest-project compiled launch/reload with interpreter fallback
-(`examples/lib/compiled_runtime.real`), source-mapped bytecode and runtime
+artifact hot reload (`rb-start-world-file`/`rb-reload-world-file`), full
+compiled engine-bootstrap worlds with stamped bytecode cache and manifest
+project launch/reload plus interpreter fallback (`examples/lib/compiled_runtime.real`),
+source-mapped bytecode and runtime
 error/debug locations, constant truth/comparison/division folding and jump
 threading, host-call bindings (`declare-host`/`host-call`) with lazy
 host-environment auto-discovery and opaque entity values, recursive top-level
@@ -109,10 +110,14 @@ Self-hosting is verified in tests:
 Example VM assembly lives in `examples/asm/`; see
 [docs/REAL_VM.md](docs/REAL_VM.md) for the bytecode format, instruction set,
 compiler behavior, and current limitations. Manifest projects launched by the
-engine attempt the compiled REAL world path first and fall back to the C
-interpreter if compilation or startup is unavailable; single-file engine
-projects still run through the C interpreter, and engine/API coverage is still
-growing.
+engine prefer a cached full compiled engine-bootstrap world (bootstrap,
+engine libraries, events and project compiled together), then a project-only
+compiled world, then the C interpreter fallback. Set
+`REDEN_BUILD_ENGINE_WORLD=1` once to build/refresh the source-stamped cache
+under the platform cache directory (`REDEN_CACHE_DIR` overrides it); the cache
+key includes compiler/engine/project source mtimes and sizes. Single-file
+engine projects still run through the C interpreter, and engine/API coverage
+is still growing.
 
 ## Worlds and manifests
 

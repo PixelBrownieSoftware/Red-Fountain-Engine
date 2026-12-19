@@ -92,7 +92,8 @@
       (equal? name 'let) (equal? name 'let*) (equal? name 'letrec)
       (equal? name 'letrec*)
       (equal? name 'lambda) (equal? name 'set!) (equal? name 'when)
-      (equal? name 'unless) (equal? name 'define) (equal? name 'else)
+      (equal? name 'unless) (equal? name 'define)
+      (equal? name 'define-persistent) (equal? name 'else)
       (equal? name 'define-macro) (equal? name 'defmacro)
       (equal? name 'define-syntax) (equal? name 'syntax-rules)
       (equal? name 'host-call) (equal? name 'declare-host)
@@ -721,16 +722,17 @@
                (cons 'lambda
                      (cons (nth 1 form)
                            (rxc-expand-list (cdr (cdr form)) macros depth env2))))))
-        ((equal? (car form) 'define)
+        ((or (equal? (car form) 'define)
+             (equal? (car form) 'define-persistent))
          (if (< (length form) 3)
              form
              (if (pair? (nth 1 form))
                  (let* ((signature (nth 1 form))
                         (env2 (rxc-expand-param-env (cdr signature) env)))
-                   (cons 'define
+                   (cons (car form)
                          (cons signature
                                (rxc-expand-list (cdr (cdr form)) macros depth env2))))
-                 (list 'define (nth 1 form)
+                 (list (car form) (nth 1 form)
                        (rxc-expand-form (nth 2 form) macros depth env)))))
         ((equal? (car form) 'let)
          (if (< (length form) 3)
@@ -1787,21 +1789,22 @@
               (list 'global address)
               nil)))))
 
-(define (rxc-collect-globals forms globals address)
+(define (rxc-collect-globals forms functions globals address)
   (if (null? forms)
       globals
       (let ((form (rxc-source-unwrap (car forms))))
         (if (rxc-value-define? form)
             (let ((name (nth 1 form)))
-              (if (not (null? (rxc-env-find name globals)))
-                  (rxc-error (string-append "duplicate variable: "
-                                            (write-to-string name))))
-              (if (>= address 256)
-                  (rxc-error "too many global variables (max 256)"))
-              (rxc-collect-globals (cdr forms)
-                (append globals (list (list name address)))
-                (+ address 1)))
-            (rxc-collect-globals (cdr forms) globals address)))))
+              (if (or (not (null? (rxc-fn-find name functions)))
+                      (not (null? (rxc-env-find name globals))))
+                  (rxc-collect-globals (cdr forms) functions globals address)
+                  (begin
+                    (if (>= address 256)
+                        (rxc-error "too many global variables (max 256)"))
+                    (rxc-collect-globals (cdr forms) functions
+                      (append globals (list (list name address)))
+                      (+ address 1)))))
+            (rxc-collect-globals (cdr forms) functions globals address)))))
 
 (define (rxc-lookup-set! name env)
   (if (rxc-hyg-alias? name)
@@ -3286,9 +3289,12 @@
   (and (pair? form) (equal? (car form) kind)))
 
 (define (rxc-value-define? form)
-  (and (rxc-statement? form 'define)
+  (and (pair? form)
+       (or (equal? (car form) 'define)
+           (equal? (car form) 'define-persistent))
        (pair? (cdr form))
-       (symbol? (nth 1 form))))
+       (symbol? (nth 1 form))
+       (not (pair? (nth 1 form)))))
 
 (define (rxc-source-marker-code path line col)
   (list (list 'src path line col)))
@@ -3365,14 +3371,16 @@
                (rxc-error "define expects (define name expression)"))
            (let ((name (nth 1 form)))
              (if top-level?
-                 (let ((address (rxc-env-find name rxc-globals)))
-                   (if (null? address)
-                       (rxc-error (string-append "unknown global: "
-                                                 (write-to-string name)))
-                       (let ((code (rxc-emit-expr (nth 2 form) env functions)))
-                         (append code
-                           (list (list 'sta 'r0 address))
-                           (rxc-emit-forms forms env functions top-level? tail?)))))
+                 (if (not (null? (rxc-fn-find name functions)))
+                     (rxc-emit-forms forms env functions top-level? tail?)
+                     (let ((address (rxc-env-find name rxc-globals)))
+                       (if (null? address)
+                           (rxc-error (string-append "unknown global: "
+                                                     (write-to-string name)))
+                           (let ((code (rxc-emit-expr (nth 2 form) env functions)))
+                             (append code
+                               (list (list 'sta 'r0 address))
+                               (rxc-emit-forms forms env functions top-level? tail?))))))
                  (begin
                    (if (not (null? (rxc-env-find name env)))
                        (rxc-error (string-append "duplicate variable: "
@@ -3455,7 +3463,7 @@
                      (set! rxc-macro-functions macro-functions)
                      (rxc-expand-program-forms forms macros)))
          (functions (rxc-collect-functions expanded nil))
-         (globals (rxc-collect-globals expanded nil 0)))
+         (globals (rxc-collect-globals expanded functions nil 0)))
     (set! rxc-globals globals)
     (set! rxc-hosts hosts)
     (set! rxc-slot-cursor 0)

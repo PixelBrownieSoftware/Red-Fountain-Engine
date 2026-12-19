@@ -45,10 +45,12 @@
 #include "lisp.h"
 #include "reload.h"
 #include "project.h"
+#include "file_times.h"
 #include "vessel.h"
 #include "real_vm.h"
 
 static const char *engine_bootstrap = "red_fountain_pull.real";
+static char pending_launch_path[2048] = "";
 static const char *engine_bootstrap_watch_files[] = {
     "examples/config/keybindings.real",
     "examples/lib/global_command.real",
@@ -507,6 +509,35 @@ static bool game_call_real(GameContext *ctx, const char *name) {
     return ok;
 }
 
+static lisp_value *launch_project(lisp_env *env, lisp_value *args);
+
+static bool game_call_world_hook(GameContext *ctx, const char *name) {
+    if (!ctx || !name) return false;
+    lisp_value *result = NULL;
+    lisp_gc_pause();
+    bool ok = real_vm_world_call_hook(ctx->game_env, name, &result);
+    if (result) lisp_release(&result);
+    lisp_gc_resume();
+    if (!ok) fprintf(stderr, "[GAME] compiled world %s failed\n", name);
+    return ok;
+}
+
+static void game_process_pending_launch(GameContext *ctx) {
+    if (!ctx || !pending_launch_path[0]) return;
+    char path[sizeof(pending_launch_path)];
+    snprintf(path, sizeof(path), "%s", pending_launch_path);
+    pending_launch_path[0] = '\0';
+    real_vm_world_stop();
+    lisp_value *value = lisp_string(path);
+    lisp_value *args = lisp_cons(value, lisp_nil());
+    lisp_release(&value);
+    lisp_gc_pause();
+    lisp_value *result = launch_project(ctx->game_env, args);
+    lisp_release(&result);
+    lisp_release(&args);
+    lisp_gc_resume();
+}
+
 /* The only lifecycle calls made by C into project/bootstrap REAL are the
  * bootstrap-defined hooks. */
 static bool game_bootstrap_start_project(GameContext *ctx) {
@@ -606,6 +637,10 @@ static lisp_value *launch_project(lisp_env *env, lisp_value *args) {
     if (strlen(path) >= sizeof(ctx->game_file)) {
         lisp_transaction_error("launch-project: path is too long");
         return lisp_nil();
+    }
+    if (real_vm_world_active()) {
+        snprintf(pending_launch_path, sizeof(pending_launch_path), "%s", path);
+        return lisp_bool(true);
     }
     PerformanceProjectStart profile_start = performance_project_start();
     char previous_path[sizeof(ctx->game_file)];
@@ -746,6 +781,148 @@ static lisp_value *game_load_engine_file(lisp_env *env, lisp_value *args) {
     return lisp_bool(true);
 }
 
+static bool game_ensure_directory(const char *path) {
+    if (!path || !*path) return false;
+    char temp[2048];
+    if (strlen(path) >= sizeof(temp)) return false;
+    snprintf(temp, sizeof(temp), "%s", path);
+    size_t length = strlen(temp);
+    while (length > 1 && (temp[length - 1] == '/' || temp[length - 1] == '\\'))
+        temp[--length] = '\0';
+    for (char *p = temp + 1; *p; p++) {
+        if (*p != '/' && *p != '\\') continue;
+        char saved = *p;
+        *p = '\0';
+#ifdef _WIN32
+        _mkdir(temp);
+#else
+        mkdir(temp, 0700);
+#endif
+        *p = saved;
+    }
+#ifdef _WIN32
+    if (_mkdir(temp) == 0) return true;
+#else
+    if (mkdir(temp, 0700) == 0) return true;
+#endif
+    struct stat st;
+    return stat(temp, &st) == 0 && (st.st_mode & S_IFDIR);
+}
+
+static uint64_t game_hash_text(const char *text) {
+    uint64_t hash = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)text; p && *p; p++) {
+        hash ^= (uint64_t)*p;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static lisp_value *game_cache_path(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (!args || args->type != LISP_CONS ||
+        args->data.cons.car->type != LISP_STRING ||
+        args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("engine-cache-path expects one string key");
+        return lisp_nil();
+    }
+    char base[1536] = "";
+    const char *override = getenv("REDEN_CACHE_DIR");
+    if (override && *override) {
+        snprintf(base, sizeof(base), "%s", override);
+    } else {
+#ifdef _WIN32
+        const char *local = getenv("LOCALAPPDATA");
+        if (local && *local)
+            snprintf(base, sizeof(base), "%s\\RedFountainEngine\\Cache", local);
+#else
+        const char *xdg = getenv("XDG_CACHE_HOME");
+        if (xdg && *xdg) {
+            snprintf(base, sizeof(base), "%s/RedFountainEngine", xdg);
+        } else {
+            const char *home = getenv("HOME");
+            if (home && *home)
+                snprintf(base, sizeof(base), "%s/.cache/RedFountainEngine", home);
+        }
+#endif
+    }
+    if (!base[0]) snprintf(base, sizeof(base), ".redenfountain-cache");
+    if (!game_ensure_directory(base)) {
+        lisp_transaction_error("engine-cache-path: could not create cache directory");
+        return lisp_nil();
+    }
+    uint64_t hash = game_hash_text(args->data.cons.car->data.string);
+    char path[2048];
+    int written = snprintf(path, sizeof(path), "%s/world-%016" PRIx64 ".rvm",
+                           base, hash);
+    if (written <= 0 || (size_t)written >= sizeof(path)) {
+        lisp_transaction_error("engine-cache-path: cache path is too long");
+        return lisp_nil();
+    }
+    return lisp_string(path);
+}
+
+static lisp_value *game_source_stamp(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (!args || args->type != LISP_CONS ||
+        args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("engine-source-stamp expects one path list");
+        return lisp_nil();
+    }
+    lisp_value *paths = args->data.cons.car;
+    if (!paths || (paths->type != LISP_CONS && paths->type != LISP_NIL)) {
+        lisp_transaction_error("engine-source-stamp expects a path list");
+        return lisp_nil();
+    }
+    size_t count = 0;
+    for (lisp_value *cur = paths; cur && cur->type == LISP_CONS;
+         cur = cur->data.cons.cdr) {
+        if (cur->data.cons.car->type != LISP_STRING) {
+            lisp_transaction_error("engine-source-stamp expects a list of paths");
+            return lisp_nil();
+        }
+        count++;
+    }
+    size_t capacity = (count + 1) * (PROJECT_PATH_MAX + 96);
+    char *buffer = malloc(capacity);
+    if (!buffer) {
+        lisp_transaction_error("engine-source-stamp: out of memory");
+        return lisp_nil();
+    }
+    size_t offset = 0;
+    buffer[0] = '\0';
+    for (lisp_value *cur = paths; cur && cur->type == LISP_CONS;
+         cur = cur->data.cons.cdr) {
+        const char *path = cur->data.cons.car->data.string;
+        real_stat_struct st;
+#ifdef _WIN32
+        int rc = _stat64(path, &st);
+#else
+        int rc = stat(path, &st);
+#endif
+        int written;
+        if (rc != 0) {
+            written = snprintf(buffer + offset, capacity - offset,
+                               "%s:missing;", path);
+        } else {
+            struct timespec mtime = REAL_STAT_MTIME(&st);
+            written = snprintf(buffer + offset, capacity - offset,
+                               "%s:%lld:%ld:%lld;", path,
+                               (long long)mtime.tv_sec, mtime.tv_nsec,
+                               (long long)st.st_size);
+        }
+        if (written < 0 || offset + (size_t)written >= capacity) {
+            free(buffer);
+            lisp_transaction_error("engine-source-stamp: stamp is too large");
+            return lisp_nil();
+        }
+        offset += (size_t)written;
+    }
+    lisp_value *result = lisp_string(buffer);
+    free(buffer);
+    return result;
+}
+
 static lisp_value *current_project(lisp_env *env, lisp_value *args) {
     GameContext *ctx = lisp_env_host_data(env);
     if (!ctx || args->type != LISP_NIL) {
@@ -773,7 +950,11 @@ static bool game_run_update(GameContext *ctx, bool advance_time) {
     uint64_t started = performance_log.file ? performance_now_ns() : 0;
     lisp_gc_profile gc_started = performance_log.file ? lisp_gc_profile_current() : (lisp_gc_profile){0};
     bool ok = true;
-    if (!lisp_env_contains(ctx->game_env, "engine-update", false)) {
+    if (real_vm_world_active() &&
+        real_vm_world_has_label("engine-update")) {
+        ok = game_call_world_hook(ctx, "engine-update");
+        game_process_pending_launch(ctx);
+    } else if (!lisp_env_contains(ctx->game_env, "engine-update", false)) {
         fprintf(stderr, "[GAME] Bootstrap does not define engine-update\n");
         ok = false;
     } else {
@@ -874,6 +1055,12 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     lisp_value *engine_load_fn = lisp_builtin(game_load_engine_file, "engine-load-file");
     lisp_env_define(ctx->game_env, "engine-load-file", engine_load_fn);
     lisp_release(&engine_load_fn);
+    lisp_value *cache_fn = lisp_builtin(game_cache_path, "engine-cache-path");
+    lisp_env_define(ctx->game_env, "engine-cache-path", cache_fn);
+    lisp_release(&cache_fn);
+    lisp_value *stamp_fn = lisp_builtin(game_source_stamp, "engine-source-stamp");
+    lisp_env_define(ctx->game_env, "engine-source-stamp", stamp_fn);
+    lisp_release(&stamp_fn);
     lisp_value *quit = lisp_builtin(request_quit, "request-quit");
     lisp_env_define(ctx->game_env, "request-quit", quit);
     lisp_release(&quit);
@@ -900,6 +1087,12 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
 
     /* Register stateless input builtins (key, mouse, gamepad queries). */
     input_bindings_register(ctx->game_env);
+    /* Headless compiles still need the renderer host API names discoverable by
+     * the compiler; the builtins report clean errors if called without a backend. */
+    if (headless) {
+        extern void renderer_bindings_register(lisp_env *env);
+        renderer_bindings_register(ctx->game_env);
+    }
 
     // Load platform modules selected by config.
     // main.c knows nothing about individual modules; it iterates the registry
@@ -1042,7 +1235,11 @@ static bool game_update(GameContext *ctx, bool input_activity) {
         }
         if (project_dirty) {
             printf("[GAME] ========== RELOADING GAME FILE ==========\n");
-            bool ok = game_call_real(ctx, "engine-reload-project");
+            bool ok = (real_vm_world_active() &&
+                       real_vm_world_has_label("engine-reload-project"))
+                          ? game_call_world_hook(ctx, "engine-reload-project")
+                          : game_call_real(ctx, "engine-reload-project");
+            game_process_pending_launch(ctx);
             if (ok) printf("[GAME] ========== RELOAD COMPLETE ==========\n");
             else fprintf(stderr, "[GAME] Bootstrap reload hook failed\n");
             redraw = true;
@@ -1071,7 +1268,12 @@ void game_render(GameContext *ctx) {
 
     /* REAL bootstrap dispatches project rendering and the global overlay. */
     uint64_t real_started = performance_log.file ? performance_now_ns() : 0;
-    game_call_real(ctx, "engine-render");
+    if (real_vm_world_active() &&
+        real_vm_world_has_label("engine-render"))
+        game_call_world_hook(ctx, "engine-render");
+    else
+        game_call_real(ctx, "engine-render");
+    game_process_pending_launch(ctx);
     if (performance_log.file)
         performance_log.render_real_ns += performance_elapsed(real_started, performance_now_ns());
 

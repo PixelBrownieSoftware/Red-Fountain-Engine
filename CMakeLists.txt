@@ -177,7 +177,7 @@ add_test(NAME ProjectManifestTest COMMAND game --headless --ticks 1 --project te
 add_test(NAME CompiledProjectManifestTest COMMAND game --headless --ticks 2 --project tests/fixtures/compiler-world)
 set_tests_properties(CompiledProjectManifestTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
-    PASS_REGULAR_EXPRESSION "Running compiled project")
+    PASS_REGULAR_EXPRESSION "Running compiled (project|engine world)")
 set_tests_properties(ProjectManifestTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
 
