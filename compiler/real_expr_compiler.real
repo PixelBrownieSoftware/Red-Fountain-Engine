@@ -697,16 +697,16 @@
           #t
           (rxc-has-source-forms? (cdr forms)))))
 
-(define (rxc-expand-form form macros depth env)
-  (let ((expanded (rxc-expand-form-raw form macros depth env)))
-    (if (and rxc-source-debug (equal? expanded form))
-        form
-        expanded)))
+(define (rxc-preserve-form original expanded)
+  (if (and rxc-source-debug (equal? expanded original))
+      original
+      expanded))
 
-(define (rxc-expand-form-raw form macros depth env)
+(define (rxc-expand-form form macros depth env)
   (if (> depth 200)
       (rxc-error "macro expansion depth exceeded")
-      (cond
+      (rxc-preserve-form form
+        (cond
         ((not (pair? form)) form)
         ((equal? (car form) 'quote) form)
         ((equal? (car form) 'quasiquote)
@@ -791,7 +791,7 @@
         ((pair? (car form))
          (cons (rxc-expand-form (car form) macros depth env)
                (rxc-expand-list (cdr form) macros depth env)))
-        (else form))))
+        (else form)))))
 
 (define (rxc-syntax-var-member? name names)
   (if (null? names)
