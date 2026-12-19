@@ -170,6 +170,8 @@ reden_add_real_test(RealResolveV2Test tests/v2_resolve_test.real)
 set_tests_properties(RealResolveV2Test PROPERTIES TIMEOUT 30)
 reden_add_real_test(RealExpandV2Test tests/v2_expand_test.real)
 set_tests_properties(RealExpandV2Test PROPERTIES TIMEOUT 30)
+reden_add_real_test(RealMacroV2Test tests/v2_macro_test.real)
+set_tests_properties(RealMacroV2Test PROPERTIES TIMEOUT 30)
 reden_add_real_test(EngineSourceViewerTest tests/engine_source_viewer_test.real)
 add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)
 set_tests_properties(RealSelfHostTest PROPERTIES

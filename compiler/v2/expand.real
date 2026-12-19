@@ -1,3 +1,7 @@
+(load-file "compiler/v2/macro.real")
+
+(define v2-expand-macros nil)
+
 ; REAL compiler v2 syntax expander.
 ;
 ; Expands derived forms and quasiquote at the spanned syntax-node level before
@@ -30,6 +34,28 @@
 
 (define (v2-expand-call name args source)
   (v2-expand-list (cons (v2-expand-atom name source) args) nil source))
+
+(define (v2-expand-datum-list-parts datum source file)
+  (cond
+    ((null? datum) (list nil nil))
+    ((pair? datum)
+     (let ((rest (v2-expand-datum-list-parts (cdr datum) source file)))
+       (list (cons (v2-expand-datum->syntax (car datum) source file)
+                   (nth 0 rest))
+             (nth 1 rest))))
+    (else (list nil (v2-expand-datum->syntax datum source file)))))
+
+(define (v2-expand-datum->syntax datum source file)
+  (cond
+    ((null? datum) (v2-expand-list nil nil source))
+    ((pair? datum)
+     (let ((parts (v2-expand-datum-list-parts datum source file)))
+       (v2-expand-list (nth 0 parts) (nth 1 parts) source)))
+    ((or (symbol? datum) (number? datum) (string? datum)
+         (equal? datum #t) (equal? datum #f))
+     (v2-expand-atom datum source))
+    (else
+     (v2-expand-fail "unsupported macro-generated datum" source file))))
 
 (define (v2-expand-symbol-node? node)
   (and (v2-node-atom? node) (symbol? (v2-node-data node))))
@@ -341,7 +367,11 @@
 ; ------------------------------------------------------------------ expander
 
 (define (v2-expand-form-items name node items file depth)
-  (cond
+  (if (not (null? (v2-macro-find name v2-expand-macros)))
+      (let ((expanded-datum (v2-macro-expand-datum name node items file)))
+        (v2-expand-node (v2-expand-datum->syntax expanded-datum node file)
+                        file (+ depth 1)))
+      (cond
     ((equal? name 'quote) node)
     ((equal? name 'quasiquote)
      (if (not (= (length items) 2))
@@ -419,7 +449,7 @@
     (else
      (v2-expand-list
        (v2-expand-map-nodes items file depth)
-       nil node))))
+       nil node)))))
 
 (define (v2-expand-node node file depth)
   (if (> depth 500)
@@ -461,7 +491,12 @@
   (let ((caught
           (catch-result 'v2-expand-error
             (lambda ()
-              (v2-expand-program-list nodes file)))))
+              (set! v2-expand-macros nil)
+              (let* ((collected (v2-macro-collect-top nodes file))
+                     (macros (nth 0 collected))
+                     (forms (nth 1 collected)))
+                (set! v2-expand-macros macros)
+                (v2-expand-program-list forms file))))))
     (if (nth 0 caught)
         (list #t (nth 1 caught))
         (let ((info (nth 1 caught)))

@@ -84,8 +84,11 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/v2/resolve.real` — v2 binding resolver mapping variables/set! to
   lexical `(depth index)` addresses, global slots or external runtime names
 - `compiler/v2/expand.real` — v2 syntax expander for derived forms (`cond`,
-  `and`, `or`, `when`, `unless`, `let`, `let*`, `letrec`) and quasiquote at
-  syntax-node level; macro definitions plug in here next
+  `and`, `or`, `when`, `unless`, `let`, `let*`, `letrec`), quasiquote, and
+  top-level `syntax-rules` macro expansion at syntax-node level
+- `compiler/v2/macro.real` — v2 `syntax-rules` pattern matcher/template
+  expander with flat ellipsis, literals, multiple rules and basic binder
+  hygiene for template-introduced lambda/let binders
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

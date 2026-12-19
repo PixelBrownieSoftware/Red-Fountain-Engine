@@ -126,9 +126,9 @@
                  "malformed let error line mismatch")
 
 (define macro-error (v2-expand-result
-                      "(define-syntax m (syntax-rules () ((_) 1)))"))
+                      "(define-macro (m) 1)"))
 (v2-expand-check (not (nth 0 macro-error))
-                 "unsupported macro definition was accepted")
+                 "unsupported procedural macro definition was accepted")
 (v2-expand-check (equal? (nth 2 macro-error) "expand")
                  "macro error kind mismatch")
 

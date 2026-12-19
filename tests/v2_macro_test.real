@@ -1,0 +1,149 @@
+; REAL compiler v2 syntax-rules macro expansion tests.
+(load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/expand.real")
+(load-file "compiler/v2/core.real")
+(load-file "compiler/v2/resolve.real")
+
+(define (v2-macro-check condition message)
+  (if condition #t (error message)))
+
+(define (v2-macro-resolve text)
+  (let ((expanded (v2-expand-result text)))
+    (v2-macro-check (nth 0 expanded)
+                    (string-append "macro expansion failed for " text))
+    (let ((core (v2-lower-syntax-list-result (nth 1 expanded) "")))
+      (v2-macro-check (nth 0 core)
+                      (string-append "core lowering failed for " text))
+      (let ((resolved (v2-resolve-program-result (nth 1 core) "")))
+        (v2-macro-check (nth 0 resolved)
+                        (string-append "resolver failed for " text))
+        (nth 1 resolved)))))
+
+(define (v2-macro-dump text)
+  (v2-resolve-dump-list (v2-macro-resolve text)))
+
+; Ellipsis template expansion.
+(v2-macro-check
+  (equal? (v2-macro-dump
+            "(define-syntax when-s
+               (syntax-rules ()
+                 ((_ test body ...) (if test (begin body ...) nil))))
+             (when-s #t 1 2 3)")
+          '((if (literal #t)
+                (begin (literal 1) (literal 2) (literal 3))
+                (literal nil))))
+  "when-s ellipsis macro expansion mismatch")
+
+(v2-macro-check
+  (equal? (v2-macro-dump
+            "(define-syntax when-s
+               (syntax-rules ()
+                 ((_ test body ...) (if test (begin body ...) nil))))
+             (when-s #t)")
+          '((if (literal #t) (literal nil) (literal nil))))
+  "zero-ellipsis macro expansion mismatch")
+
+; Literal matching and rule selection.
+(v2-macro-check
+  (equal? (v2-macro-dump
+            "(define-syntax pick
+               (syntax-rules (else)
+                 ((_ else x) x)
+                 ((_ a b) (+ a b))))
+             (pick else 42)")
+          '((literal 42)))
+  "syntax-rules literal match mismatch")
+(v2-macro-check
+  (equal? (v2-macro-dump
+            "(define-syntax pick
+               (syntax-rules (else)
+                 ((_ else x) x)
+                 ((_ a b) (+ a b))))
+             (pick 2 3)")
+          '((call (var (external +)) (literal 2) (literal 3))))
+  "syntax-rules fallback rule mismatch")
+
+; Basic binder hygiene: introduced tmp is renamed away from a caller tmp.
+(define swap-expanded
+  (v2-expand-result
+    "(define-syntax swap-s
+       (syntax-rules ()
+         ((_ a b)
+          (let ((tmp a))
+            (set! a b)
+            (set! b tmp)))))
+     (swap-s a b)"))
+(v2-macro-check (nth 0 swap-expanded)
+                "swap macro expansion failed")
+(define swap-call-datum (v2->datum (car (nth 1 swap-expanded))))
+(v2-macro-check (equal? (car (car swap-call-datum)) 'lambda)
+                "swap macro did not expand to a temporary-binding lambda")
+(define swap-params (nth 1 (car swap-call-datum)))
+(v2-macro-check (= (length swap-params) 1)
+                "swap temporary lambda has wrong parameter count")
+(define swap-temp (car swap-params))
+(v2-macro-check (and (symbol? swap-temp)
+                     (not (equal? swap-temp 'tmp))
+                     (not (equal? swap-temp 'a)))
+                "introduced let binder was not hygienically renamed")
+(define swap-body (cdr (cdr (car swap-call-datum))))
+(v2-macro-check
+  (and (equal? (nth 0 swap-body) (list 'set! 'a 'b))
+       (equal? (nth 1 swap-body) (list 'set! 'b swap-temp))
+       (equal? (nth 1 swap-call-datum) 'a))
+  "template references to the renamed binder were not preserved")
+
+; Multiple rule expansion and recursive macro invocation.
+(v2-macro-check
+  (equal? (v2-macro-dump
+            "(define-syntax inc (syntax-rules () ((_ x) (+ x 1))))
+             (define-syntax twice
+               (syntax-rules ()
+                 ((_ e) (inc (inc e)))))
+             (twice 5)")
+          '((call (var (external +))
+                  (call (var (external +)) (literal 5) (literal 1))
+                  (literal 1))))
+  "nested macro expansion mismatch")
+
+; Macro definition forms produce no runtime forms.
+(define only-macro
+  (v2-expand-result
+    "(define-syntax m (syntax-rules () ((_ x) x)))"))
+(v2-macro-check (and (nth 0 only-macro) (null? (nth 1 only-macro)))
+                "macro definition leaked a runtime form")
+
+; Structured errors.
+(define unmatched
+  (v2-expand-result
+    "(define-syntax m (syntax-rules () ((_ x) x))) (m 1 2)"))
+(v2-macro-check (not (nth 0 unmatched))
+                "unmatched syntax-rules invocation was accepted")
+(v2-macro-check (equal? (nth 2 unmatched) "expand")
+                "unmatched macro error kind mismatch")
+
+(define duplicate-macro
+  (v2-expand-result
+    "(define-syntax m (syntax-rules () ((_ x) x)))
+     (define-syntax m (syntax-rules () ((_ x) x)))"))
+(v2-macro-check (not (nth 0 duplicate-macro))
+                "duplicate syntax-rules macro was accepted")
+(v2-macro-check (equal? (nth 2 duplicate-macro) "expand")
+                "duplicate macro error kind mismatch")
+
+(define bad-spec (v2-expand-result "(define-syntax m 7)"))
+(v2-macro-check (not (nth 0 bad-spec))
+                "malformed define-syntax was accepted")
+(v2-macro-check (equal? (nth 2 bad-spec) "expand")
+                "malformed macro error kind mismatch")
+
+(define named-macro-error
+  (v2-expand-result-named
+    "(define-syntax m (syntax-rules () ((_ x) x))) (m 1 2)"
+    "macro.real"))
+(v2-macro-check (not (nth 0 named-macro-error))
+                "named macro error was accepted")
+(v2-macro-check (equal? (nth 3 named-macro-error) "macro.real")
+                "named macro error file was wrong")
+
+(define (update) nil)
