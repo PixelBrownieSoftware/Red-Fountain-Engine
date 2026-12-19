@@ -1,0 +1,154 @@
+; REAL compiler v2 derived-form and quasiquote expansion tests.
+(load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/expand.real")
+(load-file "compiler/v2/core.real")
+(load-file "compiler/v2/resolve.real")
+
+(define (v2-expand-check condition message)
+  (if condition #t (error message)))
+
+(define (v2-expand-run text)
+  (let ((expanded (v2-expand-result text)))
+    (v2-expand-check (nth 0 expanded)
+                     (string-append "expansion failed for " text))
+    (let ((core (v2-lower-syntax-list-result (nth 1 expanded) "")))
+      (v2-expand-check (nth 0 core)
+                       (string-append "core lowering failed for " text))
+      (let ((resolved (v2-resolve-program-result (nth 1 core) "")))
+        (v2-expand-check (nth 0 resolved)
+                         (string-append "resolution failed for " text))
+        (nth 1 resolved)))))
+
+(define (v2-expand-dump text)
+  (v2-resolve-dump-list (v2-expand-run text)))
+
+; let / let* / letrec.
+(v2-expand-check
+  (equal? (v2-expand-dump "(let ((x 1) (y 2)) (+ x y))")
+          '((call
+              (lambda (x y)
+                (call (var (external +))
+                      (var (local x 0 0))
+                      (var (local y 0 1))))
+              (literal 1)
+              (literal 2))))
+  "let expansion mismatch")
+
+(v2-expand-check
+  (equal? (v2-expand-dump "(let* ((x 1) (y (+ x 1))) y)")
+          '((call
+              (lambda (x)
+                (call
+                  (lambda (y) (var (local y 0 0)))
+                  (call (var (external +))
+                        (var (local x 0 0))
+                        (literal 1))))
+              (literal 1))))
+  "let* expansion mismatch")
+
+(v2-expand-check
+  (equal? (v2-expand-dump "(unless x (print 1))")
+          '((if (var (external x))
+                (literal nil)
+                (call (var (external print)) (literal 1)))))
+  "unless expansion mismatch")
+
+(v2-expand-check
+  (equal? (v2-expand-dump "(when x (print 1) (print 2))")
+          '((if (var (external x))
+                (begin (call (var (external print)) (literal 1))
+                       (call (var (external print)) (literal 2)))
+                (literal nil))))
+  "when expansion mismatch")
+
+(v2-expand-check
+  (equal? (v2-expand-dump
+            "(cond ((= x 1) 10) ((= x 2) 20) (else 30))")
+          '((if (call (var (external =)) (var (external x)) (literal 1))
+                (literal 10)
+                (if (call (var (external =))
+                          (var (external x))
+                          (literal 2))
+                    (literal 20)
+                    (literal 30)))))
+  "cond expansion mismatch")
+
+(v2-expand-check
+  (equal? (v2-expand-dump
+            "`(a ,b ,@c)")
+          '((call (var (external cons))
+                  (quote a)
+                  (call (var (external cons))
+                        (var (external b))
+                        (call (var (external append))
+                              (var (external c))
+                              (literal nil))))))
+  "quasiquote expansion mismatch")
+
+; and / or one-argument and zero-argument forms are exact.
+(v2-expand-check
+  (equal? (v2-expand-dump "(and)") '((literal #t)))
+  "empty and expansion mismatch")
+(v2-expand-check
+  (equal? (v2-expand-dump "(and a)") '((var (external a))))
+  "single and expansion mismatch")
+(v2-expand-check
+  (equal? (v2-expand-dump "(or)") '((literal nil)))
+  "empty or expansion mismatch")
+(v2-expand-check
+  (equal? (v2-expand-dump "(or a)") '((var (external a))))
+  "single or expansion mismatch")
+(v2-expand-check
+  (and (equal? (car (car (v2-expand-dump "(and a b)"))) 'call)
+       (equal? (car (car (v2-expand-dump "(or a b)"))) 'call))
+  "multi-argument and/or did not expand to temporary-binding calls")
+
+; letrec uses a lambda frame + initialization set!s.
+(define letrec-ast
+  (car (v2-expand-run
+          "(letrec ((f (lambda (n) (if (= n 0) 0 (+ n (f (- n 1))))))) (f 3))")))
+(v2-expand-check (equal? (v2-ast-kind letrec-ast) 'call)
+                 "letrec did not expand to call")
+
+; Expansion preserves source spans on generated forms.
+(define expanded-span (v2-expand-result "(when x (print 1))"))
+(v2-expand-check
+  (equal? (v2-node-span (car (nth 1 expanded-span)))
+          '(0 18 1 1 1 19))
+  "expanded form did not preserve source span")
+
+; Expansion errors are structured.
+(define bad-let (v2-expand-result "(let ((x)) x)"))
+(v2-expand-check (not (nth 0 bad-let)) "malformed let was accepted")
+(v2-expand-check (equal? (nth 2 bad-let) "expand")
+                 "malformed let error kind mismatch")
+(v2-expand-check (= (nth 4 bad-let) 1)
+                 "malformed let error line mismatch")
+
+(define macro-error (v2-expand-result
+                      "(define-syntax m (syntax-rules () ((_) 1)))"))
+(v2-expand-check (not (nth 0 macro-error))
+                 "unsupported macro definition was accepted")
+(v2-expand-check (equal? (nth 2 macro-error) "expand")
+                 "macro error kind mismatch")
+
+(define unquote-error (v2-expand-result ",x"))
+(v2-expand-check (not (nth 0 unquote-error))
+                 "unquote outside quasiquote was accepted")
+(v2-expand-check (equal? (nth 2 unquote-error) "expand")
+                 "unquote error kind mismatch")
+
+(define nested-qq-error (v2-expand-result "``x"))
+(v2-expand-check (not (nth 0 nested-qq-error))
+                 "nested quasiquote was accepted")
+(v2-expand-check (equal? (nth 2 nested-qq-error) "expand")
+                 "nested quasiquote error kind mismatch")
+
+(define named-expand-error
+  (v2-expand-result-named "(let ((x)) x)" "bad.real"))
+(v2-expand-check (not (nth 0 named-expand-error))
+                 "named expand error was accepted")
+(v2-expand-check (equal? (nth 3 named-expand-error) "bad.real")
+                 "expand error file was wrong")
+
+(define (update) nil)

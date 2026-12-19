@@ -1,0 +1,489 @@
+; REAL compiler v2 syntax expander.
+;
+; Expands derived forms and quasiquote at the spanned syntax-node level before
+; core AST lowering. Macro definitions (syntax-rules/procedural) will plug into
+; this pass next; for now unsupported macro forms produce structured expand
+; errors.
+
+(define (v2-expand-fail message source file)
+  (throw 'v2-expand-error
+         (list message
+               (v2-node-line source)
+               (v2-node-column source)
+               (v2-node-start source)
+               file)))
+
+(define (v2-expand-node-copy kind data source)
+  (list 'v2-node kind data
+        (v2-node-start source)
+        (v2-node-end source)
+        (v2-node-line source)
+        (v2-node-column source)
+        (v2-node-end-line source)
+        (v2-node-end-column source)))
+
+(define (v2-expand-atom datum source)
+  (v2-expand-node-copy 'atom datum source))
+
+(define (v2-expand-list items tail source)
+  (v2-expand-node-copy 'list (cons items tail) source))
+
+(define (v2-expand-call name args source)
+  (v2-expand-list (cons (v2-expand-atom name source) args) nil source))
+
+(define (v2-expand-symbol-node? node)
+  (and (v2-node-atom? node) (symbol? (v2-node-data node))))
+
+(define (v2-expand-list-items node file)
+  (if (not (v2-node-list? node))
+      (v2-expand-fail "expected a list syntax node" node file)
+      (let ((data (v2-node-data node)))
+        (if (null? (cdr data))
+            (car data)
+            (v2-expand-fail "dotted list is not valid expression syntax"
+                            node file)))))
+
+(define (v2-expand-map-nodes-loop nodes file depth acc)
+  (if (null? nodes)
+      (reverse acc)
+      (v2-expand-map-nodes-loop (cdr nodes) file depth
+        (cons (v2-expand-node (car nodes) file depth) acc))))
+
+(define (v2-expand-map-nodes nodes file depth)
+  (v2-expand-map-nodes-loop nodes file depth nil))
+
+(define (v2-expand-begin body source)
+  (cond
+    ((null? body) (v2-expand-atom nil source))
+    ((null? (cdr body)) (car body))
+    (else (v2-expand-call 'begin body source))))
+
+(define (v2-expand-temp-call param body arg source)
+  ; ((lambda (param) body) arg)
+  (let* ((params-node (v2-expand-list (list param) nil source))
+        (lambda-node (v2-expand-list
+                       (list (v2-expand-atom 'lambda source)
+                             params-node
+                             body)
+                       nil source)))
+    (v2-expand-list (list lambda-node arg) nil source)))
+
+; --------------------------------------------------------------- quasiquote
+
+(define (v2-expand-unquote-node node)
+  (let ((kind (v2-node-kind node)))
+    (cond
+      ((equal? kind 'unquote)
+       (list 'unquote (v2-node-data node)))
+      ((equal? kind 'unquote-splicing)
+       (list 'unquote-splicing (v2-node-data node)))
+      ((equal? kind 'list)
+       (let ((data (v2-node-data node)))
+         (if (null? (cdr data))
+             (let ((items (car data)))
+               (if (and (pair? items) (null? (cdr items))
+                        (v2-expand-symbol-node? (car items)))
+                   (let ((name (v2-node-data (car items))))
+                     (if (equal? name 'unquote)
+                         (list 'unquote (nth 1 items))
+                         (if (equal? name 'unquote-splicing)
+                             (list 'unquote-splicing (nth 1 items))
+                             nil)))
+                   nil))
+             nil)))
+      (else nil))))
+
+(define (v2-expand-qq node depth file)
+  (let ((kind (v2-node-kind node)))
+    (cond
+      ((equal? kind 'quasiquote)
+       (v2-expand-fail "nested quasiquote is not supported yet" node file))
+      ((equal? kind 'unquote)
+       (if (= depth 1)
+           (v2-node-data node)
+           (v2-expand-fail "nested unquote is not supported yet" node file)))
+      ((equal? kind 'unquote-splicing)
+       (v2-expand-fail "unquote-splicing outside quasiquote list" node file))
+      ((equal? kind 'list)
+       (v2-expand-qq-list node file))
+      ((equal? kind 'atom)
+       (v2-expand-call 'quote (list node) node))
+      ((equal? kind 'quote)
+       (v2-expand-call 'quote (list node) node))
+      (else
+       (v2-expand-fail "unsupported quasiquote node" node file)))))
+
+(define (v2-expand-qq-collect-items items source file)
+  ; Return a list of (splicing? . node) entries in order.
+  (if (null? items)
+      nil
+      (let ((item (car items)))
+        (let ((unquote (v2-expand-unquote-node item)))
+          (cond
+            ((and unquote (equal? (car unquote) 'unquote))
+             (cons (list #f (nth 1 unquote))
+                   (v2-expand-qq-collect-items (cdr items) source file)))
+            ((and unquote (equal? (car unquote) 'unquote-splicing))
+             (cons (list #t (nth 1 unquote))
+                   (v2-expand-qq-collect-items (cdr items) source file)))
+            (else
+             (cons (list #f (v2-expand-qq item 1 file))
+                   (v2-expand-qq-collect-items (cdr items) source file))))))))
+
+(define (v2-expand-qq-build entries tail source)
+  (if (null? entries)
+      tail
+      (let ((entry (car entries)))
+        (if (nth 0 entry)
+            (v2-expand-call 'append
+              (list (nth 1 entry)
+                    (v2-expand-qq-build (cdr entries) tail source))
+              source)
+            (v2-expand-call 'cons
+              (list (nth 1 entry)
+                    (v2-expand-qq-build (cdr entries) tail source))
+              source)))))
+
+(define (v2-expand-qq-list node file)
+  (let ((items (v2-expand-list-items node file))
+        (data (v2-node-data node)))
+    (let* ((tail-node (cdr data))
+           (tail-expr
+             (if (null? tail-node)
+                 (v2-expand-atom nil node)
+                 (v2-expand-qq tail-node 1 file)))
+           (entries (v2-expand-qq-collect-items items node file)))
+      (v2-expand-qq-build entries tail-expr node))))
+
+; ------------------------------------------------------------- derived forms
+
+(define (v2-expand-cond-clauses clauses source file)
+  (if (null? clauses)
+      (v2-expand-atom nil source)
+      (let ((clause (car clauses)))
+        (if (not (v2-node-list? clause))
+            (v2-expand-fail "cond clause must be a list" clause file)
+            (let ((parts (v2-expand-list-items clause file)))
+              (if (null? parts)
+                  (v2-expand-fail "cond clause is empty" clause file)
+                  (let ((test (car parts))
+                        (body (cdr parts)))
+                    (if (and (v2-expand-symbol-node? test)
+                             (equal? (v2-node-data test) 'else))
+                        (v2-expand-begin body clause)
+                        (let ((rest (v2-expand-cond-clauses
+                                      (cdr clauses) clause file)))
+                          (if (null? body)
+                              (let ((tmp (v2-expand-atom
+                                           (gensym "v2_cond_") clause)))
+                                (v2-expand-temp-call
+                                  tmp
+                                  (v2-expand-call 'if
+                                    (list tmp tmp rest) clause)
+                                  test clause))
+                              (v2-expand-call 'if
+                                (list test
+                                      (v2-expand-begin body clause)
+                                      rest)
+                                clause)))))))))))
+
+(define (v2-expand-and args source file)
+  (cond
+    ((null? args) (v2-expand-atom #t source))
+    ((null? (cdr args)) (car args))
+    (else
+     (let ((tmp (v2-expand-atom (gensym "v2_and_") source)))
+       (v2-expand-temp-call
+         tmp
+         (v2-expand-call 'if
+           (list tmp
+                 (v2-expand-and (cdr args) source file)
+                 tmp)
+           source)
+         (car args) source)))))
+
+(define (v2-expand-or args source file)
+  (cond
+    ((null? args) (v2-expand-atom nil source))
+    ((null? (cdr args)) (car args))
+    (else
+     (let ((tmp (v2-expand-atom (gensym "v2_or_") source)))
+       (v2-expand-temp-call
+         tmp
+         (v2-expand-call 'if
+           (list tmp tmp (v2-expand-or (cdr args) source file))
+           source)
+         (car args) source)))))
+
+(define (v2-expand-when node items file negative?)
+  (if (< (length items) 2)
+      (v2-expand-fail "when/unless expects a test" node file)
+      (let ((test (nth 1 items))
+            (body (cdr (cdr items))))
+        (v2-expand-call 'if
+          (list test
+                (if negative?
+                    (v2-expand-atom nil node)
+                    (v2-expand-begin body node))
+                (if negative?
+                    (v2-expand-begin body node)
+                    (v2-expand-atom nil node)))
+          node))))
+
+(define (v2-expand-binding-parts binding file)
+  (if (not (v2-node-list? binding))
+      (v2-expand-fail "let binding must be (name expression)" binding file)
+      (let ((parts (v2-expand-list-items binding file)))
+        (if (not (= (length parts) 2))
+            (v2-expand-fail "let binding must be (name expression)" binding file)
+            (if (not (v2-expand-symbol-node? (car parts)))
+                (v2-expand-fail "let binding name must be a symbol" binding file)
+                parts)))))
+
+(define (v2-expand-let-bindings bindings file)
+  (if (null? bindings)
+      nil
+      (let ((parts (v2-expand-binding-parts (car bindings) file)))
+        (cons (car parts)
+              (v2-expand-let-bindings (cdr bindings) file)))))
+
+(define (v2-expand-let-inits bindings file)
+  (if (null? bindings)
+      nil
+      (let ((parts (v2-expand-binding-parts (car bindings) file)))
+        (cons (nth 1 parts)
+              (v2-expand-let-inits (cdr bindings) file)))))
+
+(define (v2-expand-let node items file)
+  (if (< (length items) 3)
+      (v2-expand-fail "let expects bindings and body" node file)
+      (if (not (v2-node-list? (nth 1 items)))
+          (v2-expand-fail "let bindings must be a list" node file)
+          (let* ((bindings (v2-expand-list-items (nth 1 items) file))
+                 (params (v2-expand-let-bindings bindings file))
+                 (inits (v2-expand-let-inits bindings file))
+                 (body (cdr (cdr items)))
+                 (params-node (v2-expand-list params nil node))
+                 (lambda-node (v2-expand-list
+                                (cons (v2-expand-atom 'lambda node)
+                                      (cons params-node body))
+                                nil node)))
+            (v2-expand-list (cons lambda-node inits) nil node)))))
+
+(define (v2-expand-let*-build node bindings body file)
+  (cond
+    ((null? bindings) (v2-expand-begin body node))
+    (else
+     (let* ((binding (car bindings))
+            (parts (v2-expand-binding-parts binding file))
+            (name (car parts))
+            (init (nth 1 parts))
+            (params-node (v2-expand-list (list name) nil node))
+            (inner-body (if (null? (cdr bindings))
+                            body
+                            (list (v2-expand-let*-build
+                                    node (cdr bindings) body file)))))
+       (let ((lambda-node (v2-expand-list
+                            (cons (v2-expand-atom 'lambda node)
+                                  (cons params-node inner-body))
+                            nil node)))
+         (v2-expand-list (list lambda-node init) nil node))))))
+
+(define (v2-expand-let* node items file)
+  (if (< (length items) 3)
+      (v2-expand-fail "let* expects bindings and body" node file)
+      (if (not (v2-node-list? (nth 1 items)))
+          (v2-expand-fail "let* bindings must be a list" node file)
+          (v2-expand-let*-build node
+                                (v2-expand-list-items (nth 1 items) file)
+                                (cdr (cdr items)) file))))
+
+(define (v2-expand-letrec-build node bindings body file)
+  (if (null? bindings)
+      (v2-expand-begin body node)
+      (let* ((params (v2-expand-let-bindings bindings file))
+             (inits (v2-expand-let-inits bindings file))
+             (count (length bindings))
+             (set-forms (v2-expand-letrec-set-forms params inits node))
+             (params-node (v2-expand-list params nil node))
+             (body-node (v2-expand-begin (append set-forms body) node))
+             (lambda-node
+               (v2-expand-list
+                 (list (v2-expand-atom 'lambda node)
+                       params-node
+                       body-node)
+                 nil node))
+             (nils (v2-expand-nils count node)))
+        (v2-expand-list (cons lambda-node nils) nil node))))
+
+(define (v2-expand-letrec-set-forms names inits source)
+  (if (null? names)
+      nil
+      (cons (v2-expand-call 'set!
+              (list (car names) (car inits)) source)
+            (v2-expand-letrec-set-forms (cdr names) (cdr inits) source))))
+
+(define (v2-expand-nils count source)
+  (if (<= count 0)
+      nil
+      (cons (v2-expand-atom nil source)
+            (v2-expand-nils (- count 1) source))))
+
+(define (v2-expand-letrec node items file)
+  (if (< (length items) 3)
+      (v2-expand-fail "letrec expects bindings and body" node file)
+      (if (not (v2-node-list? (nth 1 items)))
+          (v2-expand-fail "letrec bindings must be a list" node file)
+          (v2-expand-letrec-build node
+                                   (v2-expand-list-items (nth 1 items) file)
+                           (cdr (cdr items)) file))))
+
+; ------------------------------------------------------------------ expander
+
+(define (v2-expand-form-items name node items file depth)
+  (cond
+    ((equal? name 'quote) node)
+    ((equal? name 'quasiquote)
+     (if (not (= (length items) 2))
+         (v2-expand-fail "quasiquote expects one template" node file)
+         (v2-expand-node (v2-expand-qq (nth 1 items) 1 file)
+                         file (+ depth 1))))
+    ((or (equal? name 'unquote) (equal? name 'unquote-splicing))
+     (v2-expand-fail "unquote outside quasiquote" node file))
+    ((or (equal? name 'define-syntax)
+         (equal? name 'define-macro)
+         (equal? name 'defmacro))
+     (v2-expand-fail "macro definitions are not supported by the v2 expander yet"
+                     node file))
+    ((equal? name 'cond)
+     (v2-expand-node
+       (v2-expand-cond-clauses (cdr items) node file)
+       file (+ depth 1)))
+    ((equal? name 'and)
+     (v2-expand-node
+       (v2-expand-and (cdr items) node file)
+       file (+ depth 1)))
+    ((equal? name 'or)
+     (v2-expand-node
+       (v2-expand-or (cdr items) node file)
+       file (+ depth 1)))
+    ((equal? name 'when)
+     (v2-expand-node (v2-expand-when node items file #f)
+                     file (+ depth 1)))
+    ((equal? name 'unless)
+     (v2-expand-node (v2-expand-when node items file #t)
+                     file (+ depth 1)))
+    ((equal? name 'let)
+     (v2-expand-node (v2-expand-let node items file)
+                     file (+ depth 1)))
+    ((equal? name 'let*)
+     (v2-expand-node (v2-expand-let* node items file)
+                     file (+ depth 1)))
+    ((equal? name 'letrec)
+     (v2-expand-node (v2-expand-letrec node items file)
+                     file (+ depth 1)))
+    ((equal? name 'lambda)
+     (if (< (length items) 3)
+         node
+         (v2-expand-list
+           (append (list (car items) (nth 1 items))
+                   (v2-expand-map-nodes (cdr (cdr items)) file depth))
+           nil node)))
+    ((equal? name 'if)
+     (if (< (length items) 3)
+         node
+         (v2-expand-list
+           (cons (car items)
+                 (v2-expand-map-nodes (cdr items) file depth))
+           nil node)))
+    ((equal? name 'begin)
+     (v2-expand-list
+       (cons (car items)
+             (v2-expand-map-nodes (cdr items) file depth))
+       nil node))
+    ((equal? name 'set!)
+     (if (< (length items) 3)
+         node
+         (v2-expand-list
+           (list (car items)
+                 (nth 1 items)
+                 (v2-expand-node (nth 2 items) file depth))
+           nil node)))
+    ((or (equal? name 'define) (equal? name 'define-persistent))
+     (if (< (length items) 3)
+         node
+         (v2-expand-list
+           (append (list (car items) (nth 1 items))
+                   (v2-expand-map-nodes (cdr (cdr items)) file depth))
+           nil node)))
+    (else
+     (v2-expand-list
+       (v2-expand-map-nodes items file depth)
+       nil node))))
+
+(define (v2-expand-node node file depth)
+  (if (> depth 500)
+      (v2-expand-fail "expansion recursion limit exceeded" node file)
+      (if (not (v2-node? node))
+          (v2-expand-fail "expected a syntax node" node file)
+          (let ((kind (v2-node-kind node)))
+            (cond
+              ((equal? kind 'atom) node)
+              ((equal? kind 'quote) node)
+              ((equal? kind 'quasiquote)
+               (v2-expand-node (v2-expand-qq (v2-node-data node) 1 file)
+                               file (+ depth 1)))
+              ((or (equal? kind 'unquote) (equal? kind 'unquote-splicing))
+               (v2-expand-fail "unquote outside quasiquote" node file))
+              ((equal? kind 'list)
+               (let ((items (v2-expand-list-items node file)))
+                 (if (null? items)
+                     node
+                     (if (v2-expand-symbol-node? (car items))
+                         (v2-expand-form-items
+                           (v2-node-data (car items)) node items file depth)
+                         (v2-expand-list
+                           (v2-expand-map-nodes items file depth)
+                           nil node)))))
+              (else
+               (v2-expand-fail "unsupported syntax node kind" node file)))))))
+
+(define (v2-expand-program-list-loop nodes file acc)
+  (if (null? nodes)
+      (reverse acc)
+      (v2-expand-program-list-loop (cdr nodes) file
+        (cons (v2-expand-node (car nodes) file 0) acc))))
+
+(define (v2-expand-program-list nodes file)
+  (v2-expand-program-list-loop nodes file nil))
+
+(define (v2-expand-syntax-list-result nodes file)
+  (let ((caught
+          (catch-result 'v2-expand-error
+            (lambda ()
+              (v2-expand-program-list nodes file)))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (let ((info (nth 1 caught)))
+          (list #f
+                (nth 0 info)
+                "expand"
+                (nth 4 info)
+                (nth 1 info)
+                (nth 2 info)
+                (nth 3 info))))))
+
+(define (v2-expand-result-named text file)
+  (let ((read (v2r-read-all-result-named text file)))
+    (if (nth 0 read)
+        (v2-expand-syntax-list-result (nth 1 read) file)
+        read)))
+
+(define (v2-expand-result text)
+  (v2-expand-result-named text ""))
+
+(define (v2-expand text)
+  (let ((result (v2-expand-result text)))
+    (if (nth 0 result)
+        (nth 1 result)
+        (error (nth 1 result)))))
