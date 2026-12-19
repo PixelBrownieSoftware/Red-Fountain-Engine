@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 256
-#define RVM_VERSION 10
+#define RVM_VERSION 11
 
 enum {
     RVM_OP_HALT = 0,
@@ -84,6 +84,8 @@ enum {
     RVM_OP_TAILCALL = 71,
     RVM_OP_TAILCALLR = 72,
     RVM_OP_HOSTCALL = 73,
+    RVM_OP_SETARGC = 74,
+    RVM_OP_RESTLIST = 75,
 };
 
 typedef struct {
@@ -137,6 +139,7 @@ typedef struct {
     bool error;
     bool print_stdout;
     lisp_env *host_env;
+    unsigned argc;
     char error_message[256];
 } VmMachine;
 
@@ -526,6 +529,7 @@ static void vm_machine_release_state(VmMachine *m) {
     m->error_message[0] = '\0';
     m->print_stdout = false;
     m->host_env = NULL;
+    m->argc = 0;
     for (size_t i = 0; i < RVM_REGISTER_COUNT; i++) m->registers[i] = lisp_nil();
     for (size_t i = 0; i < RVM_MEMORY_SIZE; i++) m->memory[i] = lisp_nil();
 }
@@ -898,8 +902,10 @@ static bool vm_step(VmMachine *m) {
                     vm_set_value(&m->registers[i - 1], value);
                     lisp_release(&value);
                 }
-                if (vm_tail_drop_frame(m)) m->ip = target;
-                else ok = false;
+                if (vm_tail_drop_frame(m)) {
+                    m->argc = argc;
+                    m->ip = target;
+                } else ok = false;
             }
         }
     } else if (op == RVM_OP_TAILCALLR) {
@@ -940,8 +946,10 @@ static bool vm_step(VmMachine *m) {
                 lisp_value *popped = m->data_stack.values[--m->data_stack.count];
                 m->data_stack.values[m->data_stack.count] = lisp_nil();
                 if (popped && popped->type != LISP_NIL) lisp_release(&popped);
-                if (vm_tail_drop_frame(m)) m->ip = target;
-                else ok = false;
+                if (vm_tail_drop_frame(m)) {
+                    m->argc = argc;
+                    m->ip = target;
+                } else ok = false;
             }
         }
     } else if (op == RVM_OP_RET) {
@@ -1457,6 +1465,30 @@ static bool vm_step(VmMachine *m) {
             lisp_gc_resume();
             vm_set_value(&m->registers[a], forms ? forms : lisp_nil());
             if (forms && forms->type != LISP_NIL) lisp_release(&forms);
+        }
+    } else if (op == RVM_OP_SETARGC) {
+        if (a > RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: setargc argument count out of range");
+            ok = false;
+        } else {
+            m->argc = a;
+        }
+    } else if (op == RVM_OP_RESTLIST) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
+            ok = false;
+        } else if (b > m->argc) {
+            vm_set_error(m, "rvm: restlist start exceeds argument count");
+            ok = false;
+        } else {
+            lisp_value *result = lisp_nil();
+            for (unsigned i = m->argc; i > b; i--) {
+                lisp_value *node = lisp_cons(m->registers[i - 1], result);
+                lisp_release(&result);
+                result = node;
+            }
+            vm_set_value(&m->registers[a], result);
+            if (result && result->type != LISP_NIL) lisp_release(&result);
         }
     } else if (op == RVM_OP_HOSTCALL) {
         unsigned argc = a;

@@ -39,6 +39,15 @@
       }
     },
     {
+      "name": "linux-headless-release",
+      "displayName": "Linux Headless Release (no SDL)",
+      "inherits": "linux-headless",
+      "binaryDir": "${sourceDir}/build/linux-headless-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
       "name": "macos-debug",
       "displayName": "macOS Debug",
       "generator": "Unix Makefiles",
@@ -101,6 +110,10 @@
       "configurePreset": "linux-headless"
     },
     {
+      "name": "linux-headless-release",
+      "configurePreset": "linux-headless-release"
+    },
+    {
       "name": "macos-debug",
       "configurePreset": "macos-debug"
     },
@@ -128,6 +141,13 @@
     {
       "name": "linux-headless",
       "configurePreset": "linux-headless",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-headless-release",
+      "configurePreset": "linux-headless-release",
       "output": {
         "outputOnFailure": true
       }

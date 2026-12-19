@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 10) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 11) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -426,6 +426,28 @@
 (rvasm-test-check
   (equal? (rvm-run-silent (rvasm-assemble tailcallr-program)) (list 42))
   "tailcallr opcode produced wrong output")
+
+; Argument count and rest-list opcodes support variadic compiled functions.
+(define restlist-program
+  (list 'asm
+    (list 'lda 'r0 10)
+    (list 'lda 'r1 20)
+    (list 'lda 'r2 30)
+    (list 'setargc 3)
+    (list 'call 'rest-count)
+    (list 'print 'r0)
+    (list 'halt)
+    (list 'label 'rest-count)
+    (list 'enter 1)
+    (list 'restlist 'r0 0)
+    (list 'stl 0 'r0)
+    (list 'ldl 'r0 0)
+    (list 'length 'r0 'r0)
+    (list 'leave)
+    (list 'ret)))
+(rvasm-test-check
+  (equal? (rvm-run-silent (rvasm-assemble restlist-program)) (list 3))
+  "restlist/setargc opcodes produced wrong output")
 
 ; Duplicate labels must fail at assembly time.
 (let ((bad-label

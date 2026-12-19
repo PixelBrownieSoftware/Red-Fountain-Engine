@@ -777,8 +777,58 @@
   (rxc-compile-project "tests/fixtures/compiler-world/manifest.real"))
 (rxc-test-check
   (equal? (rvm-run-silent (rvasm-assemble compiled-project))
-          (list 42 5050 5))
+          (list 42 5050 5 8))
   "Manifest project compilation produced wrong output")
+
+; Batch 1 language features: destructuring parameters, &rest, letrec*.
+(define batch1-program
+  (rxc-compile-program
+    '((define (f a (b c) &rest xs) (list a b c xs))
+      (define (g &rest xs) (length xs))
+      (define h (lambda ((a b) &rest r) (list a b r)))
+      (define (sum-rest a b &rest xs) (+ a b (length xs)))
+      (define (loop n &rest acc)
+        (if (= n 0)
+            (car acc)
+            (loop (- n 1) (+ (car acc) n))))
+      (define (make-pair (a b))
+        (lambda () (+ a b)))
+      (define (outer x)
+        (let ((v (* x 2)))
+          (+ v v v v (sum-rest 1 2 x x x) v v v v)))
+      (define (letrec-star-test x)
+        (letrec* ((a (+ x 1))
+                  (b (+ a 2)))
+          b))
+      (print (f 1 (list 2 3) 4 5))
+      (print (g 1 2 3))
+      (print (h (list 7 8) 9 10))
+      (print (sum-rest 1 2 3 4 5))
+      (print (loop 10000 0))
+      (print ((make-pair (list 3 4))))
+      (print (outer 5))
+      (print (letrec-star-test 10)))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble batch1-program))
+          (list (list 1 2 3 (list 4 5)) 3 (list 7 8 (list 9 10))
+                6 50005000 7 86 13))
+  "Batch 1 language features produced wrong output")
+
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f a &rest r) r)
+                        (print (f)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Variadic call with too few arguments was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f (a a)) a)
+                        (print (f (list 1 2))))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Duplicate destructuring parameter was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f &rest) 1)
+                        (print (f)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Malformed &rest parameter was accepted"))
 
 ; Malformed macros must fail at compile time.
 (let ((bad (try-eval '(rxc-compile-program

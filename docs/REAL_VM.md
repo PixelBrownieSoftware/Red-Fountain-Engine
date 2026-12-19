@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 10)
+  (version 11)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -101,14 +101,17 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 71 | `(tailcall label argc)` | `a=argc`, next word target | pop args into `r0`.., drop frame, jump to label |
 | 72 | `(tailcallr argc)` | `a=argc` | pop args and closure, replace frame/closure, tail-jump |
 | 73 | `(hostcall name argc)` | `a=argc`, `b:c=const` | call host binding with `r0`..`rN-1` args, result `r0` |
+| 74 | `(setargc argc)` | `a=argc` | set current call argument count for `call`/`callr` |
+| 75 | `(restlist Rd start)` | `a=Rd`, `b=start` | build list from argument registers `rStart`..`r(argc-1)` into Rd |
 
 Bytecode version 2 added `bt`; version 3 added cells, closures and indirect
 closure calls; version 4 added `eq`/`equal`; version 5 added strings/lists
 operations; version 6 added runtime meta operations; version 7 added UTF-8 and
 predicate helpers; version 8 added unary numeric math ops; version 9 added
 file/source reading for the self-hosting bootstrap driver; version 10 added
-direct/indirect tail calls and the host-call bridge. Older binaries reject new
-bytecode cleanly as an unsupported version. After rebuilding the C
+direct/indirect tail calls and the host-call bridge; version 11 added argument
+count/rest-list support for variadic compiled functions. Older binaries reject
+new bytecode cleanly as an unsupported version. After rebuilding the C
 VM, close and relaunch any running launcher/game process — hot reload replaces
 REAL files, not the running C VM.
 
@@ -308,8 +311,14 @@ function-local `define`s and `let`/`let*` bindings use `enter`/`stl`/`ldl`/
 closures use mutable cells (`box`/`unbox`/`cellset`); in non-capturing functions
 hot local slots are promoted to VM registers by the register allocator and the
 rest spill to frame slots. `let` evaluates its initializers in the outer scope;
-`let*` evaluates them sequentially. Inner bindings shadow outer locals and
-globals.
+`let*` evaluates them sequentially; `letrec` and `letrec*` pre-box bindings and
+initialize them sequentially. Inner bindings shadow outer locals and globals.
+Function/lambda parameters support nested destructuring patterns like
+`((a b) c)` and a final `&rest rest` parameter. Destructuring and rest-list
+binding are lowered into frame prologue code; calls set the argument count via
+`setargc`/`tailcall`, and variadic prologues build rest lists with `restlist`.
+Variadic functions keep locals in frame slots to avoid clobbering incoming
+argument registers.
 
 Procedural macros are collected from top-level `define-macro`/`defmacro`
 definitions and expanded before compilation. Macro parameters support
@@ -439,8 +448,10 @@ adjacent operations, full direct/indirect tail-call lowering with constant-depth
 recursion, a host-call binding bridge with top-level `declare-host`
 declarations, and multi-file compilation via
 `rxc-compile-files` (reads and combines source files in order) plus
-manifest-aware `rxc-compile-project` (reads `manifest.real` `files`/`entry`
-paths relative to the manifest directory and compiles them in order). `tests/real_selfhost_test.real` compiles the
+manifest-aware `rxc-compile-project` (prepends the standard
+`examples/lib/prelude.real`, reads `manifest.real` `files`/`entry` paths
+relative to the manifest directory and compiles them in order). Parameter
+destructuring, `&rest`, and `letrec*` are covered by compiler tests. `tests/real_selfhost_test.real` compiles the
 compiler with itself (stage-1 bytecode), compares stage-1 output to stage-0,
 executes stage-1-compiled simple and recursive programs, and additionally
 compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
@@ -448,9 +459,9 @@ self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
 resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
-future compiler work is explicit loop syntax/induction optimizations,
-launcher/runtime cutover to compiled projects, broader compiled engine/API
-coverage, cross-block constant propagation, richer diagnostics and further
-VM/runtime performance tuning.
+future compiler work is values/condition runtime features, explicit loop
+syntax/induction optimizations, launcher/runtime cutover to compiled projects,
+broader compiled engine/API coverage, cross-block constant propagation, richer
+diagnostics and further VM/runtime performance tuning.
 Keep opcode numbers and encoding versioned; add instructions only when
 exercised by tests.
