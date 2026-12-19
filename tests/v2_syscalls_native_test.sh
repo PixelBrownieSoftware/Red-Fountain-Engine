@@ -21,6 +21,15 @@ printf 'alpha from fixture\nbeta line\n' >"$dir/input.txt"
 printf 'stale output that must be truncated completely\n' >"$dir/output.txt"
 
 cat >"$dir/program.real" <<'EOF'
+(if (not (equal? (append '(1 2) '(3 4)) '(1 2 3 4))) (exit 9))
+(if (not (equal? (reverse '(1 2 3)) '(3 2 1))) (exit 10))
+(if (not (equal? (map (lambda (x) (+ x 1)) '(1 2 3)) '(2 3 4))) (exit 11))
+(if (not (equal? (write-to-string -45) "-45")) (exit 12))
+(if (not (= (string->number "123") 123)) (exit 13))
+(if (not (equal? (nth 1 (catch-result 'x (lambda () (throw 'x 7)))) 7)) (exit 14))
+(if (not (equal? (nth 1 (catch-result 'x (lambda () 5))) 5)) (exit 15))
+(if (not (= (car (catch-result 'x (lambda () 5))) #t)) (exit 16))
+(if (< (heap-used) 1) (exit 17))
 (define g 10)
 (define (bump-g) (set! g (+ g 1)) g)
 (set! g 20)

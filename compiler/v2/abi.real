@@ -112,7 +112,7 @@
   (+ v2-abi-symbol-bytes-offset byte-length 1))
 
 ; Native runtime limits / Linux x86-64 syscall constants.
-(define v2-abi-heap-size 4194304)
+(define v2-abi-heap-size 33554432) ; 32 MiB stage-1 no-GC bump heap
 (define v2-abi-max-argv 256)
 (define v2-abi-max-file-size 1048576)
 

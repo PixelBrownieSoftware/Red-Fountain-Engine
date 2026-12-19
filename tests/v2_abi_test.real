@@ -59,7 +59,7 @@
 (v2-abi-check (equal? (v2-abi-string-size 0) 17)
               "empty string object size mismatch")
 
-(v2-abi-check (equal? v2-abi-heap-size 4194304)
+(v2-abi-check (equal? v2-abi-heap-size 33554432)
               "heap size constant mismatch")
 (v2-abi-check (equal? v2-abi-max-argv 256)
               "max argv constant mismatch")

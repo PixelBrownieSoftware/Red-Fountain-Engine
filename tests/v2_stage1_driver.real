@@ -1,0 +1,30 @@
+; Stage-1 2b native CLI driver main.
+;
+; This file is appended after compiler/v2/{reader,core,resolve,ir,optimize}.real
+; when building the stage-1 native binary.  It reads argv[1] via args/file-read,
+; runs reader -> core -> resolve -> ir -> optimize, and prints a compact summary
+; plus final bump-heap usage (heap-used).
+(define cli (args))
+(define in-path (nth 1 cli))
+(define source-text (if (= (arg-count) 2) (file-read in-path) nil))
+(if (not (= (arg-count) 2))
+    (begin (print "USAGE") (exit 5))
+    (if (null? source-text)
+        (begin (print "IOERR") (exit 2))
+        (let ((read-result (v2r-read-all-result-named source-text in-path)))
+          (if (not (nth 0 read-result))
+              (begin (print "READERR") (exit 3))
+              (let ((core-result (v2-lower-syntax-list-result (nth 1 read-result) in-path)))
+                (if (not (nth 0 core-result))
+                    (begin (print "COREERR") (exit 4))
+                    (let ((resolve-result (v2-resolve-program-result (nth 1 core-result) in-path)))
+                      (if (not (nth 0 resolve-result))
+                          (begin (print "RESERR") (exit 5))
+                          (let ((anf-result (v2-anf-lower-result (nth 1 resolve-result) in-path)))
+                            (if (not (nth 0 anf-result))
+                                (begin (print "ANFERR") (exit 6))
+                                (let ((optimized (v2-optimize (nth 1 anf-result))))
+                                  (print "OK")
+                                  (print (length optimized))
+                                  (print (heap-used))
+                                  (exit 0))))))))))))

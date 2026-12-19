@@ -22,26 +22,35 @@
 
 (define v2-asm-current-line 0)
 (define v2-asm-section "text")
-(define v2-asm-text-rev nil)
+(define v2-asm-text-chunks nil)
+(define v2-asm-text-chunk "")
 (define v2-asm-text-len 0)
-(define v2-asm-data-rev nil)
+(define v2-asm-data-chunks nil)
+(define v2-asm-data-chunk "")
 (define v2-asm-data-len 0)
-(define v2-asm-rodata-rev nil)
+(define v2-asm-rodata-chunks nil)
+(define v2-asm-rodata-chunk "")
 (define v2-asm-rodata-len 0)
 (define v2-asm-bss-len 0)
+(define v2-asm-line-hex "")
 (define v2-asm-labels nil)
 (define v2-asm-fixups nil)
+(define v2-asm-chunk-hex-limit 512)
 
 (define (v2-asm-reset)
   (set! v2-asm-current-line 0)
   (set! v2-asm-section "text")
-  (set! v2-asm-text-rev nil)
+  (set! v2-asm-text-chunks nil)
+  (set! v2-asm-text-chunk "")
   (set! v2-asm-text-len 0)
-  (set! v2-asm-data-rev nil)
+  (set! v2-asm-data-chunks nil)
+  (set! v2-asm-data-chunk "")
   (set! v2-asm-data-len 0)
-  (set! v2-asm-rodata-rev nil)
+  (set! v2-asm-rodata-chunks nil)
+  (set! v2-asm-rodata-chunk "")
   (set! v2-asm-rodata-len 0)
   (set! v2-asm-bss-len 0)
+  (set! v2-asm-line-hex "")
   (set! v2-asm-labels nil)
   (set! v2-asm-fixups nil))
 
@@ -182,22 +191,98 @@
     ((equal? v2-asm-section "bss") v2-asm-bss-len)
     (else (v2-asm-fail "unknown assembler section" v2-asm-current-line))))
 
+(define v2-asm-hex-digits "0123456789abcdef")
+
+(define (v2-asm-hex-digit value)
+  (string-byte-slice v2-asm-hex-digits value (+ value 1)))
+
+(define (v2-asm-bytes->hex-loop bytes acc)
+  (if (null? bytes)
+      acc
+      (let ((byte (car bytes)))
+        (v2-asm-bytes->hex-loop
+          (cdr bytes)
+          (string-append acc
+                         (v2-asm-hex-digit (floor (/ byte 16)))
+                         (v2-asm-hex-digit (v2-asm-mod byte 16)))))))
+
+(define (v2-asm-bytes->hex bytes)
+  (v2-asm-bytes->hex-loop bytes ""))
+
+(define (v2-asm-hex-digit-value code)
+  (if (and (>= code 48) (<= code 57))
+      (- code 48)
+      (if (and (>= code 97) (<= code 102))
+          (- code 87)
+          (if (and (>= code 65) (<= code 70))
+              (- code 55)
+              (v2-asm-fail "bad hex digit in section buffer"
+                           v2-asm-current-line)))))
+
+(define (v2-asm-hex->bytes-loop text index length acc)
+  (if (>= index length)
+      (reverse acc)
+      (let* ((high (v2-asm-hex-digit-value (string-byte-code text index)))
+             (low (v2-asm-hex-digit-value (string-byte-code text (+ index 1))))
+             (byte (+ (* high 16) low)))
+        (v2-asm-hex->bytes-loop text (+ index 2) length (cons byte acc)))))
+
+(define (v2-asm-hex->bytes text)
+  (v2-asm-hex->bytes-loop text 0 (string-byte-length text) nil))
+
 (define (v2-asm-emit-bytes bytes)
-  (let ((count (length bytes))
-        (reversed (reverse bytes)))
+  (let ((count (length bytes)))
     (cond
       ((equal? v2-asm-section "text")
-       (set! v2-asm-text-rev (append reversed v2-asm-text-rev))
+       (set! v2-asm-line-hex
+             (string-append v2-asm-line-hex (v2-asm-bytes->hex bytes)))
        (set! v2-asm-text-len (+ v2-asm-text-len count)))
       ((equal? v2-asm-section "data")
-       (set! v2-asm-data-rev (append reversed v2-asm-data-rev))
+       (set! v2-asm-line-hex
+             (string-append v2-asm-line-hex (v2-asm-bytes->hex bytes)))
        (set! v2-asm-data-len (+ v2-asm-data-len count)))
       ((equal? v2-asm-section "rodata")
-       (set! v2-asm-rodata-rev (append reversed v2-asm-rodata-rev))
+       (set! v2-asm-line-hex
+             (string-append v2-asm-line-hex (v2-asm-bytes->hex bytes)))
        (set! v2-asm-rodata-len (+ v2-asm-rodata-len count)))
       ((equal? v2-asm-section "bss")
        (v2-asm-fail "cannot emit bytes into bss" v2-asm-current-line))
       (else (v2-asm-fail "unknown assembler section" v2-asm-current-line)))))
+
+(define (v2-asm-flush-line)
+  (if (> (string-byte-length v2-asm-line-hex) 0)
+      (begin
+        (cond
+          ((equal? v2-asm-section "text")
+           (set! v2-asm-text-chunk
+                 (string-append v2-asm-text-chunk v2-asm-line-hex))
+           (if (>= (string-byte-length v2-asm-text-chunk)
+                   v2-asm-chunk-hex-limit)
+               (begin
+                 (set! v2-asm-text-chunks
+                       (cons v2-asm-text-chunk v2-asm-text-chunks))
+                 (set! v2-asm-text-chunk ""))))
+          ((equal? v2-asm-section "data")
+           (set! v2-asm-data-chunk
+                 (string-append v2-asm-data-chunk v2-asm-line-hex))
+           (if (>= (string-byte-length v2-asm-data-chunk)
+                   v2-asm-chunk-hex-limit)
+               (begin
+                 (set! v2-asm-data-chunks
+                       (cons v2-asm-data-chunk v2-asm-data-chunks))
+                 (set! v2-asm-data-chunk ""))))
+          ((equal? v2-asm-section "rodata")
+           (set! v2-asm-rodata-chunk
+                 (string-append v2-asm-rodata-chunk v2-asm-line-hex))
+           (if (>= (string-byte-length v2-asm-rodata-chunk)
+                   v2-asm-chunk-hex-limit)
+               (begin
+                 (set! v2-asm-rodata-chunks
+                       (cons v2-asm-rodata-chunk v2-asm-rodata-chunks))
+                 (set! v2-asm-rodata-chunk ""))))
+          ((equal? v2-asm-section "bss") nil)
+          (else (v2-asm-fail "unknown assembler section" v2-asm-current-line)))
+        (set! v2-asm-line-hex ""))))
 
 (define (v2-asm-emit-u8 value)
   (v2-asm-emit-bytes (list (v2-asm-mod value 256))))
@@ -209,13 +294,9 @@
   (v2-asm-emit-bytes (v2-asm-le-bytes value 8)))
 
 (define (v2-asm-add-label name)
-  (if (not (null? (v2-asm-label-find name)))
-      (v2-asm-fail (string-append "duplicate label: " name)
-                   v2-asm-current-line)
-      (set! v2-asm-labels
-            (append v2-asm-labels
-                    (list (list name v2-asm-section
-                                (v2-asm-current-length)))))))
+  (set! v2-asm-labels
+        (cons (list name v2-asm-section (v2-asm-current-length))
+              v2-asm-labels)))
 
 (define (v2-asm-label-find name)
   (v2-asm-label-find-loop name v2-asm-labels))
@@ -495,7 +576,9 @@
         (v2-asm-next-line!)
         (let ((line (v2-asm-trim (car lines))))
           (if (> (string-byte-length line) 0)
-              (v2-asm-process-line line)))
+              (begin
+                (v2-asm-process-line line)
+                (v2-asm-flush-line))))
         (v2-asm-process-lines (cdr lines)))))
 
 (define (v2-asm-process-line line)
@@ -962,35 +1045,61 @@
 
 ; ------------------------------------------------------------------ public
 
+(define (v2-asm-hex-chunks->byte-lists chunks)
+  (if (null? chunks)
+      nil
+      (let ((bytes (v2-asm-hex->bytes (car chunks))))
+        (if (null? bytes)
+            (v2-asm-hex-chunks->byte-lists (cdr chunks))
+            (cons bytes (v2-asm-hex-chunks->byte-lists (cdr chunks)))))))
+
+(define (v2-asm-section-chunks->bytes chunks current)
+  (let* ((forward (reverse chunks))
+         (all-chunks (if (> (string-byte-length current) 0)
+                         (append forward (list current))
+                         forward))
+         (byte-lists (v2-asm-hex-chunks->byte-lists all-chunks)))
+    (if (null? byte-lists)
+        nil
+        (apply append byte-lists))))
+
 (define (v2-asm-build-image)
+  (v2-asm-flush-line)
   (list
     (list
-      (list "text" (reverse v2-asm-text-rev) v2-asm-text-len)
-      (list "data" (reverse v2-asm-data-rev) v2-asm-data-len)
-      (list "rodata" (reverse v2-asm-rodata-rev) v2-asm-rodata-len)
+      (list "text"
+            (v2-asm-section-chunks->bytes
+              v2-asm-text-chunks v2-asm-text-chunk)
+            v2-asm-text-len)
+      (list "data"
+            (v2-asm-section-chunks->bytes
+              v2-asm-data-chunks v2-asm-data-chunk)
+            v2-asm-data-len)
+      (list "rodata"
+            (v2-asm-section-chunks->bytes
+              v2-asm-rodata-chunks v2-asm-rodata-chunk)
+            v2-asm-rodata-len)
       (list "bss" nil v2-asm-bss-len))
-    v2-asm-labels
+    (reverse v2-asm-labels)
     (reverse v2-asm-fixups)))
 
 (define (v2-asm-assemble-result text file)
   (v2-asm-reset)
-  (let ((lines (string-split-lines text)))
-    (let ((caught
-            (catch-result 'v2-asm-error
-              (lambda ()
-                (v2-asm-process-lines lines)
-                (v2-asm-build-image)))))
-      (if (nth 0 caught)
-          (list #t (nth 1 caught))
-          (let ((info (nth 1 caught)))
-            (list #f
-                  (nth 0 info)
-                  "asm"
-                  (if (string? file) file "")
-                  (nth 1 info)
-                  0
-                  0))))))
-
+  (let ((caught
+          (catch-result 'v2-asm-error
+            (lambda ()
+              (v2-asm-process-lines (string-split-lines text))
+              (v2-asm-build-image)))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (let ((info (nth 1 caught)))
+          (list #f
+                (nth 0 info)
+                "asm"
+                (if (string? file) file "")
+                (nth 1 info)
+                0
+                0)))))
 (define (v2-asm-assemble text file)
   (let ((result (v2-asm-assemble-result text file)))
     (if (nth 0 result)

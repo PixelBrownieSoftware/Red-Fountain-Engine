@@ -1,0 +1,19 @@
+; Stage-1 verification helper: assemble V2_ASM and emit ELF64 bytes to V2_OUT
+; using the REAL-native x86_asm + elf64 writer (work runs in update).
+(load-file "compiler/v2/x86_asm.real")
+(load-file "compiler/v2/elf64.real")
+
+(define (update)
+  (let* ((asm-path (getenv "V2_ASM"))
+         (elf-path (getenv "V2_OUT"))
+         (asm (file-read asm-path)))
+    (if (null? asm) (begin (print "ERR asm read") (error "asm read")))
+    (let ((image (v2-asm-assemble-result asm asm-path)))
+      (if (not (nth 0 image))
+          (begin (print "ERR asm" image) (error "asm")))
+      (let ((elf (v2-elf64-emit-image-result (nth 1 image))))
+        (if (not (nth 0 elf))
+            (begin (print "ERR elf" elf) (error "elf")))
+        (if (not (v2-elf64-write-file elf-path (nth 1 elf)))
+            (error "write elf"))
+        (print "WROTE-ELF" (length (nth 1 elf)))))))

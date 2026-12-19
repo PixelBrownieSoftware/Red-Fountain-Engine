@@ -76,7 +76,7 @@
                    "v2_global_0: .quad 3")
                    "missing static global slot")
 (v2-x86-test-check (v2-x86-test-line? simple-asm
-                   "v2_heap_base: .skip 4194304")
+                   "v2_heap_base: .skip 33554432")
                    "missing heap reservation")
 (v2-x86-test-check
   (equal? (string-byte-code simple-asm (- (string-byte-length simple-asm) 1))
@@ -283,6 +283,46 @@
 (v2-x86-test-check (v2-x86-test-line? tail-reentry-asm
                    "lea rsi, [rip + v2_tail_args]")
                    "missing tail staging buffer pointer in reentrant test")
+
+; Native compiler-runtime builtins added for stage-1 self-host work.
+(define compiler-rt-asm
+  (v2-x86-test-asm
+    "(print (equal? (append '(1) '(2)) '(1 2)))
+     (print (reverse '(1 2)))
+     (print (map (lambda (x) x) '(1)))
+     (print (write-to-string 1))
+     (print (string->number \"1\"))
+     (print (catch-result 'x (lambda () (throw 'x 1))))
+     (error \"x\")
+     (print (heap-used))"))
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_equalp")
+                   "missing equal? call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_append")
+                   "missing append call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_reverse")
+                   "missing reverse call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_map")
+                   "missing map call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_write_to_string")
+                   "missing write-to-string call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_str_to_num")
+                   "missing string->number call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_catch_result")
+                   "missing catch-result call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_throw")
+                   "missing throw call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_error")
+                   "missing error call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_heap_used")
+                   "missing heap-used call")
+(define heap-used-arity
+  (v2-x86-test-compile "(print (heap-used 1))" "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 heap-used-arity))
+                   "heap-used with an argument was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 heap-used-arity)
+          "external heap-used requires 0 arguments in x86-64 backend")
+  "heap-used arity error mismatch")
 
 ; Freestanding syscall externals and _start argc/argv capture wiring.
 (define syscall-asm

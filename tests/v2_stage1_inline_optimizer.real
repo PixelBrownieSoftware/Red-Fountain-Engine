@@ -1,0 +1,67 @@
+; Stage-1 2a: minimal pure ANF optimizer/evaluator spike (core forms only).
+(define (lookup name env)
+  (if (null? env)
+      0
+      (if (equal? name (car (car env)))
+          (cdr (car env))
+          (lookup name (cdr env)))))
+
+(define (optimize-add left right)
+  (if (if (equal? (car left) 'lit) (equal? (car right) 'lit) #f)
+      (list 'lit (+ (nth 1 left) (nth 1 right)))
+      (list 'add left right)))
+
+(define (optimize-if test then otherwise)
+  (if (equal? (car test) 'lit)
+      (if (nth 1 test) then otherwise)
+      (list 'if test then otherwise)))
+
+(define (optimize-expr expr)
+  (if (equal? (car expr) 'lit)
+      expr
+      (if (equal? (car expr) 'var)
+          expr
+          (if (equal? (car expr) 'add)
+              (optimize-add (optimize-expr (nth 1 expr))
+                            (optimize-expr (nth 2 expr)))
+              (if (equal? (car expr) 'if)
+                  (optimize-if (optimize-expr (nth 1 expr))
+                               (optimize-expr (nth 2 expr))
+                               (optimize-expr (nth 3 expr)))
+                  (if (equal? (car expr) 'let)
+                      (list 'let (nth 1 expr)
+                            (optimize-expr (nth 2 expr))
+                            (optimize-expr (nth 3 expr)))
+                      expr))))))
+
+(define (eval-expr expr env)
+  (if (equal? (car expr) 'lit)
+      (nth 1 expr)
+      (if (equal? (car expr) 'var)
+          (lookup (nth 1 expr) env)
+          (if (equal? (car expr) 'add)
+              (+ (eval-expr (nth 1 expr) env)
+                 (eval-expr (nth 2 expr) env))
+              (if (equal? (car expr) 'if)
+                  (if (eval-expr (nth 1 expr) env)
+                      (eval-expr (nth 2 expr) env)
+                      (eval-expr (nth 3 expr) env))
+                  (if (equal? (car expr) 'let)
+                      (eval-expr
+                        (nth 3 expr)
+                        (cons (cons (nth 1 expr)
+                                    (eval-expr (nth 2 expr) env))
+                              env))
+                      0))))))
+
+(define hardcoded
+  '(let x (if (lit #t) (add (lit 20) (lit 2)) (lit 0))
+     (add (var x) (lit 20))))
+
+(define optimized (optimize-expr hardcoded))
+(print (eval-expr optimized nil))
+(if (if (equal? (car (nth 2 optimized)) 'lit)
+        (= (nth 1 (nth 2 optimized)) 22)
+        #f)
+    (print "OPT-OK")
+    (print "OPT-BAD"))

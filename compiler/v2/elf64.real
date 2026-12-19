@@ -84,14 +84,9 @@
            (v2-elf64-section-offset layout (nth 1 entry))
            (nth 2 entry)))))
 
-(define (v2-elf64-insert-patch patch patches)
-  (cond
-    ((null? patches) (list patch))
-    ((< (nth 0 patch) (nth 0 (car patches)))
-     (cons patch patches))
-    (else
-     (cons (car patches)
-           (v2-elf64-insert-patch patch (cdr patches))))))
+; Fixups are emitted by x86_asm in ascending section-offset order, so patch
+; records can be accumulated by cons and reversed once instead of sorted with
+; a recursive insertion sort (which also hit interpreter recursion limits).
 
 ; Collect patch records for one section, sorted by patch offset.
 (define (v2-elf64-collect-patches fixups section layout labels acc)
@@ -114,7 +109,7 @@
                                  (nth 2 bytes) (nth 3 bytes))))
               (v2-elf64-collect-patches
                 (cdr fixups) section layout labels
-                (v2-elf64-insert-patch record acc)))
+                (cons record acc)))
             (v2-elf64-collect-patches
               (cdr fixups) section layout labels acc)))))
 
@@ -147,8 +142,9 @@
   (let* ((name (nth 0 section))
          (bytes (nth 1 section))
          (length (nth 2 section))
-         (patches (v2-elf64-collect-patches
-                    fixups name layout labels nil))
+         (patches (reverse
+                    (v2-elf64-collect-patches
+                      fixups name layout labels nil)))
          (patched (v2-elf64-build-patched bytes 0 patches nil)))
     (list name patched length)))
 
