@@ -1,0 +1,215 @@
+; examples/lib/vertical_slice_ui.real
+; Shared purple/blue UI shell for the Annika vertical-slice worlds.
+;
+; Engine/world reusable helpers only: palette, panel chrome, header controls,
+; map geometry, map zoom/pan controls and layout defaults. Story state, action
+; menus and map card content stay in each world.
+; Load text-ui.real and panel_layout.real first for measurement, clamping and
+; panel-layout helpers.
+
+; --------------------------------------------------------------- palette
+
+(define vsu-background (list 13 11 28))
+(define vsu-panel (list 24 21 46))
+(define vsu-panel-alt (list 31 27 58))
+(define vsu-panel-raised (list 40 35 76))
+(define vsu-border (list 74 62 126))
+(define vsu-border-strong (list 115 96 198))
+(define vsu-accent (list 161 139 255))
+(define vsu-accent-bright (list 199 185 255))
+(define vsu-blue (list 101 166 243))
+(define vsu-text (list 237 234 255))
+(define vsu-muted (list 165 158 204))
+(define vsu-green (list 112 224 177))
+(define vsu-amber (list 240 199 106))
+(define vsu-red (list 238 134 144))
+
+(define (vsu-clamp value low high)
+  (cond
+    ((< value low) low)
+    ((> value high) high)
+    (else value)))
+
+; amount 0 keeps first, 1 keeps second. Returns integer channels.
+(define (vsu-mix first second amount)
+  (let* ((a (vsu-clamp amount 0 1))
+         (b (- 1 a)))
+    (list
+      (floor (+ 0.5 (+ (* (nth 0 first) b) (* (nth 0 second) a))))
+      (floor (+ 0.5 (+ (* (nth 1 first) b) (* (nth 1 second) a))))
+      (floor (+ 0.5 (+ (* (nth 2 first) b) (* (nth 2 second) a)))))))
+
+; --------------------------------------------------------------- primitives
+
+(define (vsu-fill colour x y w h)
+  (renderer-draw-rect x y w h
+    (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1))
+
+(define (vsu-fill-alpha colour x y w h alpha)
+  (renderer-draw-rect x y w h
+    (nth 0 colour) (nth 1 colour) (nth 2 colour) alpha 1))
+
+(define (vsu-draw-border x y w h thickness colour)
+  (let ((t (floor thickness)))
+    (if (> t 0)
+        (let ((max-t (floor (/ (if (< w h) w h) 2))))
+          (let ((t (if (> t max-t) max-t t)))
+            (if (> t 0)
+                (begin
+                  (vsu-fill colour x y w t)
+                  (vsu-fill colour x (- (+ y h) t) w t)
+                  (vsu-fill colour x (+ y t) t (- h (* 2 t)))
+                  (vsu-fill colour (- (+ x w) t) (+ y t) t (- h (* 2 t)))
+                  #t)
+                #f)))
+        #f)))
+
+(define (vsu-draw-text text x y colour scale)
+  (renderer-draw-text text x y
+    (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 scale))
+
+(define (vsu-draw-panel x y w h)
+  (begin
+    (vsu-fill vsu-panel x y w h)
+    (vsu-draw-border x y w h 1 vsu-border)
+    #t))
+
+(define (vsu-draw-section-title text x y)
+  (vsu-draw-text text x y vsu-accent 0.95))
+
+(define (vsu-draw-muted text x y scale)
+  (vsu-draw-text text x y vsu-muted scale))
+
+(define (vsu-draw-shell-button rect label active)
+  (let* ((pos (renderer-mouse-pos))
+         (hover (pl-in-rect? rect (car pos) (nth 1 pos)))
+         (fill (if active
+                   vsu-accent
+                   (vsu-mix vsu-panel vsu-accent
+                     (if hover 0.36 0.14))))
+         (border (if active
+                     vsu-accent-bright
+                     (vsu-mix vsu-border vsu-accent 0.45)))
+         (text-colour (if active vsu-background vsu-accent-bright))
+         (text-width (string-width label 1)))
+    (begin
+      (vsu-fill fill (nth 0 rect) (nth 1 rect) (nth 2 rect) (nth 3 rect))
+      (vsu-draw-border (nth 0 rect) (nth 1 rect)
+        (nth 2 rect) (nth 3 rect) 1 border)
+      (vsu-draw-text label
+        (+ (nth 0 rect) (floor (/ (- (nth 2 rect) text-width) 2)))
+        (+ (nth 1 rect) (floor (/ (- (nth 3 rect) (line-height 1)) 2)))
+        text-colour 1)
+      hover)))
+
+; --------------------------------------------------------------- header/layout controls
+
+; F1 Commands is drawn by the engine at the top-right (150px zone). Keep the
+; world's F3 Layout control immediately to its left in the same row.
+(define (vsu-layout-button-rect screen-width)
+  (list (- screen-width 312) 8 150 22))
+
+(define (vsu-layout-button-in-header header-rect)
+  (list (- (+ (nth 0 header-rect) (nth 2 header-rect)) 288) 8 150 22))
+
+(define (vsu-layout-button-label editing)
+  (if editing "F3 Save layout" "F3 Layout"))
+
+; Panel defaults for a 16:9 vertical-slice window (1708x961 by default):
+; full-width header, left info column with action menu below, right map column.
+(define (vsu-default-panels width height)
+  (let* ((margin 24)
+         (gap 18)
+         (content-w (- width (* 2 margin) gap))
+         (left-w (floor (* content-w 0.56)))
+         (right-w (- content-w left-w))
+         (map-x (+ margin left-w gap))
+         (header-h 100)
+         (top 128)
+         (bottom (- height 24))
+         (body-h (- bottom top))
+         (room-h (floor (* body-h 0.185)))
+         (message-h room-h)
+         (status-h (floor (* body-h 0.115)))
+         (v-gap 14)
+         (message-y (+ top room-h v-gap))
+         (status-y (+ message-y message-h v-gap))
+         (menu-y (+ status-y status-h 16))
+         (menu-h (- bottom menu-y)))
+    (list
+      (list "header" margin 8 (- width (* 2 margin)) header-h 360 68)
+      (list "room" margin top left-w room-h 300 90)
+      (list "message" margin message-y left-w message-h 300 80)
+      (list "status" margin status-y left-w status-h 300 70)
+      (list "map" map-x top right-w body-h 320 200)
+      (list "menu" margin menu-y left-w menu-h 300 200))))
+
+; --------------------------------------------------------------- map geometry
+
+; Geometry record:
+; (origin-x origin-y step-x step-y card-w card-h text-scale outline link-width)
+(define (vsu-map-base-geometry rect radius span zoom)
+  (let* ((x (nth 0 rect)) (y (nth 1 rect))
+         (w (nth 2 rect)) (h (nth 3 rect))
+         (inner-x (+ x 14))
+         (inner-y (+ y 42))
+         (inner-w (pl-max 33 (- w 28)))
+         (inner-h (pl-max 22 (- h 86)))
+         (base-step-x (floor (/ inner-w span)))
+         (base-step-y (floor (/ inner-h span)))
+         (step-x (pl-max 12 (floor (* base-step-x zoom))))
+         (step-y (pl-max 8 (floor (* base-step-y zoom))))
+         (gap-x (if (>= step-x 64) 6 4))
+         (gap-y (if (>= step-y 30) 6 4))
+         (card-w (pl-max 18 (- step-x gap-x)))
+         (card-h (pl-max 10 (- step-y gap-y)))
+         (grid-w (* step-x span))
+         (grid-h (* step-y span))
+         (origin-x (+ inner-x (floor (/ (- inner-w grid-w) 2))))
+         (origin-y (+ inner-y (floor (/ (- inner-h grid-h) 2))))
+         (scale (vsu-clamp (/ card-w 86.0) 0.34 0.9))
+         (outline (vsu-clamp (floor (/ card-h 14)) 1 5))
+         (link-width (vsu-clamp (floor (/ card-h 12)) 2 5)))
+    (list origin-x origin-y step-x step-y card-w card-h
+          scale outline link-width)))
+
+; Keep the controlled character's card inside the map panel when panning so
+; the map can never be dragged completely out of view.
+(define (vsu-map-clamp-pan rect base radius x y)
+  (let* ((step-x (nth 2 base))
+         (step-y (nth 3 base))
+         (card-w (nth 4 base))
+         (card-h (nth 5 base))
+         (base-actor-x (+ (nth 0 base) (* radius step-x)))
+         (base-actor-y (+ (nth 1 base) (* radius step-y)))
+         (min-x (- (+ (nth 0 rect) 4) base-actor-x))
+         (max-x (- (- (+ (nth 0 rect) (nth 2 rect)) card-w 4)
+                   base-actor-x))
+         (min-y (- (+ (nth 1 rect) 40) base-actor-y))
+         (max-y (- (- (+ (nth 1 rect) (nth 3 rect)) card-h 42)
+                   base-actor-y)))
+    (list (pl-clamp x min-x (pl-max min-x max-x))
+          (pl-clamp y min-y (pl-max min-y max-y)))))
+
+; Returns (center-rect minus-rect zoom-label-x plus-rect).
+(define (vsu-map-control-rects rect zoom-label)
+  (let* ((plus (list (- (+ (nth 0 rect) (nth 2 rect)) 42)
+                     (- (+ (nth 1 rect) (nth 3 rect)) 34) 26 22))
+         (minus (list (- (nth 0 plus) 32) (nth 1 plus) 26 22))
+         (label-width (string-width zoom-label 1))
+         (label-x (- (nth 0 minus) 12 label-width))
+         (center-width (+ (string-width "Center" 1) 20))
+         (center (list (- label-x 12 center-width) (nth 1 plus)
+                       center-width 22)))
+    (list center minus label-x plus)))
+
+(define (vsu-map-control-button rect label)
+  (vsu-draw-shell-button rect label #f))
+
+(define (vsu-map-button-hit rect zoom-label mx my)
+  (let ((controls (vsu-map-control-rects rect zoom-label)))
+    (cond
+      ((pl-in-rect? (nth 0 controls) mx my) "center")
+      ((pl-in-rect? (nth 1 controls) mx my) "minus")
+      ((pl-in-rect? (nth 3 controls) mx my) "plus")
+      (else nil))))

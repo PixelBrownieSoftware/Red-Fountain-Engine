@@ -589,6 +589,11 @@ Load only what a project uses:
 - `arbiter/real/ui.real`: UI state models, menu selection, text fields and
   selection helpers. `examples/lib/text-ui.real`: text measurement, wrapping,
   UI drawing and mouse hit testing on top of the renderer.
+  `examples/lib/panel_layout.real` adds draggable/resizable panel layouts;
+  `examples/lib/vertical_slice_ui.real` (loaded after text-ui and panel_layout)
+  provides the shared purple/blue palette, panel/button chrome, header layout
+  button, default panel rects and map geometry/zoom-control helpers
+  (`vsu-`-prefixed).
 - `examples/lib/bnumber.real`: bounded numbers in -1..+1 and Storytron/SWAT
   Blend helpers (`bn-clamp`, `bn-blend`, `bn-move`, `bn-sum`, `bn-diff`,
   `bn-decay`, `bn-positive`, `bn-band`).
