@@ -14,6 +14,7 @@ trap 'rm -rf "$dir"' EXIT
 grep -q 'Red Stone Forge' "$dir/help.out"
 grep -q -- '--elf' "$dir/help.out"
 grep -q -- '--assemble' "$dir/help.out"
+grep -q -- '--project' "$dir/help.out"
 
 "$redstone" --version >"$dir/version.out"
 grep -q 'Red Stone Forge' "$dir/version.out"
@@ -56,6 +57,51 @@ printf '3\n"alpha"\n"beta"\n' >"$dir/expected"
 cmp "$dir/expected" "$dir/assembled-run.out"
 "$dir/args-direct" alpha beta >"$dir/direct-run.out"
 cmp "$dir/expected" "$dir/direct-run.out"
+
+# Manifest-aware project compilation preserves project-file root resolution
+# and loads manifest files in listed order.
+mkdir -p "$dir/world"
+cat >"$dir/world/manifest.real" <<'EOF'
+(project
+  (id "redstone-cli-world")
+  (title "Redstone CLI World")
+  (version "0.1.0")
+  (entry "main.real")
+  (files ("lib.real" "main.real"))
+  (save (schema 1)))
+EOF
+cat >"$dir/world/lib.real" <<'EOF'
+(define (double x) (* x 2))
+EOF
+cat >"$dir/world/main.real" <<'EOF'
+(load-file (project-file "lib.real"))
+(print (double 21))
+(print (string? (file-read (project-file "data.txt"))))
+EOF
+printf 'world data' >"$dir/world/data.txt"
+
+"$redstone" --project "$dir/world" >"$dir/project-summary.out"
+grep -q '^OK$' "$dir/project-summary.out"
+
+"$redstone" --asm --project "$dir/world" "$dir/project.s" >"$dir/project-asm.out"
+grep -q '^ASM$' "$dir/project-asm.out"
+test -s "$dir/project.s"
+
+"$redstone" --elf --project "$dir/world" "$dir/project" >"$dir/project-elf.out"
+grep -q '^ELF$' "$dir/project-elf.out"
+test -s "$dir/project"
+chmod +x "$dir/project"
+"$dir/project" >"$dir/project-run.out"
+printf '42\n#t\n' >"$dir/project.expected"
+cmp "$dir/project.expected" "$dir/project-run.out"
+
+if "$redstone" --elf --project "$dir/no-such-world" "$dir/nope" >"$dir/nope.out" 2>&1; then
+    echo "missing manifest project unexpectedly compiled" >&2
+    exit 1
+else
+    status=$?
+    test "$status" -eq 2
+fi
 
 cat >"$dir/dispatch.real" <<'EOF'
 (define x 10)

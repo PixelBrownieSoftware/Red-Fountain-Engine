@@ -146,6 +146,8 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `integer?`, decimal/exponent `string->number`, `write-to-string`/`print`),
   `file-write-bytes`/`string-split-lines`/`gensym`/`apply`/`filter`/
   `callable?`/`string-utf8-codepoints`/`string-utf8-rest`/`string-utf8-pop`/
+  `string-utf8-length`/`string-utf8-first-char`/`string-utf8-take`/
+  `string-utf8-drop`/`random-u32` (deterministic seed-1 LCG)/
   `symbol-count`, `for-each`, `project-file` (with compile-time project root
   discovery via an ancestor `manifest.real` and loader support for top-level
   `(load-file (project-file "path"))`), entity type-8 objects
@@ -171,7 +173,8 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/redstoneforge/redstone.real` — Red Stone Forge native CLI program entry:
   loads the full rsfrg compiler and command-line driver
 - `compiler/redstoneforge/cli.real` — Red Stone Forge command-line driver: pipeline
-  summary, `--asm`, `--elf`, `--assemble`, `--help` and `--version`
+  summary, `--asm`, `--elf`, `--asm/--elf --project DIR|manifest.real`,
+  `--project DIR|manifest.real` summary, `--assemble`, `--help` and `--version`
 - `compiler/redstoneforge/eval.real` — Stage-1 pure-REAL AST evaluator and
   transactional Regeneration Latch (expanded-form kernel, atomic dispatch
   staging/rollback, persistent-cell preservation, fixed-arity native bridges)
@@ -188,8 +191,11 @@ significant digits (15-digit display); `apply`, `filter` and `callable?` use
 boxed closures for both lambdas and recognized native externals (external
 values become callable closure wrappers); `string-utf8-codepoints` decodes
 valid UTF-8 into integer code points, `string-utf8-rest` removes the first
-UTF-8 code point (requiring nonempty valid UTF-8), and `string-utf8-pop`
-removes the last UTF-8 code point (empty stays empty); `error` writes to
+UTF-8 code point (requiring nonempty valid UTF-8), `string-utf8-pop`
+removes the last UTF-8 code point (empty stays empty), and
+`string-utf8-length`/`first-char`/`take`/`drop` count and slice valid UTF-8
+code points; `random-u32` uses the host headless LCG with fixed default seed 1
+(`state = state * 1664525 + 1013904223` wrapped to 32 bits); `error` writes to
 stderr and exits 1
 immediately (not catchable
 by `catch-result`); `symbol-count` reports intern-table high-water and the
@@ -242,6 +248,12 @@ Linux x86-64 binary with no C/libc/SDL runtime dependency:
 
 # Compile + assemble + write a Linux x86-64 ELF64 executable.
 ./build/linux-headless-release/bin/redstone --elf program.real program
+
+# Compile a manifest project (loads manifest files in listed order and keeps
+# project-file root resolution).
+./build/linux-headless-release/bin/redstone --elf --project /path/to/world world-bin
+./build/linux-headless-release/bin/redstone --asm --project /path/to/world world.s
+./build/linux-headless-release/bin/redstone --project /path/to/world
 
 # Assemble existing assembly text into an ELF64 executable.
 ./build/linux-headless-release/bin/redstone --assemble program.s program
@@ -366,9 +378,10 @@ cmake --build --preset linux-headless-release --target redstone-parity
 
 Current tracked gaps include `&optional`/`&rest`/destructuring parameters,
 procedural macros, modules, multiple values, full `catch`, nested quasiquote,
-`eval`/`load-data`, and UTF-8 helpers. Native data support covers `write-data`
-and `read-data-file` (including the passive-data serialization fixture). The
-first parity batch
+and `eval`/`load-data`. Native data support covers `write-data` and
+`read-data-file` (including the passive-data serialization fixture), and the
+native runtime now matches the UTF-8 length/first/take/drop helpers and
+deterministic `random-u32` sequence fixtures. The first parity batch
 fixed native `print` display via `write-to-string` formatting (strings/lists/
 symbols/booleans), `letrec*` expansion, and explicit `(quasiquote ...)` /
 `(unquote ...)` forms. The stable dispatch/global-cell metadata above is the

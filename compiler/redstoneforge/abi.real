@@ -69,6 +69,9 @@
 ;   (entity-create name)/(entity-get e key)/(entity-set e key value) use type-8
 ;   entity objects; (for-each fn list) invokes callables; (write-data value)/
 ;   (read-data-file path) implement passive data serialization/parsing.
+;   (string-utf8-length/first-char/take/drop) operate on UTF-8 code points with
+;   invalid UTF-8 reported as a runtime type error; (random-u32) advances the
+;   deterministic seed-1 LCG state (32-bit wrapped).
 ;   (floor x)
 ;   accepts fixnums only and returns identity; non-numbers are type errors.
 ;   (error msg) is NOT catchable by catch-result in the host semantics; native

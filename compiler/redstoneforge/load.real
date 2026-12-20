@@ -125,6 +125,112 @@
             (list #f read loaded)
             (rsfrg-load-form-list (nth 1 read) path (cons path loaded) root nil)))))
 
+(define (rsfrg-load-datums nodes)
+  (if (null? nodes)
+      nil
+      (cons (rsfrg->datum (car nodes))
+            (rsfrg-load-datums (cdr nodes)))))
+
+(define (rsfrg-load-trim-trailing-slash path)
+  (if (if (> (string-byte-length path) 1)
+          (= (string-byte-code path (- (string-byte-length path) 1)) 47)
+          #f)
+      (rsfrg-load-trim-trailing-slash
+        (string-byte-slice path 0 (- (string-byte-length path) 1)))
+      path))
+
+(define (rsfrg-load-manifest-path spec)
+  (if (if (string? spec) (< 0 (string-byte-length spec)) #f)
+      (let* ((trimmed (rsfrg-load-trim-trailing-slash spec))
+             (candidate (rsfrg-load-project-join trimmed "manifest.real")))
+        (if (file-exists? candidate)
+            candidate
+            (if (file-exists? trimmed) trimmed #f)))
+      #f))
+
+(define (rsfrg-load-manifest-field fields key)
+  (if (null? fields)
+      #f
+      (if (pair? fields)
+          (let ((entry (car fields)))
+            (if (and (pair? entry) (equal? (car entry) key))
+                entry
+                (rsfrg-load-manifest-field (cdr fields) key)))
+          #f)))
+
+(define (rsfrg-load-manifest-string-field fields key)
+  (let ((entry (rsfrg-load-manifest-field fields key)))
+    (if (and entry (pair? (cdr entry)) (string? (nth 1 entry)))
+        (nth 1 entry)
+        #f)))
+
+(define (rsfrg-load-manifest-file-list fields)
+  (let ((entry (rsfrg-load-manifest-field fields 'files)))
+    (if entry
+        (let ((value (cdr entry)))
+          (if (and (pair? value) (pair? (car value)))
+              (car value)
+              value))
+        nil)))
+
+(define (rsfrg-load-string-list? items)
+  (if (null? items)
+      #t
+      (if (pair? items)
+          (if (and (string? (car items))
+                   (< 0 (string-byte-length (car items))))
+              (rsfrg-load-string-list? (cdr items))
+              #f)
+          #f)))
+
+(define (rsfrg-load-manifest-paths fields)
+  (let ((files (rsfrg-load-manifest-file-list fields))
+        (entry (rsfrg-load-manifest-string-field fields 'entry)))
+    (cond
+      ((not (null? files))
+       (if (rsfrg-load-string-list? files) files #f))
+      ((string? entry) (list entry))
+      (else #f))))
+
+(define (rsfrg-load-project-files paths loaded root acc)
+  (if (null? paths)
+      (list #t (reverse acc) loaded)
+      (let ((sub (rsfrg-load-file-into
+                   (rsfrg-load-project-join root (car paths)) loaded root)))
+        (if (not (nth 0 sub))
+            (list #f (nth 1 sub) loaded)
+            (rsfrg-load-project-files
+              (cdr paths) (nth 2 sub) root
+              (append (reverse (nth 1 sub)) acc))))))
+
+; Load a manifest project's listed source files in manifest order, preserving
+; the project root for project-file forms. Returns (#t forms manifest-path) or
+; the structured read/io error list used by rsfrg-load-source-result.
+(define (rsfrg-load-project-result spec)
+  (let ((manifest (rsfrg-load-manifest-path spec)))
+    (if (not manifest)
+        (list #f "Could not find project manifest" "io" spec 0 0 0)
+        (let ((read (rsfrg-r-read-file-result manifest)))
+          (if (not (nth 0 read))
+              read
+              (let ((datums (rsfrg-load-datums (nth 1 read))))
+                (if (not (and (pair? datums)
+                              (pair? (car datums))
+                              (symbol? (car (car datums)))
+                              (equal? (car (car datums)) 'project)))
+                    (list #f "Manifest must be (project ...)" "syntax"
+                          manifest 0 0 0)
+                    (let ((paths (rsfrg-load-manifest-paths (cdr (car datums)))))
+                      (if (not paths)
+                          (list #f "Manifest has no valid files or entry" "syntax"
+                                manifest 0 0 0)
+                          (let* ((root (rsfrg-load-project-root-for-source manifest))
+                                 (res (rsfrg-load-project-files
+                                        paths nil root nil)))
+                            (if (nth 0 res)
+                                (list #t (nth 1 res) manifest)
+                                (nth 1 res))))))))))))
+
 (define (rsfrg-load-source-result path)
   (let ((root (rsfrg-load-project-root-for-source path)))
     (let ((res (rsfrg-load-file-into path nil root)))

@@ -568,6 +568,11 @@
     ((equal? name 'string-utf8-codepoints) "rsfrg_rt_utf8_codepoints")
     ((equal? name 'string-utf8-rest) "rsfrg_rt_utf8_rest")
     ((equal? name 'string-utf8-pop) "rsfrg_rt_utf8_pop")
+    ((equal? name 'string-utf8-length) "rsfrg_rt_utf8_length")
+    ((equal? name 'string-utf8-first-char) "rsfrg_rt_utf8_first_char")
+    ((equal? name 'string-utf8-take) "rsfrg_rt_utf8_take")
+    ((equal? name 'string-utf8-drop) "rsfrg_rt_utf8_drop")
+    ((equal? name 'random-u32) "rsfrg_rt_random_u32")
     ((equal? name 'project-file) "rsfrg_rt_project_file")
     ((equal? name 'entity-create) "rsfrg_rt_entity_create")
     ((equal? name 'entity-get) "rsfrg_rt_entity_get")
@@ -604,6 +609,8 @@
          (equal? name 'string-utf8-codepoints)
          (equal? name 'string-utf8-rest)
          (equal? name 'string-utf8-pop)
+         (equal? name 'string-utf8-length)
+         (equal? name 'string-utf8-first-char)
          (equal? name 'dispatch-name) (equal? name 'dispatch-flags)
          (equal? name 'dispatch-ref) (equal? name 'dispatch-find)
          (equal? name 'project-file) (equal? name 'entity-create)
@@ -624,6 +631,7 @@
          (equal? name 'catch-result) (equal? name 'throw)
          (equal? name 'file-write-bytes) (equal? name 'apply)
          (equal? name 'entity-get) (equal? name 'for-each)
+         (equal? name 'string-utf8-take) (equal? name 'string-utf8-drop)
          (equal? name 'dispatch-set!) (equal? name 'filter))
      (if (not (= argc 2))
          (rsfrg-x86-fail
@@ -642,7 +650,8 @@
     ((or (equal? name 'arg-count) (equal? name 'args)
          (equal? name 'heap-used) (equal? name 'symbol-count)
          (equal? name 'dispatch-count) (equal? name 'gc-collect)
-         (equal? name 'gc-count) (equal? name 'heap-live))
+         (equal? name 'gc-count) (equal? name 'heap-live)
+         (equal? name 'random-u32))
      (if (not (= argc 0))
          (rsfrg-x86-fail
            (string-append "external " (rsfrg-x86-symbol-name name)
@@ -2171,6 +2180,183 @@
     "pop r14"
     "pop r13"
     "pop r12"
+    "ret"
+
+    "rsfrg_rt_utf8_cut:"
+    "push rbx"
+    "push r12"
+    "push r13"
+    "push r14"
+    "push r15"
+    "mov r12, rdi"
+    "mov r13, rsi"
+    "mov r14, rdx"
+    "xor r15d, r15d"
+    "xor ebx, ebx"
+    "rsfrg_rt_utf8_cut_loop:"
+    "cmp r15, r13"
+    "jge rsfrg_rt_utf8_cut_done"
+    "lea rdi, [r12 + r15]"
+    "mov rsi, r13"
+    "sub rsi, r15"
+    "call rsfrg_rt_utf8_decode"
+    "test rax, rax"
+    "je rsfrg_rt_type_error"
+    "add r15, rax"
+    "cmp r14, 0"
+    "jle rsfrg_rt_utf8_cut_loop"
+    "mov rbx, r15"
+    "dec r14"
+    "jmp rsfrg_rt_utf8_cut_loop"
+    "rsfrg_rt_utf8_cut_done:"
+    "mov rax, rbx"
+    "pop r15"
+    "pop r14"
+    "pop r13"
+    "pop r12"
+    "pop rbx"
+    "ret"
+
+    "rsfrg_rt_utf8_length:"
+    "push r12"
+    "push r13"
+    "push r14"
+    "push r15"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne rsfrg_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne rsfrg_rt_type_error"
+    "mov r12, rax"
+    "mov r13, [r12 + 8]"
+    "xor r14d, r14d"
+    "xor r15d, r15d"
+    "rsfrg_rt_utf8_length_loop:"
+    "cmp r14, r13"
+    "jge rsfrg_rt_utf8_length_done"
+    "lea rdi, [r12 + r14 + 16]"
+    "mov rsi, r13"
+    "sub rsi, r14"
+    "call rsfrg_rt_utf8_decode"
+    "test rax, rax"
+    "je rsfrg_rt_type_error"
+    "add r14, rax"
+    "inc r15"
+    "jmp rsfrg_rt_utf8_length_loop"
+    "rsfrg_rt_utf8_length_done:"
+    "mov rax, r15"
+    "shl rax, 3"
+    "pop r15"
+    "pop r14"
+    "pop r13"
+    "pop r12"
+    "ret"
+
+    "rsfrg_rt_utf8_first_char:"
+    "push r12"
+    "push r13"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne rsfrg_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne rsfrg_rt_type_error"
+    "mov r12, rax"
+    "mov r13, [r12 + 8]"
+    "test r13, r13"
+    "jle rsfrg_rt_utf8_first_char_empty"
+    "lea rdi, [r12 + 16]"
+    "mov rsi, r13"
+    "call rsfrg_rt_utf8_decode"
+    "test rax, rax"
+    "je rsfrg_rt_type_error"
+    "mov rsi, rax"
+    "lea rdi, [r12 + 16]"
+    "call rsfrg_rt_string_from_bytes"
+    "pop r13"
+    "pop r12"
+    "ret"
+    "rsfrg_rt_utf8_first_char_empty:"
+    "lea rdi, [r12 + 16]"
+    "xor esi, esi"
+    "call rsfrg_rt_string_from_bytes"
+    "pop r13"
+    "pop r12"
+    "ret"
+
+    "rsfrg_rt_utf8_take:"
+    "push r12"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne rsfrg_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne rsfrg_rt_type_error"
+    "mov r12, rax"
+    "mov rax, [rsi + 8]"
+    "test rax, 7"
+    "jne rsfrg_rt_type_error"
+    "sar rax, 3"
+    "cmp rax, 0"
+    "jge rsfrg_rt_utf8_take_count_ok"
+    "xor eax, eax"
+    "rsfrg_rt_utf8_take_count_ok:"
+    "mov rdx, rax"
+    "lea rdi, [r12 + 16]"
+    "mov rsi, [r12 + 8]"
+    "call rsfrg_rt_utf8_cut"
+    "mov rsi, rax"
+    "lea rdi, [r12 + 16]"
+    "call rsfrg_rt_string_from_bytes"
+    "pop r12"
+    "ret"
+
+    "rsfrg_rt_utf8_drop:"
+    "push r12"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne rsfrg_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne rsfrg_rt_type_error"
+    "mov r12, rax"
+    "mov rax, [rsi + 8]"
+    "test rax, 7"
+    "jne rsfrg_rt_type_error"
+    "sar rax, 3"
+    "cmp rax, 0"
+    "jge rsfrg_rt_utf8_drop_count_ok"
+    "xor eax, eax"
+    "rsfrg_rt_utf8_drop_count_ok:"
+    "mov rdx, rax"
+    "lea rdi, [r12 + 16]"
+    "mov rsi, [r12 + 8]"
+    "call rsfrg_rt_utf8_cut"
+    "mov rcx, [r12 + 8]"
+    "sub rcx, rax"
+    "lea rdi, [r12 + rax + 16]"
+    "mov rsi, rcx"
+    "call rsfrg_rt_string_from_bytes"
+    "pop r12"
+    "ret"
+
+    "rsfrg_rt_random_u32:"
+    "mov rax, [rip + rsfrg_rand_state]"
+    "mov rcx, 1664525"
+    "imul rax, rcx"
+    "add rax, 1013904223"
+    "mov eax, eax"
+    "mov [rip + rsfrg_rand_state], rax"
+    "shl rax, 3"
     "ret"
 
     "rsfrg_rt_strtake:"
@@ -5706,6 +5892,7 @@
 (define (rsfrg-x86-global-lines count)
   (append
     (list ".data" ".align 8" "rsfrg_heap_ptr: .quad 0" ".align 8"
+          "rsfrg_rand_state: .quad 1" ".align 8"
           "rsfrg_global_cells:")
     (rsfrg-x86-global-lines-loop count 0)))
 

@@ -319,6 +319,11 @@
      (print (string-utf8-codepoints \"a\"))
      (print (string-utf8-rest \"a\"))
      (print (string-utf8-pop \"a\"))
+     (print (string-utf8-length \"a\"))
+     (print (string-utf8-first-char \"a\"))
+     (print (string-utf8-take \"a\" 1))
+     (print (string-utf8-drop \"a\" 0))
+     (print (random-u32))
      (print (gc-collect))
      (print (gc-count))
      (print (heap-live))
@@ -377,6 +382,27 @@
   "missing string-utf8-rest call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_utf8_pop")
                    "missing string-utf8-pop call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_utf8_length")
+  "missing string-utf8-length call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_utf8_first_char")
+  "missing string-utf8-first-char call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_utf8_take")
+  "missing string-utf8-take call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_utf8_drop")
+  "missing string-utf8-drop call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_random_u32")
+  "missing random-u32 call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "rsfrg_rand_state: .quad 1")
+  "missing deterministic random state")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "rsfrg_rt_utf8_cut:")
+  "missing shared UTF-8 cut helper")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_gc_collect")
                    "missing gc-collect call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_gc_count")
@@ -553,6 +579,49 @@
   (equal? (nth 1 utf8-pop-arity)
           "external string-utf8-pop requires 1 argument in x86-64 backend")
   "string-utf8-pop arity error mismatch")
+(define utf8-length-arity
+  (rsfrg-x86-test-compile "(print (string-utf8-length))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 utf8-length-arity))
+                   "string-utf8-length with no arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 utf8-length-arity)
+          "external string-utf8-length requires 1 argument in x86-64 backend")
+  "string-utf8-length arity error mismatch")
+(define utf8-first-arity
+  (rsfrg-x86-test-compile "(print (string-utf8-first-char 1 2))"
+                       "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 utf8-first-arity))
+                   "string-utf8-first-char with two arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 utf8-first-arity)
+          "external string-utf8-first-char requires 1 argument in x86-64 backend")
+  "string-utf8-first-char arity error mismatch")
+(define utf8-take-arity
+  (rsfrg-x86-test-compile "(print (string-utf8-take \"a\"))"
+                       "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 utf8-take-arity))
+                   "string-utf8-take with one argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 utf8-take-arity)
+          "external string-utf8-take requires 2 arguments in x86-64 backend")
+  "string-utf8-take arity error mismatch")
+(define utf8-drop-arity
+  (rsfrg-x86-test-compile "(print (string-utf8-drop \"a\" 1 2))"
+                       "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 utf8-drop-arity))
+                   "string-utf8-drop with three arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 utf8-drop-arity)
+          "external string-utf8-drop requires 2 arguments in x86-64 backend")
+  "string-utf8-drop arity error mismatch")
+(define random-u32-arity
+  (rsfrg-x86-test-compile "(print (random-u32 1))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 random-u32-arity))
+                   "random-u32 with an argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 random-u32-arity)
+          "external random-u32 requires 0 arguments in x86-64 backend")
+  "random-u32 arity error mismatch")
 
 ; Freestanding syscall externals and _start argc/argv capture wiring.
 (define syscall-asm

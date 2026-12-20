@@ -213,6 +213,26 @@ cat >"$dir/program.real" <<'EOF'
 (check (equal? (string-utf8-rest "aé€😀") "é€😀") 163)
 (check (= (string-byte-length (string-utf8-rest "aé")) 2) 164)
 
+; UTF-8 length/first/take/drop and deterministic random-u32.
+(check (= (string-utf8-length "") 0) 184)
+(check (= (string-utf8-length "abc") 3) 185)
+(check (= (string-utf8-length "aé中😀") 4) 186)
+(check (equal? (string-utf8-first-char "") "") 187)
+(check (equal? (string-utf8-first-char "abc") "a") 188)
+(check (equal? (string-utf8-first-char "éx") "é") 189)
+(check (equal? (string-utf8-first-char "😀x") "😀") 190)
+(check (equal? (string-utf8-take "aé中" 2) "aé") 191)
+(check (equal? (string-utf8-take "aé中" 0) "") 192)
+(check (equal? (string-utf8-take "aé中" 99) "aé中") 193)
+(check (equal? (string-utf8-take "" 99) "") 194)
+(check (equal? (string-utf8-drop "aé中" 1) "é中") 195)
+(check (equal? (string-utf8-drop "aé中" 99) "") 196)
+(check (equal? (string-utf8-drop "aé中" 0) "aé中") 197)
+(check (= (random-u32) 1015568748) 198)
+(check (= (random-u32) 1586005467) 199)
+(check (= (random-u32) 2165703038) 200)
+(check (= (random-u32) 3027450565) 201)
+
 ; Symbol intern high-water reporting.
 (define sc0 (symbol-count))
 (define sy1 (string->symbol "native-sym-one"))

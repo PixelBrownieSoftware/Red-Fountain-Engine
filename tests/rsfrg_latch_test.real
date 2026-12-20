@@ -56,6 +56,11 @@
 (check (equal? (eval-ok "(map (lambda (x) (* x 2)) '(1 2 3))") '(2 4 6)) 13)
 (check (= (eval-ok "(apply + '(1 2 3))") 6) 14)
 (check (equal? (eval-ok "(cond ((= 1 2) 'a) (else 'b))") 'b) 15)
+(check (equal? (eval-ok "(string-utf8-length \"aé中\")") 3) 16)
+(check (equal? (eval-ok "(string-utf8-first-char \"éx\")") "é") 17)
+(check (equal? (eval-ok "(string-utf8-take \"aé中\" 2)") "aé") 18)
+(check (equal? (eval-ok "(string-utf8-drop \"aé中\" 1)") "é中") 19)
+(check (equal? (eval-ok "(random-u32)") 1015568748) 26)
 
 ; ---------------------------------------------- hot swap + native interop
 

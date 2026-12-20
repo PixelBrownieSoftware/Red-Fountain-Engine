@@ -1,3 +1,0 @@
-(print (string-utf8-length "aé中"))
-(print (string-utf8-take "aé中" 2))
-(print (string-utf8-drop "aé中" 1))

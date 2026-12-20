@@ -347,7 +347,8 @@ interpreter-global functions.
   strings, bytes, numbers, symbols, booleans, nil, proper/dotted lists and
   reader quote forms), and its headless host helpers also cover
   `project-file`, manifest-rooted top-level `load-file`, entities,
-  `entity-create`/`entity-get`/`entity-set`, and `for-each`.
+  `entity-create`/`entity-get`/`entity-set`, `for-each`, UTF-8
+  length/first/take/drop, and deterministic `random-u32` (seed 1 LCG).
 - Console primitives: `(console-write text)` writes raw text to stdout
   (without quotes or a newline) and flushes; it returns `#t`/`#f`.
   `(console-read-line)` or `(console-read-line prompt)` writes an optional raw
