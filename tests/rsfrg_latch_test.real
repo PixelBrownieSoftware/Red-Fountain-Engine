@@ -142,9 +142,13 @@
 (check (= (native-call 5) 35) 71)
 
 ; ------------------------------------------------------- GC reload stress
+; Stress source intentionally expands a syntax-rules macro plus and/or/cond
+; test-only clauses on every cycle so the expander allocates fresh gensyms each
+; reload; gensyms must be uninterned and GC-reclaimable for symbol-count and
+; heap-live to stay flat.
 
 (define stress-src
-  "(define (stress-fn n) (let ((p (list n (+ n 1)))) (+ (car p) (car (cdr p)))))")
+  "(define-syntax stress-macro (syntax-rules () ((stress-macro x) (let ((tmp x)) (and tmp (or tmp 1)))))) (define (stress-fn n) (let ((p (list n (+ n 1)))) (cond ((> n 0) (stress-macro (+ (car p) (car (cdr p))))) ((= n -1)) (else 0))))")
 (define stress-bad "(define (stress-fn n) (+ n")
 (define stress-last nil)
 (define stress-base-used 0)

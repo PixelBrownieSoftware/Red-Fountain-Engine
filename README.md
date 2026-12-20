@@ -160,7 +160,9 @@ removes the last UTF-8 code point (empty stays empty); `error` writes to
 stderr and exits 1
 immediately (not catchable
 by `catch-result`); `symbol-count` reports intern-table high-water and the
-table aborts cleanly at 16384 entries; handler unwind aborts cleanly beyond
+table aborts cleanly at 16384 entries; `gensym` symbols are uninterned and
+GC-reclaimable, so expander/macro temporaries do not grow `symbol-count`;
+handler unwind aborts cleanly beyond
 256 nested `catch-result` frames; the 1 GiB mmap-backed heap allocates through
 a bump/free-list allocator and collects explicitly at `(gc-collect)` safe
 points with non-moving mark-sweep, conservative validated roots (stack/register
@@ -298,10 +300,12 @@ fixed-arity native bridge closures (arities 0–8). Evaluator closures use a
 heap record plus lexical mutable cells built from compiled closures; native
 `gc-collect` at reload/REPL cycle boundaries reclaims replaced AST/closure
 state. Current limits: top-level side effects during staging are not rollbackable,
-variadic/optional/destructuring lambdas and TCO are deferred, dynamic REPL
-globals are not visible to precompiled native code, and expander `gensym`
-temporaries remain interned (repeated reloads using `and`/`or`/test-only `cond`
-or macros grow the symbol table; kernel/`let` reloads stay flat).
+variadic/optional/destructuring lambdas and TCO are deferred, and dynamic REPL
+globals are not visible to precompiled native code. Expander/macro `gensym`
+temporaries are uninterned and GC-reclaimable, so repeated reloads using
+`and`/`or`/`cond`/macros keep `symbol-count` and `heap-live` flat; source
+symbols interned via `string->symbol`/reader remain permanent intern-table
+roots up to the 16384-entry cap.
 
 ### Red Stone Forge parity harness
 

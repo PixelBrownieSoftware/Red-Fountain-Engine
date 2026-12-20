@@ -56,10 +56,12 @@
 ;   streams a byte list 0..255 through a fixed 4096-byte .bss buffer.
 ;   (string-split-lines s) always yields newline+1 line strings including
 ;   empty leading/trailing segments.  (gensym)/(gensym prefix) use a monotonic
-;   counter and a 512-byte .bss buffer (prefix <= 480 bytes).  The symbol intern
-;   table holds 16384 entries and aborts cleanly when full; (symbol-count)
-;   reports current count (intern entries are GC roots and are not reclaimed,
-;   so this is also high-water).  (floor x)
+;   counter and a 512-byte .bss buffer (prefix <= 480 bytes) to allocate a fresh
+;   uninterned symbol object; gensyms are GC-reclaimable and do not increment
+;   the intern table.  The symbol intern table holds 16384 entries and aborts
+;   cleanly when full; (symbol-count) reports current intern count (intern
+;   entries are GC roots and are not reclaimed, so this is also high-water).
+;   (floor x)
 ;   accepts fixnums only and returns identity; non-numbers are type errors.
 ;   (error msg) is NOT catchable by catch-result in the host semantics; native
 ;   prints the string message (or generic runtime error) to stderr and exits 1.

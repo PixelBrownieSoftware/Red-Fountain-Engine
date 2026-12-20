@@ -266,7 +266,9 @@ portable save data.
   `nil` results; do not depend on unsupported exception handling.
 - `(macroexpand form)` repeatedly expands macro calls at the head of `form`
   using the current environment and returns the expanded form. `(gensym)` or
-  `(gensym "prefix")` returns a fresh unique symbol for macro temporaries.
+  `(gensym "prefix")` returns a fresh unique uninterned symbol for macro
+  temporaries; in the rsfrg native runtime gensyms are GC-reclaimable and do
+  not grow `symbol-count`.
 - `(eval form)` evaluates a data form in the current environment;
   `(eval-global form)` evaluates in the global environment. `(read-data
   "text")` parses one REAL expression from a string; `(read-all "text")`

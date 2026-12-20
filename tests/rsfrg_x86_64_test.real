@@ -354,6 +354,8 @@
                    "missing string-split-lines call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_gensym")
                    "missing gensym call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "rsfrg_rt_gensym_uninterned:")
+                   "missing uninterned gensym allocator")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_apply")
                    "missing apply call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_filter")
