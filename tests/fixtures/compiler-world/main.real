@@ -29,3 +29,5 @@
   (list 'frame world-counter))
 (define (on-key-pressed key)
   (list 'key key world-counter))
+
+(print (vessel-exists? "compiled-world-missing-slot"))

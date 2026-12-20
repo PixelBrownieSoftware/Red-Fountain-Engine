@@ -793,7 +793,7 @@
   (rxc-compile-project "tests/fixtures/compiler-world/manifest.real"))
 (rxc-test-check
   (equal? (rvm-run-silent (rvasm-assemble compiled-project))
-          (list 42 5050 5 8 15 8 42 9))
+          (list 42 5050 5 8 15 8 42 9 #f))
   "Manifest project compilation produced wrong output")
 
 ; Batch 1 language features: destructuring parameters, &rest, letrec*.

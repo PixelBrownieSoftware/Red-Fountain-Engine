@@ -416,37 +416,6 @@ static lisp_value *builtin_vessel_load(lisp_env *env, lisp_value *args) {
     return result;
 }
 
-static lisp_value *builtin_vessel_exists(lisp_env *env, lisp_value *args) {
-    GameContext *ctx = lisp_env_host_data(env);
-    if (!ctx || args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
-        args->data.cons.cdr->type != LISP_NIL) {
-        lisp_transaction_error("vessel-exists? expects exactly one slot string");
-        return lisp_bool(false);
-    }
-    char path[VESSEL_PATH_MAX];
-    if (!vessel_file_path(ctx, args->data.cons.car->data.string, false,
-                          path, sizeof(path)))
-        return lisp_bool(false);
-    FILE *file = fopen(path, "rb");
-    if (!file) return lisp_bool(false);
-    fclose(file);
-    return lisp_bool(true);
-}
-
-static lisp_value *builtin_vessel_delete(lisp_env *env, lisp_value *args) {
-    GameContext *ctx = lisp_env_host_data(env);
-    if (!ctx || args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
-        args->data.cons.cdr->type != LISP_NIL) {
-        lisp_transaction_error("vessel-delete expects exactly one slot string");
-        return lisp_bool(false);
-    }
-    char path[VESSEL_PATH_MAX];
-    if (!vessel_file_path(ctx, args->data.cons.car->data.string, false,
-                          path, sizeof(path)))
-        return lisp_bool(false);
-    return lisp_bool(remove(path) == 0);
-}
-
 static lisp_value *builtin_vessel_path(lisp_env *env, lisp_value *args) {
     GameContext *ctx = lisp_env_host_data(env);
     if (!ctx || args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
@@ -461,70 +430,26 @@ static lisp_value *builtin_vessel_path(lisp_env *env, lisp_value *args) {
     return lisp_string(path);
 }
 
-static lisp_value *builtin_vessel_list(lisp_env *env, lisp_value *args) {
+static lisp_value *builtin_vessel_directory(lisp_env *env, lisp_value *args) {
     GameContext *ctx = lisp_env_host_data(env);
     if (!ctx || args->type != LISP_NIL) {
-        lisp_transaction_error("vessel-list expects no arguments");
+        lisp_transaction_error("vessel-directory expects no arguments");
         return lisp_nil();
     }
+    if (!ctx->project_id[0] ||
+        !valid_name(ctx->project_id, sizeof(ctx->project_id)))
+        return lisp_nil();
     char dir[VESSEL_PATH_MAX];
     if (!vessel_directory(ctx, ctx->project_id, false, dir, sizeof(dir)))
         return lisp_nil();
-    lisp_value *result = lisp_nil();
-    lisp_gc_pause();
-#ifdef _WIN32
-    char pattern[VESSEL_PATH_MAX];
-    snprintf(pattern, sizeof(pattern), "%s\\*.resvsl", dir);
-    WIN32_FIND_DATAA data;
-    HANDLE handle = FindFirstFileA(pattern, &data);
-    if (handle != INVALID_HANDLE_VALUE) {
-        do {
-            const char *name = data.cFileName;
-            size_t length = strlen(name);
-            if (length <= 7 || strcmp(name + length - 7, ".resvsl") != 0) continue;
-            char slot[256];
-            if (length - 7 >= sizeof(slot)) continue;
-            memcpy(slot, name, length - 7);
-            slot[length - 7] = '\0';
-            lisp_value *text = lisp_string(slot);
-            lisp_value *cell = lisp_cons(text, result);
-            lisp_release(&text);
-            lisp_release(&result);
-            result = cell;
-        } while (FindNextFileA(handle, &data));
-        FindClose(handle);
-    }
-#else
-    DIR *handle = opendir(dir);
-    if (handle) {
-        struct dirent *item;
-        while ((item = readdir(handle)) != NULL) {
-            const char *name = item->d_name;
-            size_t length = strlen(name);
-            if (length <= 7 || strcmp(name + length - 7, ".resvsl") != 0) continue;
-            char slot[256];
-            if (length - 7 >= sizeof(slot)) continue;
-            memcpy(slot, name, length - 7);
-            slot[length - 7] = '\0';
-            lisp_value *text = lisp_string(slot);
-            lisp_value *cell = lisp_cons(text, result);
-            lisp_release(&text);
-            lisp_release(&result);
-            result = cell;
-        }
-        closedir(handle);
-    }
-#endif
-    lisp_gc_resume();
-    return result;
+    return lisp_string(dir);
 }
 
 void vessel_bindings_register(lisp_env *env) {
     if (!env) return;
     lisp_env_define(env, "vessel-save", lisp_builtin(builtin_vessel_save, "vessel-save"));
     lisp_env_define(env, "vessel-load", lisp_builtin(builtin_vessel_load, "vessel-load"));
-    lisp_env_define(env, "vessel-exists?", lisp_builtin(builtin_vessel_exists, "vessel-exists?"));
-    lisp_env_define(env, "vessel-delete", lisp_builtin(builtin_vessel_delete, "vessel-delete"));
     lisp_env_define(env, "vessel-path", lisp_builtin(builtin_vessel_path, "vessel-path"));
-    lisp_env_define(env, "vessel-list", lisp_builtin(builtin_vessel_list, "vessel-list"));
+    lisp_env_define(env, "vessel-directory",
+                    lisp_builtin(builtin_vessel_directory, "vessel-directory"));
 }

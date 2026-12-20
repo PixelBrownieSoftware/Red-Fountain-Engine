@@ -486,7 +486,16 @@ Saves use encrypted, authenticated binary **Red Energy Soul Vessels**
 (vessel-exists? "slot")
 (vessel-delete "slot")
 (vessel-path "slot")
+(vessel-directory)                               ; validated project save dir
+(vessel-list)
 ```
+
+C owns the encrypted binary container, key material, entropy, atomic
+owner-only writes, and platform save-directory resolution (`vessel-save`,
+`vessel-load`, `vessel-path`, `vessel-directory`). The slot wrappers
+`vessel-exists?`, `vessel-delete`, `vessel-list` live in REAL
+(`arbiter/real/vessel.real`), and higher-level payload policy lives in
+`examples/lib/save.real`.
 
 Format: `RESVSL1` magic, version, manifest schema, project id, salt, nonce,
 ciphertext length, XChaCha20-Poly1305 ciphertext/tag (Monocypher) with BLAKE2b

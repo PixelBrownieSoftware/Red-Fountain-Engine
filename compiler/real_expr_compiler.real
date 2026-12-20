@@ -3946,7 +3946,8 @@
 (define (rxc-compile-project manifest-path)
   (rxc-compile-project-with-bootstrap manifest-path
     (list "examples/lib/prelude.real"
-          "examples/lib/real_macros.real")))
+          "examples/lib/real_macros.real"
+          "arbiter/real/vessel.real")))
 
 (define (rxc-compile-function-chunks functions all-functions chunks)
   (if (null? functions)

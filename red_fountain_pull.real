@@ -8,6 +8,7 @@
 (load-file "examples/lib/real_macros.real")
 (load-file "examples/lib/syntax_rules.real")
 (load-file "examples/lib/prelude.real")
+(load-file "arbiter/real/vessel.real")
 (load-file "examples/lib/format_migrate.real")
 (load-file "examples/lib/pretty.real")
 

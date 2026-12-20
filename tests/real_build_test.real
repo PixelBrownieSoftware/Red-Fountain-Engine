@@ -20,7 +20,7 @@
                "Compiled project artifact was not written")
 (rb-test-check
   (equal? (rb-run-bytecode-file artifact-path)
-          (list 42 5050 5 8 15 8 42 9))
+          (list 42 5050 5 8 15 8 42 9 #f))
   "Compiled project artifact produced wrong output")
 
 ; Persistent compiled-world hooks and hot reload via rebuild/restart.

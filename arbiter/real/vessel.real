@@ -1,0 +1,46 @@
+; Red Energy Soul Vessel.save slot helpers.
+; C owns the encrypted .resvsl container, key material, platform save directory
+; and atomic file I/O. REAL owns slot listing/existence/deletion and higher-level
+; save policy (see examples/lib/save.real).
+
+(define (vessel-save-file? name)
+  (if (string? name)
+      (let ((length (string-byte-length name)))
+        (if (> length 7)
+            (equal? (string-byte-drop name (- length 7)) ".resvsl")
+            #f))
+      #f))
+
+(define (vessel-save-slot-name name)
+  (string-byte-take name (- (string-byte-length name) 7)))
+
+(define (vessel-list-filter names acc)
+  (cond
+    ((null? names) (reverse acc))
+    ((pair? names)
+     (let ((name (car names)))
+       (if (and (vessel-save-file? name)
+                (< (- (string-byte-length name) 7) 256))
+           (vessel-list-filter (cdr names)
+             (cons (vessel-save-slot-name name) acc))
+           (vessel-list-filter (cdr names) acc))))
+    (else (reverse acc))))
+
+(define (vessel-exists? slot)
+  (let ((path (vessel-path slot)))
+    (if path (file-exists? path) #f)))
+
+(define (vessel-delete slot)
+  (let ((path (vessel-path slot)))
+    (if (and path (file-exists? path))
+        (file-delete path)
+        #f)))
+
+(define (vessel-list)
+  (let ((dir (vessel-directory)))
+    (if (null? dir)
+        nil
+        (let ((names (dir-list dir)))
+          (if (null? names)
+              nil
+              (vessel-list-filter names nil))))))

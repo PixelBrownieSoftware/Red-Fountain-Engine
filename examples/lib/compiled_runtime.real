@@ -93,6 +93,7 @@
     (list manifest-path
           "examples/lib/prelude.real"
           "examples/lib/real_macros.real"
+          "arbiter/real/vessel.real"
           "compiler/real_expr_compiler.real"
           "compiler/rvasm.real"
           "compiler/real_build.real"
@@ -125,6 +126,7 @@
   (list manifest-path
         "examples/lib/prelude.real"
         "examples/lib/real_macros.real"
+        "arbiter/real/vessel.real"
         "compiler/real_expr_compiler.real"
         "compiler/rvasm.real"
         "compiler/real_build.real"

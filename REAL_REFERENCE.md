@@ -42,7 +42,7 @@ its libraries; uploading this document does not provide the runtime.
   `manifest.real`; engine files use engine-root `load-file` paths, project
   data/assets use `(project-file "relative/path")`. Saves use the vessel API
   (`vessel-save`, `vessel-load`, `vessel-exists?`, `vessel-delete`,
-  `vessel-path`) and `.resvsl` files.
+  `vessel-path`, `vessel-directory`, `vessel-list`) and `.resvsl` files.
 - REAL programs and `load-file` execute code with host permissions; they are
   not sandboxed. Inline C is retired, not an available language feature.
 - Linux desktop/headless is tested. CMake presets exist for macOS, native
