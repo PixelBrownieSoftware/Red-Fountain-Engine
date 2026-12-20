@@ -84,6 +84,7 @@ static int check_indexed_environments(void) {
     lisp_release(&function);
     lisp_env_release(&parent);
     lisp_gc_resume();
+    lisp_gc_collect_now();
     CHECK(lisp_gc_live_objects() == before);
     return 0;
 }
@@ -98,6 +99,8 @@ int main(void) {
     cycle->data.cons.cdr = lisp_retain(cycle);
     lisp_release(&cycle);
     lisp_gc_resume();
+    CHECK(lisp_gc_profile_current().collections == 0);
+    lisp_gc_collect_now();
     CHECK(lisp_gc_profile_elapsed_ns() == 100);
     lisp_gc_profile collected = lisp_gc_profile_take();
     CHECK(collected.collections == 1 && collected.failed == 0);
@@ -115,6 +118,8 @@ int main(void) {
     CHECK(census.values[LISP_NUMBER] == 1 && census.other_values == 0);
     lisp_value *reference = lisp_retain(root);
     lisp_release(&reference);
+    CHECK(lisp_gc_profile_current().collections == 0);
+    lisp_gc_collect_now();
     CHECK(lisp_gc_profile_current().collections == 1);
     lisp_gc_profile retained = lisp_gc_profile_take();
     CHECK(retained.collections == 1 && retained.scanned == 2 && retained.reclaimed == 0);
@@ -130,6 +135,7 @@ int main(void) {
     lisp_gc_profile_enable(fake_clock);
     reference = lisp_retain(root);
     lisp_release(&reference);
+    lisp_gc_collect_now();
     retained = lisp_gc_profile_take();
     CHECK(retained.scanned == 1 && retained.allocated == 0);
     lisp_release(&root);
@@ -143,6 +149,7 @@ int main(void) {
         fake_step = durations[i];
         reference = lisp_retain(root);
         lisp_release(&reference);
+        lisp_gc_collect_now();
     }
     retained = lisp_gc_profile_take();
     CHECK(retained.collections == 6 && retained.empty == 6);

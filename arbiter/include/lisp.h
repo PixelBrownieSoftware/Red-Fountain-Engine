@@ -143,6 +143,8 @@ void lisp_source_line_column(const char *text, size_t offset, int *line, int *co
 /* Internal safe points used by the evaluator while C holds borrowed references. */
 void lisp_gc_pause(void);
 void lisp_gc_resume(void);
+/* Explicit cycle-collection trigger for tests/tools; normal collection is paced. */
+void lisp_gc_collect_now(void);
 /* Number of tracked non-nil objects, for diagnostics and lifetime tests. */
 size_t lisp_gc_live_objects(void);
 

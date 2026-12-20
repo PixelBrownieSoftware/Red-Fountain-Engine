@@ -13,6 +13,79 @@
 (define (rb-build-project-file manifest-path output-path)
   (rb-write-bytecode output-path (rb-build-project-bytecode manifest-path)))
 
+(define (rb-project-sources manifest-path)
+  (append
+    (rxc-manifest-files manifest-path)
+    (list manifest-path
+          "examples/lib/prelude.real"
+          "examples/lib/real_macros.real"
+          "compiler/real_expr_compiler.real"
+          "compiler/rvasm.real"
+          "compiler/real_build.real"
+          "examples/lib/compiled_runtime.real")))
+
+(define (rb-project-cache-file manifest-path)
+  (engine-cache-path (string-append "project-only:" manifest-path)))
+
+(define (rb-project-cache-stamp-file manifest-path)
+  (string-append (rb-project-cache-file manifest-path) ".stamp"))
+
+(define (rb-project-cache-stamp manifest-path)
+  (engine-source-stamp (rb-project-sources manifest-path)))
+
+(define (rb-project-cache-fresh? manifest-path)
+  (let ((artifact (rb-project-cache-file manifest-path))
+        (stamp-file (rb-project-cache-stamp-file manifest-path)))
+    (and (file-exists? artifact)
+         (file-exists? stamp-file)
+         (equal? (file-read stamp-file)
+                 (rb-project-cache-stamp manifest-path)))))
+
+(define (rb-load-project-cache manifest-path)
+  (rb-load-bytecode (rb-project-cache-file manifest-path)))
+
+(define (rb-project-failure-file manifest-path)
+  (string-append (rb-project-cache-file manifest-path) ".failed"))
+
+(define (rb-project-failure-stamp-file manifest-path)
+  (string-append (rb-project-cache-file manifest-path) ".failed.stamp"))
+
+(define (rb-project-failure-cache-fresh? manifest-path)
+  (let ((failure-file (rb-project-failure-file manifest-path))
+        (stamp-file (rb-project-failure-stamp-file manifest-path)))
+    (and (file-exists? failure-file)
+         (file-exists? stamp-file)
+         (equal? (file-read stamp-file)
+                 (rb-project-cache-stamp manifest-path)))))
+
+(define (rb-clear-project-failure-cache manifest-path)
+  (let ((failure-file (rb-project-failure-file manifest-path))
+        (stamp-file (rb-project-failure-stamp-file manifest-path)))
+    (if (file-exists? failure-file) (file-delete failure-file) nil)
+    (if (file-exists? stamp-file) (file-delete stamp-file) nil)
+    #t))
+
+(define (rb-build-project-cached manifest-path)
+  (if (rb-project-cache-fresh? manifest-path)
+      (rb-load-project-cache manifest-path)
+      (if (rb-project-failure-cache-fresh? manifest-path)
+          (error (string-append "cached project compile error: "
+                   (file-read (rb-project-failure-file manifest-path))))
+          (let ((built (try-eval (list 'rb-build-project-bytecode manifest-path))))
+            (if (not (nth 0 built))
+                (begin
+                  (file-write (rb-project-failure-file manifest-path)
+                    (nth 1 built))
+                  (file-write (rb-project-failure-stamp-file manifest-path)
+                    (rb-project-cache-stamp manifest-path))
+                  (error (nth 1 built)))
+                (let ((artifact (rb-project-cache-file manifest-path))
+                      (stamp-file (rb-project-cache-stamp-file manifest-path)))
+                  (rb-clear-project-failure-cache manifest-path)
+                  (rb-write-bytecode artifact (nth 1 built))
+                  (file-write stamp-file (rb-project-cache-stamp manifest-path))
+                  (nth 1 built)))))))
+
 (define (rb-load-bytecode path)
   (car (read-all (file-read path))))
 

@@ -84,7 +84,9 @@ static bool gc_collecting;
 static bool transaction_active;
 static uint64_t (*gc_profile_clock)(void);
 static lisp_gc_profile gc_profile;
-static size_t gc_profile_live;
+static size_t gc_live_count;
+static size_t gc_cycle_baseline;
+#define GC_MIN_LIVE_GROWTH 4096
 
 static void gc_collect(void);
 static void env_destroy(lisp_env *env);
@@ -100,10 +102,8 @@ static void *gc_allocate(size_t size, gc_kind kind) {
     node->info.kind = kind;
     if (gc_objects) gc_objects->info.previous = node;
     gc_objects = node;
-    if (gc_profile_clock) {
-        gc_profile_live++;
-        gc_profile.allocated++;
-    }
+    gc_live_count++;
+    if (gc_profile_clock) gc_profile.allocated++;
     return node + 1;
 }
 
@@ -112,10 +112,8 @@ static void gc_free(void *object) {
     if (node->info.previous) node->info.previous->info.next = node->info.next;
     else gc_objects = node->info.next;
     if (node->info.next) node->info.next->info.previous = node->info.previous;
-    if (gc_profile_clock) {
-        gc_profile_live--;
-        gc_profile.freed++;
-    }
+    gc_live_count--;
+    if (gc_profile_clock) gc_profile.freed++;
     free(node);
 }
 
@@ -124,7 +122,16 @@ void lisp_gc_pause(void) {
 }
 
 void lisp_gc_resume(void) {
-    if (--gc_paused == 0 && gc_pending && !transaction_active && !gc_collecting)
+    if (--gc_paused != 0 || !gc_pending || transaction_active || gc_collecting)
+        return;
+    /* Cycle collection is expensive; only scan after live objects grow enough
+     * that unreachable cycles could account for meaningful heap growth. */
+    if (gc_cycle_baseline > 0 &&
+        gc_cycle_baseline - gc_cycle_baseline / 4 > gc_live_count)
+        gc_cycle_baseline = gc_live_count;
+    size_t growth = gc_cycle_baseline / 8;
+    if (growth < GC_MIN_LIVE_GROWTH) growth = GC_MIN_LIVE_GROWTH;
+    if (gc_live_count >= gc_cycle_baseline + growth)
         gc_collect();
 }
 
@@ -866,7 +873,7 @@ static void gc_edges(gc_node *node, gc_pass pass, gc_node **work) {
 static void gc_collect(void) {
     /* Trial counts remove graph-internal edges; remaining references are host roots. */
     uint64_t started = gc_profile_clock ? gc_profile_clock() : 0;
-    uint64_t scanned = gc_profile_clock ? gc_profile_live : 0, reclaimed = 0;
+    uint64_t scanned = gc_live_count, reclaimed = 0;
     bool failed = false;
     gc_collecting = true;
     gc_pending = false;
@@ -927,6 +934,7 @@ static void gc_collect(void) {
         node = next;
     }
     gc_collecting = false;
+    gc_cycle_baseline = gc_live_count;
 profile_done:
     if (gc_profile_clock) {
         uint64_t ended = gc_profile_clock();
@@ -946,7 +954,6 @@ profile_done:
 }
 
 void lisp_gc_profile_enable(uint64_t (*clock_ns)(void)) {
-    gc_profile_live = clock_ns ? lisp_gc_live_objects() : 0;
     gc_profile_clock = clock_ns;
     memset(&gc_profile, 0, sizeof(gc_profile));
 }
@@ -980,10 +987,14 @@ lisp_gc_census lisp_gc_census_snapshot(void) {
     return result;
 }
 
+void lisp_gc_collect_now(void) {
+    if (gc_collecting || gc_paused || transaction_active) return;
+    gc_pending = true;
+    gc_collect();
+}
+
 size_t lisp_gc_live_objects(void) {
-    size_t count = 0;
-    for (gc_node *node = gc_objects; node; node = node->info.next) count++;
-    return count;
+    return gc_live_count;
 }
 
 bool lisp_env_contains(lisp_env *env, const char *symbol, bool local_only) {

@@ -82,17 +82,20 @@ static int check_hook_collection(GameContext *game) {
     lisp_gc_profile before = lisp_gc_profile_current();
     CHECK(game_call_real(game, "performance-self-replacing-hook"));
     lisp_gc_profile profile = lisp_gc_profile_current();
+    CHECK(profile.collections - before.collections == 0);
+    CHECK(lisp_env_lookup(game->game_env, "performance-self-replacing-hook")->type == LISP_NIL);
+    lisp_gc_collect_now();
+    profile = lisp_gc_profile_current();
     CHECK(profile.collections - before.collections == 1);
     CHECK(profile.reclaimed - before.reclaimed == 1);
-    CHECK(lisp_env_lookup(game->game_env, "performance-self-replacing-hook")->type == LISP_NIL);
     before = profile;
     CHECK(game_run_update(game, false));
     profile = lisp_gc_profile_current();
-    CHECK(profile.collections - before.collections == 1);
+    CHECK(profile.collections - before.collections == 0);
     before = profile;
     game_render(game);
     profile = lisp_gc_profile_current();
-    CHECK(profile.collections - before.collections == 1);
+    CHECK(profile.collections - before.collections == 0);
     return 0;
 }
 

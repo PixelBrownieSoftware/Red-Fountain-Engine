@@ -57,9 +57,9 @@ awk '
     }
   }
   END {
-    if (startup != 1 || session != 1 || project != 1 || shutdown != 1 || updates != 2 || scans < 1 ||
+    if (startup != 1 || session != 1 || project != 1 || shutdown != 1 || updates != 2 ||
         sample_overhead != samples || project_overhead != project ||
-        live < 1 || update_gc <= 0 || update_gc > gc_time + 0.001) exit 1
+        live < 1 || update_gc < 0 || update_gc > gc_time + 0.001) exit 1
   }
 ' "$dir/profile.log"
 if grep -q 'hé' "$dir/profile.log"; then

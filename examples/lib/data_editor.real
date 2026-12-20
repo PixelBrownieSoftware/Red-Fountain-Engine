@@ -143,18 +143,40 @@
 
 ; ---------------------------------------------------------------- passive data
 
+(define (de-skip-line-comment text index length)
+  (if (or (>= index length) (= (string-byte-code text index) 10))
+      (if (>= index length) index (+ index 1))
+      (de-skip-line-comment text (+ index 1) length)))
+
+(define (de-skip-data-whitespace text index length)
+  (if (>= index length)
+      index
+      (let ((code (string-byte-code text index)))
+        (cond
+          ((or (= code 32) (= code 9) (= code 10) (= code 13))
+           (de-skip-data-whitespace text (+ index 1) length))
+          ((= code 59)
+           (de-skip-data-whitespace
+             text (de-skip-line-comment text (+ index 1) length) length))
+          (else index)))))
+
+; Fast passive-data convention check: a tagged data file starts with
+; optional whitespace/comments, then ( and a string tag. Full parsing happens
+; only when the file is actually opened in the editor, keeping world discovery
+; cheap for large code files.
 (define (de-passive-data? path)
   (if (not (file-exists? path))
       #f
       (let ((source (file-read path)))
         (if (not (string? source))
             #f
-            (let ((parsed (try-eval (list 'read-all source))))
-              (and (nth 0 parsed)
-                   (de-proper-list? (nth 1 parsed))
-                   (= (length (nth 1 parsed)) 1)
-                   (pair? (car (nth 1 parsed)))
-                   (string? (car (car (nth 1 parsed))))))))))
+            (let* ((length (string-byte-length source))
+                   (start (de-skip-data-whitespace source 0 length)))
+              (and (< start length)
+                   (= (string-byte-code source start) 40)
+                   (let ((tag (de-skip-data-whitespace source (+ start 1) length)))
+                     (and (< tag length)
+                          (= (string-byte-code source tag) 34)))))))))
 
 ; Sections are named (symbol record-list) entries in the root list.
 (define (de-section-candidates data index acc)

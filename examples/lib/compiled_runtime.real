@@ -30,6 +30,95 @@
           (rvm-world-stop)
           #f))))
 
+; Fast project-cache lookup without loading the REAL compiler. This keeps
+; repeated launches of cached/failed projects from re-parsing the compiler.
+(define (ec-last-sep path index)
+  (if (< index 0)
+      -1
+      (let ((code (string-byte-code path index)))
+        (if (or (= code 47) (= code 92))
+            index
+            (ec-last-sep path (- index 1))))))
+
+(define (ec-path-dir path)
+  (let ((sep (ec-last-sep path (- (string-byte-length path) 1))))
+    (if (< sep 0)
+        ""
+        (if (= sep 0)
+            (string-byte-take path 1)
+            (string-byte-take path sep)))))
+
+(define (ec-join-path dir file)
+  (if (equal? dir "")
+      file
+      (if (or (equal? dir "/") (equal? dir "\\"))
+          (string-append dir file)
+          (string-append dir "/" file))))
+
+(define (ec-manifest-field fields key)
+  (if (null? fields)
+      nil
+      (let ((entry (car fields)))
+        (if (and (pair? entry) (equal? (car entry) key))
+            entry
+            (ec-manifest-field (cdr fields) key)))))
+
+(define (ec-resolve-paths dir paths acc)
+  (if (null? paths)
+      (reverse acc)
+      (ec-resolve-paths dir (cdr paths)
+        (cons (ec-join-path dir (car paths)) acc))))
+
+(define (ec-manifest-files manifest-path)
+  (let* ((forms (read-all (file-read manifest-path)))
+         (project (if (null? forms) nil (car forms)))
+         (fields (if (pair? project) (cdr project) nil))
+         (files-field (ec-manifest-field fields 'files))
+         (entry-field (ec-manifest-field fields 'entry))
+         (dir (ec-path-dir manifest-path))
+         (raw-files
+           (if (not (null? files-field))
+               (let ((value (nth 1 files-field)))
+                 (if (and (pair? value) (pair? (car value)))
+                     (car value)
+                     value))
+               (if (not (null? entry-field))
+                   (list (nth 1 entry-field))
+                   nil))))
+    (ec-resolve-paths dir raw-files nil)))
+
+(define (ec-project-sources manifest-path)
+  (append
+    (ec-manifest-files manifest-path)
+    (list manifest-path
+          "examples/lib/prelude.real"
+          "examples/lib/real_macros.real"
+          "compiler/real_expr_compiler.real"
+          "compiler/rvasm.real"
+          "compiler/real_build.real"
+          "examples/lib/compiled_runtime.real")))
+
+(define (ec-project-cache-file manifest-path)
+  (engine-cache-path (string-append "project-only:" manifest-path)))
+
+(define (ec-project-stamp manifest-path)
+  (engine-source-stamp (ec-project-sources manifest-path)))
+
+(define (ec-project-cache-fresh? manifest-path)
+  (let ((artifact (ec-project-cache-file manifest-path))
+        (stamp-file (string-append (ec-project-cache-file manifest-path) ".stamp")))
+    (and (file-exists? artifact)
+         (file-exists? stamp-file)
+         (equal? (file-read stamp-file) (ec-project-stamp manifest-path)))))
+
+(define (ec-project-failure-fresh? manifest-path)
+  (let ((failure (string-append (ec-project-cache-file manifest-path) ".failed"))
+        (stamp-file (string-append (ec-project-cache-file manifest-path)
+                                   ".failed.stamp")))
+    (and (file-exists? failure)
+         (file-exists? stamp-file)
+         (equal? (file-read stamp-file) (ec-project-stamp manifest-path)))))
+
 (define (engine-compiled-launch-full manifest-path)
   (let ((artifact (getenv "REDEN_ENGINE_WORLD_ARTIFACT")))
     (cond
@@ -74,7 +163,7 @@
              #f))))))
 
 (define (engine-compiled-launch-project manifest-path)
-  (let ((built (try-eval (list 'rb-build-project-bytecode manifest-path))))
+  (let ((built (try-eval (list 'rb-build-project-cached manifest-path))))
     (if (not (nth 0 built))
         (begin
           (set! compiled-runtime-last-error (nth 1 built))
@@ -85,11 +174,29 @@
           manifest-path))))
 
 (define (engine-compiled-launch manifest-path)
-  (if (not (engine-compiled-ensure-runtime))
-      #f
-      (if (engine-compiled-launch-full manifest-path)
-          #t
-          (engine-compiled-launch-project manifest-path))))
+  (let* ((artifact-env (getenv "REDEN_ENGINE_WORLD_ARTIFACT"))
+         (special-env
+           (or (and artifact-env (not (equal? artifact-env "")))
+               (equal? (getenv "REDEN_BUILD_ENGINE_WORLD") "1"))))
+    (cond
+      ((and (not special-env) (ec-project-failure-fresh? manifest-path))
+       (set! compiled-runtime-last-error
+         (string-append "cached project compile error: "
+           (file-read (string-append (ec-project-cache-file manifest-path)
+                                     ".failed"))))
+       #f)
+      ((and (not special-env) (ec-project-cache-fresh? manifest-path))
+       (let ((artifact (ec-project-cache-file manifest-path)))
+         (let ((forms (read-all (file-read artifact))))
+           (if (null? forms)
+               #f
+               (engine-compiled-start-bytecode
+                 (car forms)
+                 "[GAME] Running compiled project: "
+                 manifest-path)))))
+      ((not (engine-compiled-ensure-runtime)) #f)
+      ((engine-compiled-launch-full manifest-path) #t)
+      (else (engine-compiled-launch-project manifest-path)))))
 
 (define (engine-compiled-last-error)
   compiled-runtime-last-error)
