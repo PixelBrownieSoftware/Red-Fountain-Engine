@@ -54,13 +54,18 @@ Before building or configuring:
 When the user asks to create a new world/project:
 
 1. Check `REDEN_WORLDS_DIR` for the worlds folder. If it is unset, empty or
-   does not exist, **stop and ask the user where the worlds folder should
-   go**. Do not create a project inside the engine repository.
-2. Create the new project in its own folder inside that worlds folder.
-3. Before creating files or running `git init`, ask exactly:
+   does not exist, **stop and confirm the worlds folder location with the
+   user** before creating anything. If a local `RedFountainWorlds` folder is
+   visible outside the engine repository, mention it when asking for
+   confirmation. Do not create a project inside the engine repository or
+   guess a personal absolute path.
+2. Before creating any files or running `git init`, ask exactly:
    **"Do you want to create a git repo?"**
    Wait for the answer. Run `git init` inside the new project folder only if
    the user says yes.
+3. After both the worlds folder location and the git-repo answer are
+   confirmed, create the new project in its own folder inside that worlds
+   folder.
 4. Give the project a unique id using letters, digits, `-` or `_`, and create
    `manifest.real`:
 

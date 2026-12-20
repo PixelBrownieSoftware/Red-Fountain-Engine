@@ -250,6 +250,8 @@ The engine watches the manifest and its listed files and reloads the whole
 project atomically on change. The engine repository never contains world
 content or private names; use external folders such as a local
 `RedFountainWorlds` directory and initialize a git repo per world when wanted.
+Agents creating a new world should confirm the worlds folder location and ask
+whether to create a git repo before creating project files (see `AGENTS.md`).
 
 ## Saves and `.resvsl`
 
