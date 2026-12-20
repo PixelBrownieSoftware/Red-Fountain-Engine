@@ -1,0 +1,60 @@
+#!/bin/sh
+# Verify the native Red Stone Forge (REAL compiler v2) command-line interface.
+set -eu
+
+redstone=$1
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH= cd -- "$script_dir/.." && pwd)
+cd "$root"
+
+dir=$(mktemp -d "${TMPDIR:-/tmp}/rfe-redstone.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+"$redstone" --help >"$dir/help.out"
+grep -q 'Red Stone Forge' "$dir/help.out"
+grep -q -- '--elf' "$dir/help.out"
+grep -q -- '--assemble' "$dir/help.out"
+
+"$redstone" --version >"$dir/version.out"
+grep -q 'Red Stone Forge' "$dir/version.out"
+
+if "$redstone" >"$dir/noargs.out" 2>&1; then
+    echo "redstone accepted no arguments" >&2
+    exit 1
+else
+    status=$?
+fi
+test "$status" -eq 5
+grep -q '^USAGE$' "$dir/noargs.out"
+
+cat >"$dir/args.real" <<'EOF'
+(print (arg-count))
+(print (nth 1 (args)))
+(print (nth 2 (args)))
+EOF
+
+"$redstone" "$dir/args.real" >"$dir/summary.out"
+grep -q '^OK$' "$dir/summary.out"
+
+"$redstone" --asm "$dir/args.real" "$dir/args.s" >"$dir/asm.out"
+grep -q '^ASM$' "$dir/asm.out"
+test -s "$dir/args.s"
+
+"$redstone" --assemble "$dir/args.s" "$dir/args-assembled" >"$dir/assemble.out"
+grep -q '^ELF$' "$dir/assemble.out"
+test -s "$dir/args-assembled"
+chmod +x "$dir/args-assembled"
+
+"$redstone" --elf "$dir/args.real" "$dir/args-direct" >"$dir/elf.out"
+grep -q '^ELF$' "$dir/elf.out"
+test -s "$dir/args-direct"
+chmod +x "$dir/args-direct"
+cmp "$dir/args-assembled" "$dir/args-direct"
+
+printf '3\nalpha\nbeta\n' >"$dir/expected"
+"$dir/args-assembled" alpha beta >"$dir/assembled-run.out"
+cmp "$dir/expected" "$dir/assembled-run.out"
+"$dir/args-direct" alpha beta >"$dir/direct-run.out"
+cmp "$dir/expected" "$dir/direct-run.out"
+
+echo "Red Stone Forge CLI tests passed"

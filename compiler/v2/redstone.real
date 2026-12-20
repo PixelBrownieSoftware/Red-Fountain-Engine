@@ -1,0 +1,19 @@
+; Red Stone Forge — REAL compiler v2 native CLI program.
+;
+; This is the canonical source entry point for the standalone native compiler.
+; The CMake `redstone` target bootstraps it into a Linux x86-64 ELF executable;
+; see README.md for the command-line modes.
+
+(load-file "compiler/v2/reader.real")
+(load-file "compiler/v2/load.real")
+(load-file "compiler/v2/macro.real")
+(load-file "compiler/v2/expand.real")
+(load-file "compiler/v2/core.real")
+(load-file "compiler/v2/resolve.real")
+(load-file "compiler/v2/ir.real")
+(load-file "compiler/v2/optimize.real")
+(load-file "compiler/v2/closure.real")
+(load-file "compiler/v2/x86_64.real")
+(load-file "compiler/v2/x86_asm.real")
+(load-file "compiler/v2/elf64.real")
+(load-file "compiler/v2/cli.real")

@@ -133,6 +133,10 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   rodata/bss into a freestanding static x86-64 ET_EXEC with one PT_LOAD,
   resolves fixups through a sorted label tree and emits raw executable bytes
   (plus optional hex/file-write)
+- `compiler/v2/redstone.real` — Red Stone Forge native CLI program entry:
+  loads the full v2 compiler and command-line driver
+- `compiler/v2/cli.real` — Red Stone Forge command-line driver: pipeline
+  summary, `--asm`, `--elf`, `--assemble`, `--help` and `--version`
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger
@@ -155,16 +159,56 @@ table aborts cleanly at 16384 entries; handler unwind aborts cleanly beyond
 256 nested `catch-result` frames; the 1 GiB mmap-backed no-GC bump heap
 high-water is reported by `heap-used`. The stage-1 native driver performs
 top-level `load-file` multi-file loading, `reader -> expander/macro -> core ->
-resolve -> ir -> optimize`, and supports `--asm`, `--elf` and `--assemble`
-modes. `closure.real`, `x86_64.real`, `x86_asm.real` and `elf64.real` compile
-through the native pipeline (library modules carry declared `load-file`
-dependency chains), and the full compiler reaches a **Stage-1 == Stage-2 ==
-Stage-3 byte-identical fixed point** through native compile + assemble + ELF.
-Remaining limits: no native GC/streaming for future heap growth beyond the
-1 GiB cap; `file-read` caps raw `--assemble` input at 1 MiB; full engine/world
-programs also need native host-api bindings (entities, renderer, input, UI and
-project/engine services), and exact host `%.17g` float display parity is not
-implemented yet.
+resolve -> ir -> optimize`, and supports `--asm`, `--elf`, `--assemble`,
+`--help` and `--version` modes. `closure.real`, `x86_64.real`, `x86_asm.real`
+and `elf64.real` compile through the native pipeline (library modules carry
+declared `load-file` dependency chains), and the full compiler reaches a
+**Stage-1 == Stage-2 == Stage-3 byte-identical fixed point** through native
+compile + assemble + ELF. Remaining limits: no native GC/streaming for future
+heap growth beyond the 1 GiB cap; `file-read` caps raw `--assemble` input at
+1 MiB; full engine/world programs also need native host-api bindings
+(entities, renderer, input, UI and project/engine services), and exact host
+`%.17g` float display parity is not implemented yet.
+
+### Red Stone Forge CLI
+
+Red Stone Forge is the native REAL compiler v2 command-line interface. On
+Linux x86-64, CMake can bootstrap it into a standalone native executable:
+
+```sh
+cmake --build --preset linux-headless-release --target redstone --parallel
+```
+
+The output is `build/linux-headless-release/bin/redstone`, a freestanding
+Linux x86-64 binary with no C/libc/SDL runtime dependency:
+
+```sh
+# Pipeline summary: prints OK, IR form count, heap-used and symbol-count.
+./build/linux-headless-release/bin/redstone program.real
+
+# Emit Intel-syntax x86-64 assembly text.
+./build/linux-headless-release/bin/redstone --asm program.real program.s
+
+# Compile + assemble + write a Linux x86-64 ELF64 executable.
+./build/linux-headless-release/bin/redstone --elf program.real program
+
+# Assemble existing assembly text into an ELF64 executable.
+./build/linux-headless-release/bin/redstone --assemble program.s program
+
+chmod +x program
+./program arg1 arg2
+```
+
+`--elf` means **Executable and Linkable Format**: the output is a native Linux
+x86-64 executable that runs headlessly from the command line using Linux
+syscalls directly. Such programs have `(args)`/`(arg-count)`, `(exit ...)`,
+`file-read`/`file-write`/`file-exists?`/`file-write-bytes`, and the v2 native
+runtime builtins. Set `-DREDEN_BUILD_REDSTONE=ON` to include `redstone` in
+normal builds, or run `--target redstone-test` to verify the CLI. The target
+requires Linux x86-64; other platforms currently skip it. The legacy
+`tests/v2_stage1_program.real` bootstrap entry now uses the same canonical
+`compiler/v2/redstone.real` program.
+
 The compiler supports a growing subset of REAL: functions, recursion,
 `&optional` defaults, destructuring/`&rest` parameters, `let`/`let*`/`letrec`/
 `letrec*`, closures/cells,

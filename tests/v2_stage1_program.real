@@ -1,16 +1,4 @@
-; Stage-1 native compiler program: top-level load-file is resolved by the REAL
-; v2 multi-file loader (no external concatenation), and the driver supports
-; pipeline summary, --asm and --elf modes.
-(load-file "compiler/v2/reader.real")
-(load-file "compiler/v2/load.real")
-(load-file "compiler/v2/macro.real")
-(load-file "compiler/v2/expand.real")
-(load-file "compiler/v2/core.real")
-(load-file "compiler/v2/resolve.real")
-(load-file "compiler/v2/ir.real")
-(load-file "compiler/v2/optimize.real")
-(load-file "compiler/v2/closure.real")
-(load-file "compiler/v2/x86_64.real")
-(load-file "compiler/v2/x86_asm.real")
-(load-file "compiler/v2/elf64.real")
-(load-file "tests/v2_stage1_driver.real")
+; Stage-1 native compiler program used by the bootstrap fixed-point test.
+; The canonical Red Stone Forge CLI program now lives in
+; compiler/v2/redstone.real.
+(load-file "compiler/v2/redstone.real")

@@ -1,0 +1,139 @@
+; Red Stone Forge (REAL compiler v2) native command-line driver.
+;
+; Modes:
+;   redstone <source.real>
+;       top-level load-file -> reader -> expander -> core -> resolve -> ir ->
+;       optimize summary (OK / form count / heap-used / symbol-count)
+;   redstone --asm <source.real> <out.s>
+;       compile through closure conversion and x86-64 asm text
+;   redstone --elf <source.real> <out.elf>
+;       compile + REAL-native assemble + REAL-native ELF64 write
+;   redstone --assemble <source.s> <out.elf>
+;       assemble raw Intel-syntax asm text with the REAL-native assembler/ELF
+;   redstone --help | --version
+;       command-line help / version
+
+(define rsf-version "0.1.0")
+(define cli (args))
+(define argc (arg-count))
+
+(define (rsf-usage)
+  (print "Red Stone Forge (REAL compiler v2)")
+  (print "Usage:")
+  (print "  redstone <source.real>")
+  (print "  redstone --asm <source.real> <out.s>")
+  (print "  redstone --elf <source.real> <out.elf>")
+  (print "  redstone --assemble <source.s> <out.elf>")
+  (print "  redstone --help | --version"))
+
+(define (rsf-fail label result code)
+  (print label)
+  (if result (print (nth 1 result)) #t)
+  (exit code))
+
+(define (rsf-pipeline in-path)
+  (let ((loaded (v2-load-source-result in-path)))
+    (if (not (nth 0 loaded))
+        (if (equal? (nth 2 loaded) "io")
+            (begin (print "IOERR") (exit 2))
+            (begin (print "READERR") (exit 3)))
+        (let ((expanded (v2-expand-syntax-list-result
+                          (nth 1 loaded) in-path)))
+          (if (not (nth 0 expanded))
+              (rsf-fail "EXPANDERR" expanded 7)
+              (let ((core-result (v2-lower-syntax-list-result
+                                   (nth 1 expanded) in-path)))
+                (if (not (nth 0 core-result))
+                    (rsf-fail "COREERR" core-result 4)
+                    (let ((resolve-result (v2-resolve-program-result
+                                            (nth 1 core-result) in-path)))
+                      (if (not (nth 0 resolve-result))
+                          (rsf-fail "RESERR" resolve-result 5)
+                          (let ((anf-result (v2-anf-lower-result
+                                             (nth 1 resolve-result) in-path)))
+                            (if (not (nth 0 anf-result))
+                                (rsf-fail "ANFERR" anf-result 6)
+                                (list #t (v2-optimize
+                                           (nth 1 anf-result))))))))))))))
+
+(define (rsf-compile-asm src)
+  (let ((pipeline (rsf-pipeline src)))
+    (let ((closure (v2-closure-convert-result (nth 1 pipeline) src)))
+      (if (not (nth 0 closure))
+          (rsf-fail "CLOSUREERR" closure 8)
+          (let ((asm (v2-x86-compile-program-result (nth 1 closure) src)))
+            (if (not (nth 0 asm))
+                (rsf-fail "X86ERR" asm 9)
+                asm))))))
+
+(define (rsf-asm-elf asm-text file out)
+  (let ((image (v2-asm-assemble-result asm-text file)))
+    (if (not (nth 0 image))
+        (rsf-fail "ASMERR" image 10)
+        (let ((elf (v2-elf64-emit-image-result (nth 1 image))))
+          (if (not (nth 0 elf))
+              (rsf-fail "ELFERR" elf 11)
+              (if (not (v2-elf64-write-file out (nth 1 elf)))
+                  (begin (print "WRITEERR") (exit 12))
+                  elf))))))
+
+(define (rsf-build-elf src out)
+  (let ((asm (rsf-compile-asm src)))
+    (rsf-asm-elf (nth 1 asm) src out)))
+
+(define (rsf-assemble-file src out)
+  (if (not (file-exists? src))
+      (begin (print "IOERR") (exit 2))
+      (let ((asm (file-read src)))
+        (if (null? asm)
+            (begin (print "IOERR") (exit 2))
+            (rsf-asm-elf asm src out)))))
+
+(cond
+  ((and (= argc 2) (equal? (nth 1 cli) "--help"))
+   (rsf-usage)
+   (exit 0))
+  ((and (= argc 2) (equal? (nth 1 cli) "-h"))
+   (rsf-usage)
+   (exit 0))
+  ((and (= argc 2) (equal? (nth 1 cli) "--version"))
+   (print (string-append "Red Stone Forge " rsf-version))
+   (exit 0))
+  ((= argc 2)
+   (let ((pipeline (rsf-pipeline (nth 1 cli))))
+     (print "OK")
+     (print (length (nth 1 pipeline)))
+     (print (heap-used))
+     (print (symbol-count))
+     (exit 0)))
+  ((and (= argc 4) (equal? (nth 1 cli) "--asm"))
+   (let* ((src (nth 2 cli))
+          (out (nth 3 cli))
+          (asm (rsf-compile-asm src)))
+     (if (not (file-write out (nth 1 asm)))
+         (begin (print "WRITEERR") (exit 12))
+         (begin
+           (print "ASM")
+           (print (string-byte-length (nth 1 asm)))
+           (print (heap-used))
+           (print (symbol-count))
+           (exit 0)))))
+  ((and (= argc 4) (equal? (nth 1 cli) "--elf"))
+   (let* ((src (nth 2 cli))
+          (out (nth 3 cli))
+          (elf (rsf-build-elf src out)))
+     (print "ELF")
+     (print (length (nth 1 elf)))
+     (print (heap-used))
+     (print (symbol-count))
+     (exit 0)))
+  ((and (= argc 4) (equal? (nth 1 cli) "--assemble"))
+   (let* ((src (nth 2 cli))
+          (out (nth 3 cli))
+          (elf (rsf-assemble-file src out)))
+     (print "ELF")
+     (print (length (nth 1 elf)))
+     (print (heap-used))
+     (print (symbol-count))
+     (exit 0)))
+  (else (print "USAGE") (exit 5)))

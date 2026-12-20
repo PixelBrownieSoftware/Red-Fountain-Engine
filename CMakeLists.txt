@@ -16,6 +16,7 @@ else()
 endif()
 
 option(REDEN_WITH_SDL "Build with SDL3 rendering/input support" ON)
+option(REDEN_BUILD_REDSTONE "Build the native Red Stone Forge CLI compiler (Linux x86-64)" OFF)
 set(REDEN_WEB_WORLD "" CACHE PATH "External world folder (containing manifest.real) to bundle into a WASM build")
 
 if(REDEN_WITH_SDL)
@@ -129,6 +130,71 @@ if(EMSCRIPTEN)
 endif()
 
 enable_testing()
+
+# Red Stone Forge: native REAL compiler v2 command-line driver.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
+    set(REDSTONE_BIN "${CMAKE_BINARY_DIR}/bin/redstone")
+    set(REDSTONE_ASM "${CMAKE_BINARY_DIR}/bin/redstone.s")
+    set(REDSTONE_COMPILER_SOURCES
+        ${CMAKE_SOURCE_DIR}/compiler/v2/abi.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/reader.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/load.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/macro.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/expand.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/core.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/resolve.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/ir.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/optimize.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/closure.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/x86_64.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/x86_asm.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/elf64.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/cli.real
+        ${CMAKE_SOURCE_DIR}/compiler/v2/redstone.real
+        ${CMAKE_SOURCE_DIR}/tests/v2_stage1_compile_asm.real
+        ${CMAKE_SOURCE_DIR}/tests/v2_stage1_assemble_elf.real)
+    add_custom_command(
+        OUTPUT "${REDSTONE_BIN}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin"
+        COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
+                rsf-bootstrap
+                ${CMAKE_COMMAND} -E env
+                "V2_SRC=${CMAKE_SOURCE_DIR}/compiler/v2/redstone.real"
+                "V2_ASM=${REDSTONE_ASM}"
+                "$<TARGET_FILE:game>" --headless --ticks 1
+                "${CMAKE_SOURCE_DIR}/tests/v2_stage1_compile_asm.real"
+        COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
+                rsf-bootstrap
+                ${CMAKE_COMMAND} -E env
+                "V2_ASM=${REDSTONE_ASM}"
+                "V2_OUT=${REDSTONE_BIN}"
+                "$<TARGET_FILE:game>" --headless --ticks 1
+                "${CMAKE_SOURCE_DIR}/tests/v2_stage1_assemble_elf.real"
+        COMMAND chmod +x "${REDSTONE_BIN}"
+        DEPENDS game ${REDSTONE_COMPILER_SOURCES}
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Building Red Stone Forge CLI (${REDSTONE_BIN})"
+        VERBATIM)
+    if(REDEN_BUILD_REDSTONE)
+        add_custom_target(redstone ALL DEPENDS "${REDSTONE_BIN}")
+    else()
+        add_custom_target(redstone DEPENDS "${REDSTONE_BIN}")
+    endif()
+    add_custom_target(redstone-test
+        COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_cli_test.sh" "${REDSTONE_BIN}"
+        DEPENDS redstone
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Testing Red Stone Forge CLI"
+        VERBATIM)
+    if(REDEN_BUILD_REDSTONE)
+        add_test(NAME RedstoneCliTest
+                 COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_cli_test.sh" "${REDSTONE_BIN}")
+        set_tests_properties(RedstoneCliTest PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
+    endif()
+else()
+    message(STATUS "Red Stone Forge CLI target requires Linux x86-64; skipping")
+endif()
 
 function(reden_add_real_test name file)
     add_test(NAME ${name} COMMAND game --headless --ticks 1 ${file})
