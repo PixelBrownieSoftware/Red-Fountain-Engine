@@ -24,6 +24,50 @@
           "compiler/real_build.real"
           "examples/lib/compiled_runtime.real")))
 
+; A failed project compilation (for example a UI world that uses host-only
+; globals) is remembered against the compiler itself, not against project
+; sources. Editing a world then hot-reloading does not retry a 20s GUI-freezing
+; compile every save. Set REDEN_FORCE_PROJECT_COMPILE=1 or delete the cache to
+; retry project compilation after fixing the project.
+(define (rb-project-compiler-sources manifest-path)
+  (list manifest-path
+        "examples/lib/prelude.real"
+        "examples/lib/real_macros.real"
+        "compiler/real_expr_compiler.real"
+        "compiler/rvasm.real"
+        "compiler/real_build.real"
+        "examples/lib/compiled_runtime.real"))
+
+(define (rb-project-compiler-stamp manifest-path)
+  (engine-source-stamp (rb-project-compiler-sources manifest-path)))
+
+(define (rb-project-unsupported-file manifest-path)
+  (string-append (rb-project-cache-file manifest-path) ".unsupported"))
+
+(define (rb-project-unsupported-stamp-file manifest-path)
+  (string-append (rb-project-unsupported-file manifest-path) ".stamp"))
+
+(define (rb-project-unsupported-fresh? manifest-path)
+  (let ((marker (rb-project-unsupported-file manifest-path))
+        (stamp-file (rb-project-unsupported-stamp-file manifest-path)))
+    (and (file-exists? marker)
+         (file-exists? stamp-file)
+         (equal? (file-read stamp-file)
+                 (rb-project-compiler-stamp manifest-path)))))
+
+(define (rb-clear-project-unsupported-cache manifest-path)
+  (let ((marker (rb-project-unsupported-file manifest-path))
+        (stamp-file (rb-project-unsupported-stamp-file manifest-path)))
+    (if (file-exists? marker) (file-delete marker) nil)
+    (if (file-exists? stamp-file) (file-delete stamp-file) nil)
+    #t))
+
+(define (rb-write-project-unsupported manifest-path message)
+  (file-write (rb-project-unsupported-file manifest-path) message)
+  (file-write (rb-project-unsupported-stamp-file manifest-path)
+    (rb-project-compiler-stamp manifest-path))
+  #t)
+
 (define (rb-project-cache-file manifest-path)
   (engine-cache-path (string-append "project-only:" manifest-path)))
 
@@ -78,10 +122,12 @@
                     (nth 1 built))
                   (file-write (rb-project-failure-stamp-file manifest-path)
                     (rb-project-cache-stamp manifest-path))
+                  (rb-write-project-unsupported manifest-path (nth 1 built))
                   (error (nth 1 built)))
                 (let ((artifact (rb-project-cache-file manifest-path))
                       (stamp-file (rb-project-cache-stamp-file manifest-path)))
                   (rb-clear-project-failure-cache manifest-path)
+                  (rb-clear-project-unsupported-cache manifest-path)
                   (rb-write-bytecode artifact (nth 1 built))
                   (file-write stamp-file (rb-project-cache-stamp manifest-path))
                   (nth 1 built)))))))

@@ -332,7 +332,9 @@ reload, evaluate) and scratch REPL; `arbiter/real/syntax.real` and
 `examples/lib/data_editor.real` implements the passive `.real` data editor
 (themes/links/zones and generic sections) with validator-backed edits and
 source-span writes; `examples/lib/vertical_slice_ui.real` supplies the shared
-purple/blue panel/map shell used by vertical-slice worlds; and
+purple/blue panel/map shell used by vertical-slice worlds;
+`examples/lib/piece_editor.real` provides the reusable in-game text-piece
+editor (names/descriptions saved to a project passive file); and
 `examples/lib/world_workbench.real` defines RFW
 discovery, declarative `(id label predicate handler)` actions, headless-test
 execution and error-node reporting. Inline C is retired: C supplies platform

@@ -1,0 +1,609 @@
+; examples/lib/piece_editor.real
+; Reusable in-game editor for named text pieces (rooms, objects, atmosphere)
+; stored in a project-local passive data file.
+;
+; Piece record: (id kind label description) where kind is a tab name such as
+; "rooms", "objects" or "atmosphere". Load input.real, ui.real, text-ui.real,
+; editable-field.real and vertical_slice_ui.real first. The world defines:
+;   (set! piece-editor-on-change (lambda () ...))
+; to refresh its live world when the editor saves and closes.
+
+(define piece-editor (entity-create "piece-editor"))
+(define piece-editor-on-change nil)
+
+(define (pe-min a b) (if (< a b) a b))
+(define (pe-max a b) (if (> a b) a b))
+(define (pe-clamp value low high)
+  (cond ((< value low) low) ((> value high) high) (else value)))
+
+(define (pe-proper-list? value)
+  (cond
+    ((null? value) #t)
+    ((pair? value) (pe-proper-list? (cdr value)))
+    (else #f)))
+
+(define (pe-nonempty-string? value)
+  (and (string? value) (> (string-byte-length value) 0)))
+
+(define (pe-record-valid? record)
+  (and (pe-proper-list? record)
+       (= (length record) 4)
+       (pe-nonempty-string? (nth 0 record))
+       (pe-nonempty-string? (nth 1 record))
+       (pe-nonempty-string? (nth 2 record))
+       (string? (nth 3 record))))
+
+(define (pe-records-valid? records)
+  (cond
+    ((not (pe-proper-list? records)) #f)
+    ((null? records) #t)
+    ((not (pe-record-valid? (car records))) #f)
+    (else (pe-records-valid? (cdr records)))))
+
+(define (pe-find-piece id kind records)
+  (cond
+    ((null? records) nil)
+    ((and (equal? (nth 0 (car records)) id)
+          (equal? (nth 1 (car records)) kind))
+     (car records))
+    (else (pe-find-piece id kind (cdr records)))))
+
+(define (pe-pieces-of-kind kind records)
+  (filter (lambda (record) (equal? (nth 1 record) kind)) records))
+
+(define (pe-merge-records defaults saved)
+  (append
+    (map (lambda (record)
+           (let ((hit (pe-find-piece (nth 0 record) (nth 1 record) saved)))
+             (if (null? hit)
+                 record
+                 (list (nth 0 record) (nth 1 record)
+                       (nth 2 hit) (nth 3 hit)))))
+         defaults)
+    (filter (lambda (record)
+              (null? (pe-find-piece (nth 0 record) (nth 1 record) defaults)))
+            saved)))
+
+; Read saved overrides over defaults. Missing/invalid files fall back to the
+; defaults so new default pieces stay available after an upgrade.
+(define (pe-read path tag defaults)
+  (if (not (file-exists? path))
+      defaults
+      (let ((data (read-data-file path)))
+        (if (and (pe-proper-list? data)
+                 (>= (length data) 3)
+                 (equal? (nth 0 data) tag)
+                 (pe-proper-list? (nth 2 data))
+                 (>= (length (nth 2 data)) 2)
+                 (equal? (nth 0 (nth 2 data)) 'pieces)
+                 (pe-records-valid? (nth 1 (nth 2 data))))
+            (pe-merge-records defaults (nth 1 (nth 2 data)))
+            defaults))))
+
+(define (pe-write path tag pieces)
+  (if (not (pe-records-valid? pieces))
+      #f
+      (file-write path
+        (string-append
+          (write-data (list tag 1 (list 'pieces pieces)))
+          "\n"))))
+
+(define (pe-update-record pieces id kind label description)
+  (map (lambda (record)
+         (if (and (equal? (nth 0 record) id)
+                  (equal? (nth 1 record) kind))
+             (list id kind label description)
+             record))
+       pieces))
+
+(define (pe-clamp-number value low high)
+  (pe-clamp value low high))
+
+(define (pe-field-ok? text) #t)
+
+; --------------------------------------------------------------- editor state
+
+(entity-set piece-editor "open" #f)
+(entity-set piece-editor "path" "")
+(entity-set piece-editor "tag" "")
+(entity-set piece-editor "title" "Pieces")
+(entity-set piece-editor "pieces" nil)
+(entity-set piece-editor "selected" nil)
+(entity-set piece-editor "tab" "rooms")
+(entity-set piece-editor "focus" nil)
+(entity-set piece-editor "list-scroll" 0)
+(entity-set piece-editor "status" "")
+(entity-set piece-editor "preview-key" nil)
+(entity-set piece-editor "preview-lines" nil)
+(entity-set piece-editor "label" (edit-field "" 100 pe-field-ok?))
+(entity-set piece-editor "description" (edit-field "" 600 pe-field-ok?))
+
+(define (pe-open?) (entity-get piece-editor "open"))
+(define (pe-tab) (entity-get piece-editor "tab"))
+(define (pe-focus-name) (entity-get piece-editor "focus"))
+(define (pe-title)
+  (let ((title (entity-get piece-editor "title")))
+    (if (string? title) title "Pieces")))
+
+(define (pe-kind-label kind)
+  (cond
+    ((equal? kind "rooms") "Rooms")
+    ((equal? kind "objects") "Objects")
+    ((equal? kind "atmosphere") "Atmosphere")
+    (else kind)))
+
+(define (pe-field-by-name name)
+  (if (equal? name "label")
+      (entity-get piece-editor "label")
+      (if (equal? name "description")
+          (entity-get piece-editor "description")
+          nil)))
+
+(define (pe-blur)
+  (if (string? (pe-focus-name))
+      (begin (input-text-mode #f) #t)
+      #f)
+  (entity-set piece-editor "focus" nil)
+  #t)
+
+(define (pe-focus name)
+  (entity-set piece-editor "focus" name)
+  (input-text-mode #t)
+  #t)
+
+(define (pe-sync-current)
+  (let ((id (entity-get piece-editor "selected"))
+        (kind (pe-tab)))
+    (if (not (string? id))
+        #t
+        (let ((label (edit-text (entity-get piece-editor "label")))
+              (description (edit-text (entity-get piece-editor "description"))))
+          (if (not (pe-nonempty-string? label))
+              (begin
+                (entity-set piece-editor "status" "Name cannot be empty.")
+                #f)
+              (begin
+                (entity-set piece-editor "pieces"
+                  (pe-update-record (entity-get piece-editor "pieces")
+                    id kind label description))
+                #t))))))
+
+(define (pe-fill-fields)
+  (let* ((id (entity-get piece-editor "selected"))
+         (kind (pe-tab))
+         (record (if (string? id)
+                     (pe-find-piece id kind (entity-get piece-editor "pieces"))
+                     nil)))
+    (if (null? record)
+        (begin
+          (edit-set-text (entity-get piece-editor "label") "")
+          (edit-set-text (entity-get piece-editor "description") ""))
+        (begin
+          (edit-set-text (entity-get piece-editor "label") (nth 2 record))
+          (edit-set-text (entity-get piece-editor "description") (nth 3 record))))))
+
+(define (pe-visible-row-count)
+  (pe-max 1 (floor (/ (- (nth 3 (pe-list-rect)) 8) 34))))
+
+(define (pe-filtered-pieces)
+  (pe-pieces-of-kind (pe-tab) (entity-get piece-editor "pieces")))
+
+(define (pe-item-index id records index)
+  (cond
+    ((null? records) nil)
+    ((equal? (nth 0 (car records)) id) index)
+    (else (pe-item-index id (cdr records) (+ index 1)))))
+
+(define (pe-ensure-selected-visible)
+  (let* ((id (entity-get piece-editor "selected"))
+         (index (if (string? id)
+                    (pe-item-index id (pe-filtered-pieces) 0)
+                    nil))
+         (rows (pe-visible-row-count))
+         (scroll (entity-get piece-editor "list-scroll")))
+    (if (integer? index)
+        (cond
+          ((< index scroll)
+           (entity-set piece-editor "list-scroll" index))
+          ((>= index (+ scroll rows))
+           (entity-set piece-editor "list-scroll" (- (+ index 1) rows))))
+        nil)))
+
+(define (pe-select id)
+  (begin
+    (pe-sync-current)
+    (entity-set piece-editor "selected" id)
+    (pe-fill-fields)
+    (pe-ensure-selected-visible)
+    (entity-set piece-editor "status" (string-append "Editing " id "."))
+    #t))
+
+(define (pe-select-first-in-tab)
+  (let ((items (pe-filtered-pieces)))
+    (if (null? items)
+        (begin
+          (entity-set piece-editor "selected" nil)
+          (pe-fill-fields))
+        (begin
+          (entity-set piece-editor "selected" (nth 0 (car items)))
+          (pe-fill-fields)))))
+
+(define (pe-switch-tab kind)
+  (begin
+    (pe-sync-current)
+    (pe-blur)
+    (entity-set piece-editor "tab" kind)
+    (entity-set piece-editor "list-scroll" 0)
+    (pe-select-first-in-tab)
+    #t))
+
+(define (pe-open path tag defaults title)
+  (begin
+    (pe-blur)
+    (entity-set piece-editor "path" path)
+    (entity-set piece-editor "tag" tag)
+    (entity-set piece-editor "title" title)
+    (entity-set piece-editor "pieces" defaults)
+    (entity-set piece-editor "tab" "rooms")
+    (entity-set piece-editor "selected" nil)
+    (entity-set piece-editor "list-scroll" 0)
+    (entity-set piece-editor "preview-key" nil)
+    (entity-set piece-editor "status"
+      (string-append "Editing " path))
+    (pe-select-first-in-tab)
+    (entity-set piece-editor "open" #t)
+    #t))
+
+(define (pe-close)
+  (let ((ok (pe-sync-current)))
+    (if (not ok)
+        #f
+        (let ((path (entity-get piece-editor "path"))
+              (tag (entity-get piece-editor "tag"))
+              (pieces (entity-get piece-editor "pieces")))
+          (if (pe-write path tag pieces)
+              (begin
+                (pe-blur)
+                (entity-set piece-editor "open" #f)
+                (if (callable? piece-editor-on-change)
+                    (piece-editor-on-change)
+                    nil)
+                #t)
+              (begin
+                (entity-set piece-editor "status"
+                  (string-append "Could not save " path))
+                #f))))))
+
+; --------------------------------------------------------------- geometry
+
+(define (pe-panel-rect)
+  (let* ((size (renderer-size))
+         (sw (car size))
+         (sh (nth 1 size))
+         (w (pe-min 1180 (pe-max 720 (- sw 48))))
+         (h (pe-min 760 (pe-max 480 (- sh 64)))))
+    (list (pe-max 0 (floor (/ (- sw w) 2)))
+          (pe-max 0 (floor (/ (- sh h) 2)))
+          w h)))
+
+(define (pe-close-rect)
+  (let ((p (pe-panel-rect)))
+    (list (- (+ (nth 0 p) (nth 2 p)) 210) (+ (nth 1 p) 12) 190 28)))
+
+(define (pe-tab-rect index)
+  (let ((p (pe-panel-rect)))
+    (list (+ (nth 0 p) 22 (* index 138))
+          (+ (nth 1 p) 52) 128 30)))
+
+(define (pe-list-rect)
+  (let ((p (pe-panel-rect)))
+    (list (+ (nth 0 p) 20) (+ (nth 1 p) 96)
+          300 (- (nth 3 p) 124))))
+
+(define (pe-list-row-rect index)
+  (let* ((lr (pe-list-rect))
+         (y (+ (nth 1 lr) 4 (* index 34))))
+    (list (+ (nth 0 lr) 4) y (- (nth 2 lr) 22) 32)))
+
+(define (pe-form-x)
+  (+ (nth 0 (pe-panel-rect)) 344))
+
+(define (pe-form-width)
+  (- (nth 2 (pe-panel-rect)) 366))
+
+(define (pe-label-rect)
+  (let ((p (pe-panel-rect)))
+    (list (pe-form-x) (+ (nth 1 p) 128) (pe-form-width) 30)))
+
+(define (pe-description-rect)
+  (let ((p (pe-panel-rect)))
+    (list (pe-form-x) (+ (nth 1 p) 194) (pe-form-width) 30)))
+
+(define (pe-preview-rect)
+  (let* ((p (pe-panel-rect))
+         (top (+ (nth 1 p) 244))
+         (bottom (- (+ (nth 1 p) (nth 3 p)) 42)))
+    (list (pe-form-x) top (pe-form-width) (pe-max 80 (- bottom top)))))
+
+; --------------------------------------------------------------- input
+
+(define (pe-move-selection direction)
+  (pe-sync-current)
+  (pe-blur)
+  (let* ((items (pe-filtered-pieces))
+         (count (length items))
+         (current (entity-get piece-editor "selected")))
+    (if (= count 0)
+        nil
+        (let* ((found (if (string? current)
+                          (pe-item-index current items 0)
+                          nil))
+               (index (if (integer? found) found 0))
+               (next (pe-clamp (+ index direction) 0 (- count 1))))
+          (pe-select (nth 0 (nth next items)))))))
+
+(define (pe-focus-next)
+  (let ((focus (pe-focus-name)))
+    (cond
+      ((equal? focus "label")
+       (pe-sync-current)
+       (pe-focus "description"))
+      ((equal? focus "description")
+       (pe-sync-current)
+       (pe-blur))
+      (else (pe-focus "label")))))
+
+(define (pe-key key)
+  (let ((focus (pe-focus-name)))
+    (cond
+      ((or (= key KEY-ESCAPE)) (pe-close))
+      ((= key KEY-TAB) (pe-focus-next))
+      ((string? focus)
+       (if (= key KEY-ENTER)
+           (begin (pe-sync-current) (pe-blur))
+           (let ((field (pe-field-by-name focus)))
+             (if (null? field) nil (edit-handle-key field key)))))
+      ((= key KEY-UP) (pe-move-selection -1))
+      ((= key KEY-DOWN) (pe-move-selection 1))
+      ((= key KEY-LEFT)
+       (let ((tab (pe-tab)))
+         (pe-switch-tab
+           (cond ((equal? tab "objects") "rooms")
+                 ((equal? tab "atmosphere") "objects")
+                 (else "rooms")))))
+      ((= key KEY-RIGHT)
+       (let ((tab (pe-tab)))
+         (pe-switch-tab
+           (cond ((equal? tab "rooms") "objects")
+                 ((equal? tab "objects") "atmosphere")
+                 (else "atmosphere")))))
+      (else nil))))
+
+(define (pe-text text)
+  (let ((focus (pe-focus-name)))
+    (if (string? focus)
+        (let ((field (pe-field-by-name focus)))
+          (if (null? field) #f (edit-handle-text field text)))
+        #f)))
+
+(define (pe-row-index-at my)
+  (let* ((lr (pe-list-rect))
+         (top (+ (nth 1 lr) 4))
+         (rows (pe-visible-row-count)))
+    (if (and (>= my top)
+             (< my (+ top (* rows 34)))
+             (< (- my top) (* rows 34)))
+        (pe-clamp (floor (/ (- my top) 34)) 0 (- rows 1))
+        nil)))
+
+(define (pe-click mx my)
+  (let* ((p (pe-panel-rect))
+         (inside (ui-hit? (nth 0 p) (nth 1 p)
+                          (nth 2 p) (nth 3 p) mx my)))
+    (if (not inside)
+        (pe-blur)
+        (cond
+          ((let ((r (pe-close-rect)))
+             (and (>= mx (nth 0 r)) (< mx (+ (nth 0 r) (nth 2 r)))
+                  (>= my (nth 1 r)) (< my (+ (nth 1 r) (nth 3 r)))))
+           (pe-close))
+          ((let ((r (pe-tab-rect 0)))
+             (and (>= mx (nth 0 r)) (< mx (+ (nth 0 r) (nth 2 r)))
+                  (>= my (nth 1 r)) (< my (+ (nth 1 r) (nth 3 r)))))
+           (pe-switch-tab "rooms"))
+          ((let ((r (pe-tab-rect 1)))
+             (and (>= mx (nth 0 r)) (< mx (+ (nth 0 r) (nth 2 r)))
+                  (>= my (nth 1 r)) (< my (+ (nth 1 r) (nth 3 r)))))
+           (pe-switch-tab "objects"))
+          ((let ((r (pe-tab-rect 2)))
+             (and (>= mx (nth 0 r)) (< mx (+ (nth 0 r) (nth 2 r)))
+                  (>= my (nth 1 r)) (< my (+ (nth 1 r) (nth 3 r)))))
+           (pe-switch-tab "atmosphere"))
+          ((let ((r (pe-label-rect)))
+             (and (>= mx (nth 0 r)) (< mx (+ (nth 0 r) (nth 2 r)))
+                  (>= my (nth 1 r)) (< my (+ (nth 1 r) (nth 3 r)))))
+           (pe-focus "label")
+           (let* ((r (pe-label-rect))
+                  (field (entity-get piece-editor "label"))
+                  (offset (edit-hit-offset field (nth 0 r) (nth 2 r) 1 mx)))
+             (edit-select field offset offset))
+           #t)
+          ((let ((r (pe-description-rect)))
+             (and (>= mx (nth 0 r)) (< mx (+ (nth 0 r) (nth 2 r)))
+                  (>= my (nth 1 r)) (< my (+ (nth 1 r) (nth 3 r)))))
+           (pe-focus "description")
+           (let* ((r (pe-description-rect))
+                  (field (entity-get piece-editor "description"))
+                  (offset (edit-hit-offset field (nth 0 r) (nth 2 r) 1 mx)))
+             (edit-select field offset offset))
+           #t)
+          (else
+            (let* ((row (pe-row-index-at my))
+                   (lr (pe-list-rect)))
+              (if (and (integer? row)
+                       (>= mx (nth 0 lr))
+                       (< mx (+ (nth 0 lr) (nth 2 lr))))
+                  (let* ((items (pe-filtered-pieces))
+                         (scroll (entity-get piece-editor "list-scroll"))
+                         (index (+ scroll row)))
+                    (if (< index (length items))
+                        (pe-select (nth 0 (nth index items)))
+                        (pe-blur)))
+                  (pe-blur))))))))
+
+(define (pe-wheel dx dy)
+  (let* ((items (pe-filtered-pieces))
+         (rows (pe-visible-row-count))
+         (maximum (pe-max 0 (- (length items) rows))))
+    (entity-set piece-editor "list-scroll"
+      (pe-clamp (+ (entity-get piece-editor "list-scroll") (* dy 3))
+                0 maximum))
+    #t))
+
+; --------------------------------------------------------------- drawing
+
+(define (pe-cached-lines text width)
+  (let ((key (list text width)))
+    (if (equal? key (entity-get piece-editor "preview-key"))
+        (entity-get piece-editor "preview-lines")
+        (let ((lines (wrap-pixels text width 1 nil)))
+          (entity-set piece-editor "preview-key" key)
+          (entity-set piece-editor "preview-lines" lines)
+          lines))))
+
+(define (pe-draw-lines lines x y bottom line-h)
+  (if (or (null? lines) (>= y bottom))
+      nil
+      (begin
+        (vsu-draw-text (car lines) x y vsu-text 1)
+        (pe-draw-lines (cdr lines) x (+ y line-h) bottom line-h))))
+
+(define (pe-take items count)
+  (if (or (<= count 0) (null? items))
+      nil
+      (cons (car items) (pe-take (cdr items) (- count 1)))))
+
+(define (pe-drop items count)
+  (if (or (<= count 0) (null? items))
+      items
+      (pe-drop (cdr items) (- count 1))))
+
+(define (pe-draw-tabs)
+  (let* ((tabs (list "rooms" "objects" "atmosphere"))
+         (tab (pe-tab)))
+    (vsu-draw-shell-button (pe-tab-rect 0) "Rooms" (equal? tab "rooms"))
+    (vsu-draw-shell-button (pe-tab-rect 1) "Objects" (equal? tab "objects"))
+    (vsu-draw-shell-button (pe-tab-rect 2) "Atmosphere"
+      (equal? tab "atmosphere"))))
+
+(define (pe-draw-list-row record index selected)
+  (let* ((rect (pe-list-row-rect index))
+         (id (nth 0 record))
+         (label (nth 2 record)))
+    (if selected
+        (begin
+          (vsu-fill (vsu-mix vsu-panel-alt vsu-accent 0.42)
+            (nth 0 rect) (nth 1 rect) (nth 2 rect) (nth 3 rect))
+          (vsu-fill vsu-accent-bright (nth 0 rect) (nth 1 rect) 3 (nth 3 rect)))
+        nil)
+    (vsu-draw-text label (+ (nth 0 rect) 10) (+ (nth 1 rect) 3)
+      (if selected vsu-accent-bright vsu-text) 0.9)
+    (vsu-draw-text id (+ (nth 0 rect) 10) (+ (nth 1 rect) 17)
+      vsu-muted 0.66)))
+
+(define (pe-draw-list-rows items selected index)
+  (if (null? items)
+      nil
+      (begin
+        (pe-draw-list-row (car items) index
+          (equal? (nth 0 (car items)) selected))
+        (pe-draw-list-rows (cdr items) selected (+ index 1)))))
+
+(define (pe-draw-list)
+  (let* ((lr (pe-list-rect))
+         (items (pe-filtered-pieces))
+         (scroll (entity-get piece-editor "list-scroll"))
+         (rows (pe-visible-row-count))
+         (visible (pe-take (pe-drop items scroll) rows)))
+    (vsu-fill vsu-panel-alt (nth 0 lr) (nth 1 lr) (nth 2 lr) (nth 3 lr))
+    (vsu-draw-border (nth 0 lr) (nth 1 lr) (nth 2 lr) (nth 3 lr) 1 vsu-border)
+    (pe-draw-list-rows visible
+      (entity-get piece-editor "selected") 0)
+    (if (> (length items) rows)
+        (let* ((track-x (- (+ (nth 0 lr) (nth 2 lr)) 14))
+               (track-y (+ (nth 1 lr) 6))
+               (track-h (- (nth 3 lr) 12))
+               (thumb-h (pe-max 24 (floor (/ (* track-h rows) (length items)))))
+               (thumb-y (+ (nth 1 lr) 6
+                            (floor (/ (* (- track-h thumb-h) scroll)
+                                      (pe-max 1 (- (length items) rows)))))))
+          (vsu-fill (vsu-mix vsu-panel vsu-background 0.55)
+            track-x track-y 8 track-h)
+          (vsu-fill vsu-accent track-x thumb-y 8 thumb-h))
+        nil)))
+
+(define (pe-draw-form)
+  (let* ((p (pe-panel-rect))
+         (id (entity-get piece-editor "selected"))
+         (kind (pe-tab))
+         (fx (pe-form-x))
+         (label-rect (pe-label-rect))
+         (desc-rect (pe-description-rect))
+         (preview (pe-preview-rect))
+         (label-field (entity-get piece-editor "label"))
+         (desc-field (entity-get piece-editor "description")))
+    (vsu-draw-text
+      (if (string? id)
+          (string-append "PIECE  " id "  ·  " (pe-kind-label kind))
+          "No piece selected")
+      fx (+ (nth 1 p) 100) vsu-muted 0.85)
+    (vsu-draw-text "NAME / LABEL" fx (+ (nth 1 p) 112) vsu-accent 0.82)
+    (edit-draw label-field (nth 0 label-rect) (nth 1 label-rect)
+      (nth 2 label-rect) (nth 3 label-rect) 1
+      (equal? (pe-focus-name) "label"))
+    (vsu-draw-border (nth 0 label-rect) (nth 1 label-rect)
+      (nth 2 label-rect) (nth 3 label-rect) 1 vsu-border-strong)
+    (vsu-draw-text "DESCRIPTION" fx (+ (nth 1 p) 176) vsu-accent 0.82)
+    (edit-draw desc-field (nth 0 desc-rect) (nth 1 desc-rect)
+      (nth 2 desc-rect) (nth 3 desc-rect) 1
+      (equal? (pe-focus-name) "description"))
+    (vsu-draw-border (nth 0 desc-rect) (nth 1 desc-rect)
+      (nth 2 desc-rect) (nth 3 desc-rect) 1 vsu-border-strong)
+    (vsu-fill vsu-panel-alt (nth 0 preview) (nth 1 preview)
+      (nth 2 preview) (nth 3 preview))
+    (vsu-draw-border (nth 0 preview) (nth 1 preview)
+      (nth 2 preview) (nth 3 preview) 1 vsu-border)
+    (vsu-draw-text "PREVIEW" (+ (nth 0 preview) 12)
+      (+ (nth 1 preview) 10) vsu-muted 0.78)
+    (pe-draw-lines
+      (pe-cached-lines (edit-text desc-field) (- (nth 2 preview) 24))
+      (+ (nth 0 preview) 12) (+ (nth 1 preview) 32)
+      (- (+ (nth 1 preview) (nth 3 preview)) 8) (line-height 1))))
+
+(define (piece-editor-draw)
+  (if (not (pe-open?))
+      nil
+      (let* ((size (renderer-size))
+             (sw (car size))
+             (sh (nth 1 size))
+             (p (pe-panel-rect))
+             (x (nth 0 p))
+             (y (nth 1 p))
+             (w (nth 2 p))
+             (h (nth 3 p)))
+        (renderer-draw-rect 0 0 sw sh 8 7 18 205 1)
+        (vsu-fill vsu-panel x y w h)
+        (vsu-draw-border x y w h 2 vsu-accent)
+        (vsu-draw-text (string-append "EDIT PIECES · " (pe-title))
+          (+ x 22) (+ y 12) vsu-accent-bright 1.12)
+        (vsu-draw-text "Room, object and atmosphere text saved to pieces.real"
+          (+ x 22) (+ y 34) vsu-muted 0.78)
+        (vsu-draw-shell-button (pe-close-rect) "Save & close (F6)" #f)
+        (pe-draw-tabs)
+        (pe-draw-list)
+        (pe-draw-form)
+        (vsu-draw-text
+          "Tab/click edits · Up/Down selects · Enter leaves field · F6 saves & closes"
+          (+ x 22) (- (+ y h) 30) vsu-muted 0.78)
+        (vsu-draw-text (entity-get piece-editor "status")
+          (+ x 22) (- (+ y h) 16) vsu-accent 0.72))))

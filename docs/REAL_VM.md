@@ -512,7 +512,11 @@ explicit test artifact. When the full world is active, C invokes compiled
 `engine-update`/`engine-render`/`engine-reload-project` labels directly, and
 navigation/input/overlay logic runs in compiled REAL with no C-interpreter
 dispatch. If no fresh full-world artifact is available, it falls back to the
-project-only compiled world and then the C interpreter. Project switches
+project-only compiled world and then the C interpreter. After a project
+compile failure, the fast path remembers the project as unsupported against
+the compiler-only stamp (`.unsupported`) so editing/hot-reloading world files
+does not retry a long compile on every save; set
+`REDEN_FORCE_PROJECT_COMPILE=1` or remove the cache entry to retry. Project switches
 requested from inside the compiled world are queued and handled by C between
 frames. `define-persistent` is compiled as top-level initialization and
 project hook functions take precedence over `events.real` null placeholders.

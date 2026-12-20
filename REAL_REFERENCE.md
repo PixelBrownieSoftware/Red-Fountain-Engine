@@ -593,7 +593,13 @@ Load only what a project uses:
   `examples/lib/vertical_slice_ui.real` (loaded after text-ui and panel_layout)
   provides the shared purple/blue palette, panel/button chrome, header layout
   button, default panel rects and map geometry/zoom-control helpers
-  (`vsu-`-prefixed).
+  (`vsu-`-prefixed). `examples/lib/piece_editor.real` (loaded after input, ui,
+  text-ui, editable-field and vertical-slice-ui) provides a reusable modal
+  editor for `(id kind label description)` text pieces: `pe-read`/`pe-write`
+  persist overrides in a passive project file, `pe-open`/`pe-close` manage the
+  editor, `pe-key`/`pe-text`/`pe-click`/`pe-wheel` route input, and
+  `piece-editor-draw` renders it; the world sets `piece-editor-on-change` to
+  refresh live content after save.
 - `examples/lib/bnumber.real`: bounded numbers in -1..+1 and Storytron/SWAT
   Blend helpers (`bn-clamp`, `bn-blend`, `bn-move`, `bn-sum`, `bn-diff`,
   `bn-decay`, `bn-positive`, `bn-band`).

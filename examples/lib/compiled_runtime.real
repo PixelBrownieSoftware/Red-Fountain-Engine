@@ -119,6 +119,40 @@
          (file-exists? stamp-file)
          (equal? (file-read stamp-file) (ec-project-stamp manifest-path)))))
 
+; Keep the same compiler-only stamp as compiler/real_build.real so the fast
+; launch path can skip the project compiler without loading it.
+(define (ec-project-compiler-sources manifest-path)
+  (list manifest-path
+        "examples/lib/prelude.real"
+        "examples/lib/real_macros.real"
+        "compiler/real_expr_compiler.real"
+        "compiler/rvasm.real"
+        "compiler/real_build.real"
+        "examples/lib/compiled_runtime.real"))
+
+(define (ec-project-compiler-stamp manifest-path)
+  (engine-source-stamp (ec-project-compiler-sources manifest-path)))
+
+(define (ec-project-unsupported-file manifest-path)
+  (string-append (ec-project-cache-file manifest-path) ".unsupported"))
+
+(define (ec-project-unsupported-stamp-file manifest-path)
+  (string-append (ec-project-unsupported-file manifest-path) ".stamp"))
+
+(define (ec-project-unsupported-fresh? manifest-path)
+  (let ((marker (ec-project-unsupported-file manifest-path))
+        (stamp-file (ec-project-unsupported-stamp-file manifest-path)))
+    (and (file-exists? marker)
+         (file-exists? stamp-file)
+         (equal? (file-read stamp-file)
+                 (ec-project-compiler-stamp manifest-path)))))
+
+(define (ec-project-unsupported-message manifest-path)
+  (let ((failure (string-append (ec-project-cache-file manifest-path) ".failed")))
+    (if (file-exists? failure)
+        (file-read failure)
+        "project compiler skipped (cached unsupported project)")))
+
 (define (engine-compiled-launch-full manifest-path)
   (let ((artifact (getenv "REDEN_ENGINE_WORLD_ARTIFACT")))
     (cond
@@ -179,6 +213,13 @@
            (or (and artifact-env (not (equal? artifact-env "")))
                (equal? (getenv "REDEN_BUILD_ENGINE_WORLD") "1"))))
     (cond
+      ((and (not special-env)
+            (not (equal? (getenv "REDEN_FORCE_PROJECT_COMPILE") "1"))
+            (ec-project-unsupported-fresh? manifest-path))
+       (set! compiled-runtime-last-error
+         (string-append "cached project compile error: "
+           (ec-project-unsupported-message manifest-path)))
+       #f)
       ((and (not special-env) (ec-project-failure-fresh? manifest-path))
        (set! compiled-runtime-last-error
          (string-append "cached project compile error: "
