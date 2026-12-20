@@ -41,6 +41,9 @@
 /* Input builtins (stateless — registered directly, not via PlatformModule) */
 #include "input_bindings.h"
 
+/* Console builtins for the Arbiter Reden Command terminal mode. */
+#include "console_bindings.h"
+
 /* Arbiter (Lisp layer) */
 #include "lisp.h"
 #include "reload.h"
@@ -522,6 +525,33 @@ static bool game_call_world_hook(GameContext *ctx, const char *name) {
     return ok;
 }
 
+/* Run the project-owned terminal entry point once for the Arbiter Reden
+ * Command. Console I/O primitives are in C; the reading loop and all command
+ * policy stay in the project's REAL code. */
+static bool game_run_console(GameContext *ctx) {
+    if (!ctx) return false;
+    if (real_vm_world_active()) {
+        if (!real_vm_world_has_label("console-main")) {
+            fprintf(stderr,
+                    "[ARC] Arbiter Reden Command: project does not define console-main\n");
+            return false;
+        }
+        return game_call_world_hook(ctx, "console-main");
+    }
+    if (!lisp_env_contains(ctx->game_env, "console-main", false)) {
+        fprintf(stderr,
+                "[ARC] Arbiter Reden Command: project does not define console-main\n");
+        return false;
+    }
+    lisp_value *fn = lisp_env_lookup(ctx->game_env, "console-main");
+    if (!fn || !lisp_is_callable(fn)) {
+        fprintf(stderr,
+                "[ARC] Arbiter Reden Command: console-main must be callable\n");
+        return false;
+    }
+    return game_call_real(ctx, "console-main");
+}
+
 static void game_process_pending_launch(GameContext *ctx) {
     if (!ctx || !pending_launch_path[0]) return;
     char path[sizeof(pending_launch_path)];
@@ -984,7 +1014,7 @@ static bool game_run_update(GameContext *ctx, bool advance_time) {
 }
 
 GameContext *game_create(const char *game_file_path, const char *project_manifest,
-                         bool headless, uint32_t seed, uint32_t step_us) {
+                         bool headless, bool cli, uint32_t seed, uint32_t step_us) {
     GameContext *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) {
         fprintf(stderr, "[GAME] Could not allocate game context\n");
@@ -1013,8 +1043,9 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     }
     ctx->rng_state = seed;
     ctx->step_us = headless ? (step_us ? step_us : 16667) : 0;
+    bool no_host_runtime = headless || cli;
     
-    if (!headless) {
+    if (!no_host_runtime) {
         ctx->io = malloc(sizeof(*ctx->io));
         if (!ctx->io) {
             fprintf(stderr, "[GAME] Could not allocate I/O context\n");
@@ -1066,6 +1097,7 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     lisp_release(&quit);
     project_bindings_register(ctx->game_env);
     vessel_bindings_register(ctx->game_env);
+    console_bindings_register(ctx->game_env);
     real_vm_bindings_register(ctx->game_env);
     if (lisp_error_occurred()) {
         game_destroy(ctx);
@@ -1087,9 +1119,10 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
 
     /* Register stateless input builtins (key, mouse, gamepad queries). */
     input_bindings_register(ctx->game_env);
-    /* Headless compiles still need the renderer host API names discoverable by
-     * the compiler; the builtins report clean errors if called without a backend. */
-    if (headless) {
+    /* Headless/console compiles still need the renderer host API names
+     * discoverable by the compiler; the builtins report clean errors if called
+     * without a backend. */
+    if (headless || cli) {
         extern void renderer_bindings_register(lisp_env *env);
         renderer_bindings_register(ctx->game_env);
     }
@@ -1104,8 +1137,8 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
             const PlatformModule *mod = platform_module_at(i);
             if (!mod || !mod->name) continue;
 
-            // In headless mode, skip graphics modules.
-            if (headless && strcmp(mod->name, "renderer") == 0) {
+            // In headless/console mode, skip graphics modules.
+            if ((headless || cli) && strcmp(mod->name, "renderer") == 0) {
                 continue;
             }
 
@@ -1315,6 +1348,40 @@ static bool parse_u32(const char *text, uint32_t *value) {
     return true;
 }
 
+#ifdef _WIN32
+#define ARC_DUP _dup
+#define ARC_DUP2 _dup2
+#define ARC_CLOSE _close
+static int arc_stdout_fd(void) { return _fileno(stdout); }
+static int arc_stderr_fd(void) { return _fileno(stderr); }
+#else
+#define ARC_DUP dup
+#define ARC_DUP2 dup2
+#define ARC_CLOSE close
+static int arc_stdout_fd(void) { return STDOUT_FILENO; }
+static int arc_stderr_fd(void) { return STDERR_FILENO; }
+#endif
+
+/* Keep engine boot/reload diagnostics on stderr while the Arbiter Reden
+ * Command initializes; project output alone owns stdout in console mode. */
+static int cli_redirect_stdout_to_stderr(void) {
+    fflush(stdout);
+    int saved = ARC_DUP(arc_stdout_fd());
+    if (saved < 0) return -1;
+    if (ARC_DUP2(arc_stderr_fd(), arc_stdout_fd()) < 0) {
+        ARC_CLOSE(saved);
+        return -1;
+    }
+    return saved;
+}
+
+static void cli_restore_stdout(int saved) {
+    if (saved < 0) return;
+    fflush(stdout);
+    ARC_DUP2(saved, arc_stdout_fd());
+    ARC_CLOSE(saved);
+}
+
 #ifdef __EMSCRIPTEN__
 static void browser_frame(void *context) {
     GameContext *game = context;
@@ -1339,7 +1406,7 @@ int main(int argc, char *argv[]) {
     // Check for editor mode
     int editor_mode = 0;
     const char *game_file = "examples/launcher.real";
-    bool headless = false, file_given = false, headless_options = false;
+    bool headless = false, cli = false, file_given = false, headless_options = false;
     bool ticks_given = false, duration_given = false;
     const char *project_arg = NULL;
     uint32_t ticks = 1, seed = 1, step_us = 16667, duration_us = 0;
@@ -1347,6 +1414,9 @@ int main(int argc, char *argv[]) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--editor") == 0) {
             editor_mode = 1;
+        } else if (strcmp(argv[i], "--cli") == 0 ||
+                   strcmp(argv[i], "--arc") == 0) {
+            cli = true;
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = true;
         } else if (strcmp(argv[i], "--ticks") == 0 || strcmp(argv[i], "--seed") == 0 ||
@@ -1373,9 +1443,21 @@ int main(int argc, char *argv[]) {
             game_file = argv[i];
             file_given = true;
         } else {
-            fprintf(stderr, "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--project DIR|manifest.real] [file.real]\n", argv[0]);
+            fprintf(stderr,
+                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--project DIR|manifest.real] [file.real]\n"
+                    "       %s --cli [--project DIR|manifest.real] [file.real]  (Arbiter Reden Command; --arc alias)\n",
+                    argv[0], argv[0]);
             return 1;
         }
+    }
+    if (cli && (headless || headless_options)) {
+        fprintf(stderr,
+                "[ARC] Arbiter Reden Command cannot be combined with --headless or simulation options\n");
+        return 1;
+    }
+    if (cli && editor_mode) {
+        fprintf(stderr, "[ARC] --editor is separate from Arbiter Reden Command\n");
+        return 1;
     }
     if ((!headless && headless_options) || (headless && editor_mode)) {
         fprintf(stderr, "[GAME] Simulation options require --headless; --editor is separate\n");
@@ -1408,19 +1490,35 @@ int main(int argc, char *argv[]) {
         ticks = duration_us / step_us;
     }
 
-    printf("[GAME] RedFountainEngine v0.3.0 (Phase 3a - Visual Editor)\n");
+    int saved_stdout = -1;
+    if (cli) {
+        saved_stdout = cli_redirect_stdout_to_stderr();
+        if (saved_stdout < 0) {
+            fprintf(stderr, "[ARC] Could not isolate console output: %s\n",
+                    strerror(errno));
+            return 1;
+        }
+        fprintf(stderr, "[ARC] Arbiter Reden Command\n");
+    } else {
+        printf("[GAME] RedFountainEngine v0.3.0 (Phase 3a - Visual Editor)\n");
+    }
 
     if (editor_mode) {
+        if (cli) cli_restore_stdout(saved_stdout);
         fprintf(stderr, "[EDITOR] The legacy C editor was retired; use the REAL workflow.\n");
         return 1;
     }
-    if (!performance_open()) return 1;
+    if (!performance_open()) {
+        if (cli) cli_restore_stdout(saved_stdout);
+        return 1;
+    }
     
     printf("[GAME] Game file: %s\n\n", game_file);
     
     // Create game context
     GameContext *game = game_create(game_file, project_manifest[0] ? project_manifest : NULL,
-                                    headless, seed, step_us);
+                                    headless, cli, seed, step_us);
+    if (cli) cli_restore_stdout(saved_stdout);
     if (!game) {
         fprintf(stderr, "[ERROR] Failed to initialize game\n");
         performance_sample("startup_failed");
@@ -1428,6 +1526,13 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     performance_sample("startup");
+
+    if (cli) {
+        bool ok = game_run_console(game);
+        performance_close();
+        game_destroy(game);
+        return ok ? 0 : 1;
+    }
     
     if (headless) {
         bool ok = true;

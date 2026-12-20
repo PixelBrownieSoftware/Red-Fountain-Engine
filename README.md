@@ -67,6 +67,35 @@ and `random-u32`. See `REAL_REFERENCE.md` for the REAL language and APIs.
 Run from the engine repository root so engine-relative `load-file` paths and
 `fonts/DejaVuSans.ttf` resolve.
 
+### Arbiter Reden Command (`--cli`)
+
+The **Arbiter Reden Command** is the terminal frontend for REAL projects. Use
+`--cli` (or the `--arc` alias) to load a project/REAL file normally and invoke
+its top-level `(console-main)` hook once:
+
+```sh
+./build/linux-headless/game --cli --project /path/to/world
+printf 'look\ngo north\n' | ./build/linux-headless/game --cli path/to/project.real
+```
+
+```lisp
+(define (console-main)
+  (console-write "What is your name? ")
+  (let ((name (console-read-line)))
+    (if (null? name)
+        #t
+        (console-write (string-append "Hello, " name "!\n")))))
+```
+
+The two host primitives are `(console-write text)` (raw stdout text, flushed)
+and `(console-read-line)` / `(console-read-line prompt)` (one stdin line with
+CR/LF stripped, or `nil` on EOF). Engine boot/reload diagnostics go to stderr
+in console mode so stdout belongs to the project. Console mode skips SDL and
+file watching, returns 0 when `console-main` returns, reports a nonzero error
+when the hook is missing, and rejects `--headless`/simulation options. It is a
+basic line-oriented interface: no ANSI/TUI, raw mode or live reload while the
+loop is running. `--headless` remains the deterministic tick runner.
+
 ## REAL compiler and VM bootstrap
 
 RedFountainEngine has a self-hosting REAL-in-REAL compiler path:

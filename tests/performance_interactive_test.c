@@ -101,7 +101,7 @@ static int check_hook_collection(GameContext *game) {
 
 int main(void) {
     CHECK(performance_open() && performance_log.file);
-    GameContext *game = game_create("examples/game/ui_controls_gallery.real", NULL, false, 1, 0);
+    GameContext *game = game_create("examples/game/ui_controls_gallery.real", NULL, false, false, 1, 0);
     CHECK(game);
     performance_sample("startup");
     CHECK(check_hook_collection(game) == 0);

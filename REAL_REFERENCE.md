@@ -348,6 +348,12 @@ interpreter-global functions.
   reader quote forms), and its headless host helpers also cover
   `project-file`, manifest-rooted top-level `load-file`, entities,
   `entity-create`/`entity-get`/`entity-set`, and `for-each`.
+- Console primitives: `(console-write text)` writes raw text to stdout
+  (without quotes or a newline) and flushes; it returns `#t`/`#f`.
+  `(console-read-line)` or `(console-read-line prompt)` writes an optional raw
+  prompt and reads one line from stdin, stripping CR/LF and returning `nil` on
+  EOF. They are available in all host modes; `--cli`/`--arc` (the Arbiter Reden
+  Command) loads the project and calls top-level `(console-main)` once.
 - `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `floor` are host math functions. `floor` accepts one finite number (the rsfrg native runtime supports fixnum and boxed binary64 float numbers and implements `floor`/`sqrt` for both).
   `random-u32` is seeded by the game host. Headless supports `--seed`,
   `--step-us`, `--duration-us`, `(simulation-time-us)` and
@@ -555,6 +561,31 @@ a reproducible sequence, provided the program itself is deterministic.
 Headless does not initialize SDL input, renderer or file watching;
 `update` errors produce a nonzero exit. These are simulation ticks, not
 wall-clock delays. The engine does not automatically snapshot world state.
+
+### Arbiter Reden Command console projects
+
+Run a project or standalone `.real` file with `--cli` (or `--arc`). The engine
+loads it normally, invokes `(console-main)` once, and exits 0 when it returns;
+a missing hook or `--headless` combination exits nonzero.
+
+```sh
+./build/linux-headless/game --cli --project path/to/world
+printf 'Ada\n' | ./build/linux-headless/game --cli path/to/project.real
+```
+
+```lisp
+(define (console-main)
+  (console-write "Name? ")
+  (let ((name (console-read-line)))
+    (if (null? name)
+        #t
+        (console-write (string-append "Hello, " name "!\n")))))
+```
+
+Engine boot/reload diagnostics go to stderr in console mode so stdout contains
+only project output. The first version is line-oriented only: no ANSI/TUI,
+raw mode, or live reload during `console-main`; `console-read-line` returns
+`nil` on EOF.
 
 ### Complete interactive example
 

@@ -231,6 +231,11 @@ endif()
 set_tests_properties(PerformanceLogTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
 
+add_test(NAME ArbiterRedenCommandTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli_console_test.sh"
+    $<TARGET_FILE:game>)
+set_tests_properties(ArbiterRedenCommandTest PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+
 reden_add_real_test(CharacterEditorLogicTest character-editor/logic-test.real)
 reden_add_real_test(UIControlsGalleryTest tests/ui_controls_gallery.real)
 reden_add_real_test(REALLanguageTest tests/real_language_test.real)
