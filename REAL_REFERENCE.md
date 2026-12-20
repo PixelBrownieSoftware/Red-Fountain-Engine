@@ -256,8 +256,8 @@ portable save data.
   `string-utf8-codepoints` returns numeric code points. Length, take and drop
   validate the whole string. Their slice counts must be nonnegative integers;
   counts beyond the length take the whole string or drop it entirely. The
-  compiler v2 native runtime implements `string-utf8-pop` and
-  `string-utf8-codepoints`.
+  compiler v2 native runtime implements `string-utf8-pop`,
+  `string-utf8-rest` and `string-utf8-codepoints`.
 - `(error "message")` reports an evaluation failure. Errors are not normal
   `nil` results; do not depend on unsupported exception handling.
 - `(macroexpand form)` repeatedly expands macro calls at the head of `form`

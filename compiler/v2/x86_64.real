@@ -15,7 +15,7 @@
 ;     string-byte-take string-byte-drop string-byte-slice string-append
 ;     string->symbol eq? equal? append reverse map write-to-string
 ;     string->number floor sqrt string-split-lines gensym apply filter
-;     callable? string-utf8-codepoints string-utf8-pop
+;     callable? string-utf8-codepoints string-utf8-rest string-utf8-pop
 ;   - freestanding Linux syscall externals: file-read file-write
 ;     file-write-bytes file-exists? exit arg-count args symbol-count heap-used
 ;     (raw argc/argv captured at _start; no libc); top-level load-file is not
@@ -509,6 +509,7 @@
     ((equal? name 'filter) "v2_rt_filter")
     ((equal? name 'callable?) "v2_rt_callablep")
     ((equal? name 'string-utf8-codepoints) "v2_rt_utf8_codepoints")
+    ((equal? name 'string-utf8-rest) "v2_rt_utf8_rest")
     ((equal? name 'string-utf8-pop) "v2_rt_utf8_pop")
     (else #f)))
 
@@ -537,6 +538,7 @@
          (equal? name 'floor) (equal? name 'sqrt)
          (equal? name 'callable?)
          (equal? name 'string-utf8-codepoints)
+         (equal? name 'string-utf8-rest)
          (equal? name 'string-utf8-pop)
          (equal? name 'string-split-lines))
      (if (not (= argc 1))
@@ -1932,6 +1934,34 @@
     "call v2_rt_reverse_value"
     "pop r15"
     "pop r14"
+    "pop r13"
+    "pop r12"
+    "ret"
+
+    "v2_rt_utf8_rest:"
+    "push r12"
+    "push r13"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov r12, rax"
+    "mov r13, [r12 + 8]"
+    "test r13, r13"
+    "jle v2_rt_type_error"
+    "lea rdi, [r12 + 16]"
+    "mov rsi, r13"
+    "call v2_rt_utf8_decode"
+    "test rax, rax"
+    "je v2_rt_type_error"
+    "lea rdi, [r12 + rax + 16]"
+    "mov rsi, r13"
+    "sub rsi, rax"
+    "call v2_rt_string_from_bytes"
     "pop r13"
     "pop r12"
     "ret"

@@ -309,6 +309,7 @@
      (print (filter (lambda (x) x) '(1)))
      (print (callable? +))
      (print (string-utf8-codepoints \"a\"))
+     (print (string-utf8-rest \"a\"))
      (print (string-utf8-pop \"a\"))"))
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_equalp")
                    "missing equal? call")
@@ -351,6 +352,9 @@
 (v2-x86-test-check
   (v2-x86-test-line? compiler-rt-asm "call v2_rt_utf8_codepoints")
   "missing string-utf8-codepoints call")
+(v2-x86-test-check
+  (v2-x86-test-line? compiler-rt-asm "call v2_rt_utf8_rest")
+  "missing string-utf8-rest call")
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_utf8_pop")
                    "missing string-utf8-pop call")
 (v2-x86-test-check
@@ -429,6 +433,14 @@
   (equal? (nth 1 utf8-codepoints-arity)
           "external string-utf8-codepoints requires 1 argument in x86-64 backend")
   "string-utf8-codepoints arity error mismatch")
+(define utf8-rest-arity
+  (v2-x86-test-compile "(print (string-utf8-rest))" "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 utf8-rest-arity))
+                   "string-utf8-rest with no arguments was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 utf8-rest-arity)
+          "external string-utf8-rest requires 1 argument in x86-64 backend")
+  "string-utf8-rest arity error mismatch")
 (define utf8-pop-arity
   (v2-x86-test-compile "(print (string-utf8-pop))" "x86_builtins.real"))
 (v2-x86-test-check (not (nth 0 utf8-pop-arity))

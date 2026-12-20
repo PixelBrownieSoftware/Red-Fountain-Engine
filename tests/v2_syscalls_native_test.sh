@@ -198,6 +198,14 @@ cat >"$dir/program.real" <<'EOF'
 (check (equal? (string-utf8-pop "aé€😀") "aé€") 153)
 (check (= (string-byte-length (string-utf8-pop "aé")) 1) 154)
 (check (= (string-byte-length (string-utf8-pop "aé€")) 3) 155)
+(check (equal? (string-utf8-rest "abc") "bc") 157)
+(check (equal? (string-utf8-rest "a") "") 158)
+(check (equal? (string-utf8-rest "é") "") 159)
+(check (equal? (string-utf8-rest "éa") "a") 160)
+(check (equal? (string-utf8-rest "€a") "a") 161)
+(check (equal? (string-utf8-rest "😀a") "a") 162)
+(check (equal? (string-utf8-rest "aé€😀") "é€😀") 163)
+(check (= (string-byte-length (string-utf8-rest "aé")) 2) 164)
 
 ; Symbol intern high-water reporting.
 (define sc0 (symbol-count))
