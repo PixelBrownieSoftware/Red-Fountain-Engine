@@ -182,6 +182,9 @@ host-environment auto-discovery and opaque entity values, recursive top-level
 `load-file`/`require` loading, bytecode artifact build/load helpers
 (`compiler/real_build.real`), multi-file and manifest project compilation
 (`rxc-compile-files`, `rxc-compile-project`), compile-time source locations,
+and a BEAL dialect adapter proof of concept (`compiler/beal.real`) that
+compiles BlueFountainEngine `.beal` projects through the same front end and
+VM bytecode with BEAL's bootstrap macros and source-root-relative loads,
 constant folding, dead-write elimination, register allocation with spilling,
 and register move coalescing.
 

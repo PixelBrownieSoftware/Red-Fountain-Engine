@@ -1,0 +1,162 @@
+; Core BEAL macros, written in BEAL itself (Blue Energy Auxiliary LISP on Arbiter).
+; Loaded by the engine bootstrap so every project can use them.
+
+(defmacro (when test &rest body)
+  `(if ,test (begin ,@body) nil))
+
+(defmacro (unless test &rest body)
+  `(if ,test nil (begin ,@body)))
+
+; Evaluate the key once and compare against case arms with equal?.
+(define (beal-case-tests value datums)
+  (map (lambda (datum) `(equal? ,value ,datum)) datums))
+
+(define (beal-case->cond value clauses)
+  (cond
+    ((null? clauses) 'nil)
+    ((equal? (car (car clauses)) 'else)
+     `(begin ,@(cdr (car clauses))))
+    (else
+     (let ((tests (beal-case-tests value (car (car clauses)))))
+       (let ((test (if (= (length tests) 1) (car tests) (cons 'or tests))))
+         `(if ,test
+              (begin ,@(cdr (car clauses)))
+              ,(beal-case->cond value (cdr clauses))))))))
+
+(defmacro (case key &rest clauses)
+  (let ((value (gensym "case")))
+    `(let ((,value ,key))
+       ,(beal-case->cond value clauses))))
+
+; Looping macro built from letrec and quasiquote.
+(define (beal-do-vars specs)
+  (map (lambda (spec) (nth 0 spec)) specs))
+
+(define (beal-do-inits specs)
+  (map (lambda (spec) (nth 1 spec)) specs))
+
+(define (beal-do-steps specs)
+  (map (lambda (spec)
+         (if (> (length spec) 2) (nth 2 spec) (nth 0 spec)))
+       specs))
+
+(defmacro (do specs test-results &rest body)
+  (let ((loop (gensym "do"))
+        (vars (beal-do-vars specs))
+        (inits (beal-do-inits specs))
+        (steps (beal-do-steps specs))
+        (test (car test-results))
+        (results (cdr test-results)))
+    `(letrec ((,loop (lambda ,vars
+                       (if ,test
+                           (begin ,@results)
+                           (begin ,@body (,loop ,@steps))))))
+       (,loop ,@inits))))
+
+; Multiple-value bindings using values / call-with-values.
+(define (beal-let-values-params pattern)
+  (if (pair? pattern) pattern (list pattern)))
+
+(define (beal-let-values-build bindings body)
+  (if (null? bindings)
+      `(begin ,@body)
+      (let ((binding (car bindings)))
+        (let ((pattern (car binding))
+              (expression (nth 1 binding)))
+          `(call-with-values
+             (lambda () ,expression)
+             (lambda ,(beal-let-values-params pattern)
+               ,(beal-let-values-build (cdr bindings) body)))))))
+
+(defmacro (let-values bindings &rest body)
+  (beal-let-values-build bindings body))
+
+; List destructuring bindings: (let-destructure ((a b) expr) body ...).
+; Patterns may be symbols or nested lists; compiled to sequential lets.
+(define (beal-destructure-bind pattern source body)
+  (cond
+    ((symbol? pattern) `(let ((,pattern ,source)) ,body))
+    ((null? pattern) body)
+    ((pair? pattern)
+     (let ((temp (gensym "destructure")))
+       `(let ((,temp ,source))
+          ,(beal-destructure-bind (car pattern) `(car ,temp)
+             (beal-destructure-bind (cdr pattern) `(cdr ,temp) body)))))
+    (else (error "let-destructure: invalid pattern"))))
+
+(define (beal-let-destructure-build bindings body)
+  (if (null? bindings)
+      `(begin ,@body)
+      (let ((binding (car bindings)))
+        (beal-destructure-bind (car binding) (nth 1 binding)
+          (beal-let-destructure-build (cdr bindings) body)))))
+
+(defmacro (let-destructure bindings &rest body)
+  (beal-let-destructure-build bindings body))
+
+; Small assertion macros for BEAL test files.
+(defmacro (assert condition)
+  `(if ,condition #t (error "Assertion failed")))
+
+(defmacro (assert-equal actual expected)
+  `(if (equal? ,actual ,expected)
+       #t
+       (error "Assertion failed: values are not equal")))
+
+; Safe evaluation with a handler receiving the structured try-eval result.
+(defmacro (guard handler &rest body)
+  (let ((result (gensym "guard-result"))
+        (function (gensym "guard-handler")))
+    `(let ((,result (try-eval '(begin ,@body)))
+           (,function ,handler))
+       (,function ,result))))
+
+(define (beal-restart-case-build form clauses)
+  (if (null? clauses)
+      form
+      (let ((clause (car clauses)))
+        (let ((name (nth 0 clause))
+              (params (nth 1 clause))
+              (body (cdr (cdr clause)))
+              (result (gensym "restart-result")))
+          (if (not (or (null? params)
+                       (and (= (length params) 1) (symbol? (car params)))))
+              (error "restart-case clause expects () or (name)"))
+          (let ((bindings (if (null? params) nil
+                              (list (list (car params) `(nth 1 ,result))))))
+            `(let ((,result
+                     (catch-result ',name
+                       (lambda ()
+                         ,(beal-restart-case-build form (cdr clauses))))))
+               (if (nth 0 ,result)
+                   (nth 1 ,result)
+                   (let ,bindings ,@body))))))))
+
+(defmacro (restart-case form &rest clauses)
+  (beal-restart-case-build form clauses))
+
+(define (invoke-restart name value)
+  (throw name value))
+
+; ---------------------------------------------------------------------------
+; BFE engine-tailored BEAL helpers
+; ---------------------------------------------------------------------------
+
+; Initialize persistent state once: (defstate name expr ...)
+(defmacro (defstate name &rest body)
+  `(define-persistent ,name (begin ,@body #t)))
+
+; Create a named BEAL entity value: (defentity name "label")
+(defmacro (defentity name label)
+  `(define ,name (entity-create ,label)))
+
+; Run body for each index in [0, count): (dotimes (i count) body ...)
+(defmacro (dotimes spec &rest body)
+  (let ((index (nth 0 spec))
+        (count (nth 1 spec))
+        (loop (gensym "dotimes")))
+    `(letrec ((,loop (lambda (,index)
+                       (if (< ,index ,count)
+                           (begin ,@body (,loop (+ ,index 1)))
+                           nil))))
+       (,loop 0))))

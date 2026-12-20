@@ -1,0 +1,12 @@
+; Small BEAL dialect fixture compiled by compiler/beal.real.
+
+(define (square x) (* x x))
+
+(define (sum-squares xs)
+  (let ((total 0))
+    (dotimes (i (length xs))
+      (set! total (+ total (square (nth i xs)))))
+    total))
+
+(define (sum-all &rest xs)
+  (foldl (lambda (acc x) (+ acc x)) 0 xs))

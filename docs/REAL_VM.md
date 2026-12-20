@@ -536,7 +536,26 @@ compiles `compiler/rvasm.real` with the stage-0 compiler and runs the resulting
 self-hosted assembler to reproduce host assembler bytecode.
 `tests/real_selfhost_stage2_test.real` uses `tests/selfhost_driver.real` to have
 stage-1 read and compile the full compiler+driver source, then asserts the
-resulting stage-2 bytecode equals stage-1 bytecode (fixed point). Possible
+resulting stage-2 bytecode equals stage-1 bytecode (fixed point).
+
+## BEAL dialect proof of concept
+
+`compiler/beal.real` treats BlueFountainEngine's BEAL as a dialect of the
+REAL compiler: it sets a source root for relative `load-file`/`require`
+resolution, prepends `<root>/beal/core.beal` and `<root>/beal/prelude.beal`
+instead of the REAL bootstrap, compiles `.beal` files or `manifest.beal`
+projects through `rxc-compile-source-paths-with-bootstrap`, assembles them
+with `rvasm.real`, and runs the resulting bytecode through the existing
+pre-v2 VM and host-call bridge. Entry points: `beal-compile-file`,
+`beal-compile-project`, `beal-build-file`, `beal-build-project`,
+`beal-write-bytecode`, `beal-run-file`, `beal-run-project` and
+`beal-run-bytecode` (plus `beal-compile-asm-*` for the intermediate assembly).
+`tests/beal_compiler_poc_test.real` covers a fixture BEAL project; manual
+smoke checks against BlueFountainEngine also compiled and ran its
+`test/beal_inverse_parser.beal` and `test/beal_core.beal` with host entity and
+`eval`/`load-string` bindings. Known POC limits: `&optional` defaults are not
+yet in the pre-v2 compiler, VM globals are still capped at 256 cells, and
+embedding the VM/host loop directly inside BFE is not implemented yet. Possible
 future compiler work is automatic cache warming/incremental runtime
 compilation (hot reload and `try-eval` without the C evaluator), broader
 compiled engine/API coverage and single-file compiled launcher cutover,

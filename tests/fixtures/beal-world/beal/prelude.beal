@@ -1,0 +1,57 @@
+; Small BEAL prelude written in BEAL (Blue Energy Auxiliary LISP).
+; Loaded by the engine bootstrap so projects share basic list helpers.
+
+(define (caar x) (car (car x)))
+(define (cadr x) (car (cdr x)))
+(define (cdar x) (cdr (car x)))
+(define (cddr x) (cdr (cdr x)))
+(define (caddr x) (car (cdr (cdr x))))
+
+(define (list? x)
+  (or (null? x) (pair? x)))
+
+(define (identity x) x)
+
+(define (compose f g)
+  (lambda (x) (f (g x))))
+
+(define (for-each fn items)
+  (if (null? items)
+      nil
+      (begin
+        (fn (car items))
+        (for-each fn (cdr items)))))
+
+(define (member item items)
+  (cond
+    ((null? items) #f)
+    ((equal? item (car items)) items)
+    (else (member item (cdr items)))))
+
+(define (assoc key alist)
+  (cond
+    ((null? alist) #f)
+    ((equal? key (car (car alist))) (car alist))
+    (else (assoc key (cdr alist)))))
+
+(define (foldl fn acc items)
+  (if (null? items)
+      acc
+      (foldl fn (fn acc (car items)) (cdr items))))
+
+(define (foldr fn acc items)
+  (if (null? items)
+      acc
+      (fn (car items) (foldr fn acc (cdr items)))))
+
+(define (abs x) (if (< x 0) (- 0 x) x))
+
+(define (min a b) (if (< a b) a b))
+
+(define (max a b) (if (> a b) a b))
+
+(define (clamp x lo hi)
+  (if (< x lo) lo (if (> x hi) hi x)))
+
+(define (mod a b)
+  (- a (* b (floor (/ a b)))))

@@ -1,0 +1,16 @@
+; BEAL project entry: exercises BFE bootstrap macros, root-relative loads,
+; quasiquote macro expansion, &rest and host entity builtins.
+(load-file "beal/core.beal")
+(require "beal/prelude.beal")
+
+(define probe-entity (entity-create "beal-poc-probe"))
+(entity-set probe-entity "value" 42)
+
+(print (case (sum-squares (list 1 2 3 4))
+         ((30) "macro-case-ok")
+         (else "macro-case-bad")))
+(print (let-destructure (((a b) (list 10 20)))
+         (+ a b)))
+(print (sum-all 1 2 3 4))
+(print (foldl (lambda (acc x) (+ acc x)) 0 (list 5 6 7)))
+(print (entity-get probe-entity "value"))

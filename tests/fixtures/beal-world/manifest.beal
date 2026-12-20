@@ -1,0 +1,7 @@
+(project
+  (id "beal-compiler-poc")
+  (title "BEAL Compiler POC")
+  (version "0.1.0")
+  (entry "main.beal")
+  (files ("lib.beal" "main.beal"))
+  (save (schema 1)))

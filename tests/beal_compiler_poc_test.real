@@ -1,0 +1,39 @@
+; Proof of concept: the REAL compiler front end compiles a BEAL dialect
+; project (BEAL bootstrap + .beal sources + BEAL procedural macros) into the
+; pre-v2 VM bytecode format and runs it with host bindings.
+(load-file "compiler/beal.real")
+
+(define (beal-poc-check condition message)
+  (if condition #t (error message)))
+
+(define beal-poc-root "tests/fixtures/beal-world")
+(define beal-poc-manifest
+  (string-append beal-poc-root "/manifest.beal"))
+(define beal-poc-artifact
+  "/tmp/opencode/beal-compiler-poc-world.rvm")
+
+(define (update)
+  (if (file-exists? beal-poc-artifact)
+      (file-delete beal-poc-artifact)
+      nil)
+  (let ((expected
+          (list "macro-case-ok" 30 10 18 42)))
+    (beal-poc-check
+      (equal? (beal-run-project beal-poc-manifest beal-poc-root) expected)
+      "BEAL project bytecode run produced wrong output")
+    (beal-poc-check
+      (equal? (beal-build-project
+                beal-poc-manifest beal-poc-root beal-poc-artifact)
+              beal-poc-artifact)
+      "BEAL project build did not write its bytecode artifact")
+    (beal-poc-check (file-exists? beal-poc-artifact)
+                    "BEAL bytecode artifact is missing")
+    (beal-poc-check
+      (equal? (beal-run-bytecode
+                (car (read-all (file-read beal-poc-artifact))))
+              expected)
+      "BEAL bytecode artifact did not reload and run"))
+  (if (file-exists? beal-poc-artifact)
+      (file-delete beal-poc-artifact)
+      nil)
+  (print "BEAL compiler POC tests passed"))

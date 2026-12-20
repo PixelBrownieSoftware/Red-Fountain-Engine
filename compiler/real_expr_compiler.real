@@ -23,6 +23,7 @@
 (define rxc-current-form nil)
 (define rxc-current-file "")
 (define rxc-source-debug #f)
+(define rxc-source-root "")
 
 (define (rxc-source-form? form)
   (and (pair? form) (equal? (car form) 'rxc-source)
@@ -3488,6 +3489,44 @@
                   function-code
                   lambda-code))))))
 
+(define (rxc-path-absolute? path)
+  (let ((n (string-byte-length path)))
+    (and (> n 0)
+         (let ((first (string-byte-take path 1)))
+           (or (equal? first "/")
+               (equal? first "\\")
+               (and (>= n 2)
+                    (equal? (string-byte-take (string-byte-drop path 1) 1)
+                            ":")))))))
+
+(define (rxc-path-ends-sep? path)
+  (let ((n (string-byte-length path)))
+    (and (> n 0)
+         (let ((last (string-byte-take (string-byte-drop path (- n 1)) 1)))
+           (or (equal? last "/") (equal? last "\\"))))))
+
+(define (rxc-set-source-root root)
+  (set! rxc-source-root (if (string? root) root ""))
+  rxc-source-root)
+
+(define (rxc-path-within-root? path)
+  (let* ((root (if (rxc-path-ends-sep? rxc-source-root)
+                   rxc-source-root
+                   (string-append rxc-source-root "/")))
+         (root-len (string-byte-length root))
+         (path-len (string-byte-length path)))
+    (and (>= path-len root-len)
+         (equal? (string-byte-take path root-len) root))))
+
+(define (rxc-resolve-source-path path)
+  (if (or (equal? rxc-source-root "")
+          (rxc-path-absolute? path)
+          (rxc-path-within-root? path))
+      path
+      (string-append rxc-source-root
+        (if (rxc-path-ends-sep? rxc-source-root) "" "/")
+        path)))
+
 (define (rxc-load-file-form? form)
   (and (pair? form) (= (length form) 2)
        (symbol? (car form))
@@ -3507,7 +3546,7 @@
       (list nil seen)
       (let ((form (car forms)))
         (if (rxc-load-file-form? form)
-            (let ((loaded-path (nth 1 form)))
+            (let ((loaded-path (rxc-resolve-source-path (nth 1 form))))
               (if (rxc-path-member? loaded-path seen)
                   (rxc-expand-source-forms path (cdr forms) seen)
                   (let* ((loaded (rxc-read-source-list (list loaded-path) seen))
@@ -3521,7 +3560,7 @@
 (define (rxc-read-source-list paths seen)
   (if (null? paths)
       (list nil seen)
-      (let ((path (car paths)))
+      (let ((path (rxc-resolve-source-path (car paths))))
         (if (rxc-path-member? path seen)
             (rxc-read-source-list (cdr paths) seen)
             (let* ((forms (read-all (file-read path)))
@@ -3598,14 +3637,20 @@
               (rxc-error "manifest has no project files")
               (rxc-resolve-paths dir raw-files nil))))))
 
-(define (rxc-compile-project manifest-path)
-  (let* ((prelude (rxc-read-source-list (list "examples/lib/prelude.real") nil))
-         (macros (rxc-read-source-list (list "examples/lib/real_macros.real")
-                                       (nth 1 prelude)))
-         (project (rxc-read-source-list (rxc-manifest-files manifest-path)
-                                        (nth 1 macros))))
+(define (rxc-compile-source-paths-with-bootstrap paths bootstrap-paths)
+  (let* ((bootstrap (rxc-read-source-list bootstrap-paths nil))
+         (project (rxc-read-source-list paths (nth 1 bootstrap))))
     (rxc-compile-program
-      (append (nth 0 prelude) (nth 0 macros) (nth 0 project)))))
+      (append (nth 0 bootstrap) (nth 0 project)))))
+
+(define (rxc-compile-project-with-bootstrap manifest-path bootstrap-paths)
+  (rxc-compile-source-paths-with-bootstrap
+    (rxc-manifest-files manifest-path) bootstrap-paths))
+
+(define (rxc-compile-project manifest-path)
+  (rxc-compile-project-with-bootstrap manifest-path
+    (list "examples/lib/prelude.real"
+          "examples/lib/real_macros.real")))
 
 (define (rxc-compile-function-chunks functions all-functions chunks)
   (if (null? functions)
