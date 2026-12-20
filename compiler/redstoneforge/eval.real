@@ -1,0 +1,940 @@
+; REAL compiler rsfrg Stage-1 pure-REAL AST evaluator for the Red Energy
+; Regeneration Latch.
+;
+; Evaluates expanded REAL forms as data in a native rsfrg ELF. Top-level
+; definitions are staged and committed atomically into the live dispatch/global
+; cells; define-persistent cells (dispatch flags bit 0) are preserved on
+; reload. Evaluator closures are heap records; fixed-arity native bridge
+; closures allow precompiled native code to call latched interpreted functions.
+;
+; Supported kernel after expand.real: literals, quote, if, begin, define,
+; define-persistent, lambda (fixed arity), set!, calls, let/let*/letrec/cond/
+; and/or via the expander, plus a validated subset of native builtins.
+; Deferred: &optional/&rest/destructuring params, variadic lambdas, full catch
+; forms, modules, multiple values, nested quasiquote, eval/read-data/write-data,
+; TCO and closure arity metadata. Errors are returned as structured results by
+; rsfrg-eval-text-result / rsfrg-eval-file-result; no (error ...) process exit is
+; used for evaluator failures.
+
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/load.real")
+(load-file "compiler/redstoneforge/expand.real")
+
+(define rsfrg-eval-closure-marker 'rsfrg-eval-closure)
+(define rsfrg-eval-globals nil)
+(define rsfrg-eval-stage nil)
+(define rsfrg-eval-transaction-active #f)
+
+; ------------------------------------------------------------- error helpers
+
+(define (rsfrg-eval-fail message)
+  (throw 'rsfrg-eval-error message))
+
+(define (rsfrg-eval-result-message result)
+  (if (pair? result)
+      (if (pair? (cdr result))
+          (if (string? (nth 1 result))
+              (if (pair? (cdr (cdr result)))
+                  (if (string? (nth 2 result))
+                      (string-append (nth 2 result) ": " (nth 1 result))
+                      (nth 1 result))
+                  (nth 1 result))
+              (write-to-string result))
+          (write-to-string result))
+      (write-to-string result)))
+
+; ------------------------------------------------------------- list helpers
+
+(define (rsfrg-eval-list-length value)
+  (cond
+    ((null? value) 0)
+    ((pair? value) (+ 1 (rsfrg-eval-list-length (cdr value))))
+    (else (rsfrg-eval-fail "proper list expected"))))
+
+(define (rsfrg-eval-list? value)
+  (cond
+    ((null? value) #t)
+    ((pair? value) (rsfrg-eval-list? (cdr value)))
+    (else #f)))
+
+(define (rsfrg-eval-nth-safe xs index)
+  (cond
+    ((< index 0) (rsfrg-eval-fail "nth index out of range"))
+    ((null? xs) (rsfrg-eval-fail "nth index out of range"))
+    ((pair? xs)
+     (if (= index 0)
+         (car xs)
+         (rsfrg-eval-nth-safe (cdr xs) (- index 1))))
+    (else (rsfrg-eval-fail "nth expects a proper list"))))
+
+(define (rsfrg-eval-append2 left right)
+  (cond
+    ((null? left) right)
+    ((pair? left) (cons (car left) (rsfrg-eval-append2 (cdr left) right)))
+    (else (rsfrg-eval-fail "append expects proper lists"))))
+
+(define (rsfrg-eval-reverse-list xs acc)
+  (cond
+    ((null? xs) acc)
+    ((pair? xs) (rsfrg-eval-reverse-list (cdr xs) (cons (car xs) acc)))
+    (else (rsfrg-eval-fail "reverse expects a proper list"))))
+
+(define (rsfrg-eval-member? item items)
+  (cond
+    ((null? items) #f)
+    ((equal? item (car items)) #t)
+    (else (rsfrg-eval-member? item (cdr items)))))
+
+(define (rsfrg-eval-filter-table table names)
+  (cond
+    ((null? table) nil)
+    ((rsfrg-eval-member? (car (car table)) names)
+     (rsfrg-eval-filter-table (cdr table) names))
+    (else
+     (cons (car table)
+           (rsfrg-eval-filter-table (cdr table) names)))))
+
+(define (rsfrg-eval-stage-names stage)
+  (if (null? stage)
+      nil
+      (cons (car (car stage)) (rsfrg-eval-stage-names (cdr stage)))))
+
+(define (rsfrg-eval-table-remove entries name)
+  (cond
+    ((null? entries) nil)
+    ((equal? (car (car entries)) name)
+     (rsfrg-eval-table-remove (cdr entries) name))
+    (else
+     (cons (car entries)
+           (rsfrg-eval-table-remove (cdr entries) name)))))
+
+(define (rsfrg-eval-table-find entries name)
+  (cond
+    ((null? entries) #f)
+    ((equal? (car (car entries)) name) (car entries))
+    (else (rsfrg-eval-table-find (cdr entries) name))))
+
+; ------------------------------------------------------------- mutable cells
+
+; A lexical/top-level cell is a pair of native closures (getter . setter). The
+; getter/setter capture a mutable REAL variable, so closure conversion creates
+; the box and the GC tracks it normally without extra runtime primitives.
+(define (rsfrg-eval-make-cell value)
+  (let ((v value))
+    (cons (lambda () v)
+          (lambda (new-value) (begin (set! v new-value) #t)))))
+
+(define (rsfrg-eval-cell-ref cell) ((car cell)))
+(define (rsfrg-eval-cell-set! cell value) ((cdr cell) value))
+
+; ------------------------------------------------------- dispatch/global table
+
+(define (rsfrg-eval-symbol-name name)
+  (write-to-string name))
+
+(define (rsfrg-eval-dispatch-index name)
+  (dispatch-find (rsfrg-eval-symbol-name name)))
+
+(define (rsfrg-eval-dispatch-persistent? index)
+  (not (= (dispatch-flags index) 0)))
+
+(define (rsfrg-eval-dispatch-cell index)
+  (cons (lambda () (dispatch-ref index))
+        (lambda (value) (dispatch-set! index value))))
+
+(define (rsfrg-eval-globals-find name)
+  (rsfrg-eval-table-find rsfrg-eval-globals name))
+
+(define (rsfrg-eval-stage-find name)
+  (rsfrg-eval-table-find rsfrg-eval-stage name))
+
+(define (rsfrg-eval-env-frame-find frame name)
+  (cond
+    ((null? frame) #f)
+    ((equal? name (car (car frame))) (cdr (car frame)))
+    (else (rsfrg-eval-env-frame-find (cdr frame) name))))
+
+(define (rsfrg-eval-env-find env name)
+  (cond
+    ((null? env) #f)
+    (else
+     (let ((cell (rsfrg-eval-env-frame-find (car env) name)))
+       (if cell
+           cell
+           (rsfrg-eval-env-find (cdr env) name))))))
+
+(define (rsfrg-eval-lookup-cell env name)
+  (let ((cell (rsfrg-eval-env-find env name)))
+    (if cell
+        cell
+        (let ((stage-entry (rsfrg-eval-stage-find name)))
+          (if stage-entry
+              (nth 1 stage-entry)
+              (let ((global-entry (rsfrg-eval-globals-find name)))
+                (if global-entry
+                    (nth 1 global-entry)
+                    (let ((index (rsfrg-eval-dispatch-index name)))
+                      (if (null? index)
+                          #f
+                          (rsfrg-eval-dispatch-cell index))))))))))
+
+(define (rsfrg-eval-sync-dispatch! name value)
+  (let ((index (rsfrg-eval-dispatch-index name)))
+    (if (null? index)
+        #t
+        (begin
+          (dispatch-set! index (rsfrg-eval-externalize value))
+          #t))))
+
+(define (rsfrg-eval-stage-put name value define-flag)
+  (let ((entry (list name (rsfrg-eval-make-cell value) define-flag)))
+    (set! rsfrg-eval-stage
+          (cons entry
+                (rsfrg-eval-table-remove rsfrg-eval-stage name)))))
+
+(define (rsfrg-eval-stage-set! name value)
+  (let ((entry (rsfrg-eval-stage-find name)))
+    (if entry
+        (begin
+          (rsfrg-eval-cell-set! (nth 1 entry) value)
+          value)
+        (let ((global-entry (rsfrg-eval-globals-find name)))
+          (if global-entry
+              (begin
+                (rsfrg-eval-stage-put name value #f)
+                value)
+              (let ((index (rsfrg-eval-dispatch-index name)))
+                (if (null? index)
+                    (rsfrg-eval-fail
+                      (string-append "set! of unbound variable: "
+                                     (rsfrg-eval-symbol-name name)))
+                    (begin
+                      (rsfrg-eval-stage-put name value #f)
+                      value))))))))
+
+(define (rsfrg-eval-global-set! name value)
+  (if rsfrg-eval-transaction-active
+      (rsfrg-eval-stage-set! name value)
+      (let ((entry (rsfrg-eval-globals-find name)))
+        (if entry
+            (begin
+              (rsfrg-eval-cell-set! (nth 1 entry) value)
+              (rsfrg-eval-sync-dispatch! name value)
+              value)
+            (let ((index (rsfrg-eval-dispatch-index name)))
+              (if (null? index)
+                  (rsfrg-eval-fail
+                    (string-append "set! of unbound variable: "
+                                   (rsfrg-eval-symbol-name name)))
+                  (begin
+                    (dispatch-set! index (rsfrg-eval-externalize value))
+                    value)))))))
+
+; ---------------------------------------------------------------- builtins
+
+(define (rsfrg-eval-expect-count args count name)
+  (if (not (= (rsfrg-eval-list-length args) count))
+      (rsfrg-eval-fail
+        (string-append "wrong argument count for "
+                       (rsfrg-eval-symbol-name name)))))
+
+(define (rsfrg-eval-expect-number value name)
+  (if (not (number? value))
+      (rsfrg-eval-fail
+        (string-append "number expected for " (rsfrg-eval-symbol-name name))))
+  value)
+
+(define (rsfrg-eval-expect-string value name)
+  (if (not (string? value))
+      (rsfrg-eval-fail
+        (string-append "string expected for " (rsfrg-eval-symbol-name name))))
+  value)
+
+(define (rsfrg-eval-expect-pair value name)
+  (if (not (pair? value))
+      (rsfrg-eval-fail
+        (string-append "pair expected for " (rsfrg-eval-symbol-name name))))
+  value)
+
+(define (rsfrg-eval-expect-index value name)
+  (if (not (integer? value))
+      (rsfrg-eval-fail
+        (string-append "integer expected for " (rsfrg-eval-symbol-name name))))
+  (if (< value 0)
+      (rsfrg-eval-fail
+        (string-append "nonnegative index expected for "
+                       (rsfrg-eval-symbol-name name))))
+  value)
+
+(define (rsfrg-eval-add-list args acc)
+  (cond
+    ((null? args) acc)
+    (else
+     (rsfrg-eval-add-list (cdr args)
+       (+ acc (rsfrg-eval-expect-number (car args) '+))))))
+
+(define (rsfrg-eval-mul-list args acc)
+  (cond
+    ((null? args) acc)
+    (else
+     (rsfrg-eval-mul-list (cdr args)
+       (* acc (rsfrg-eval-expect-number (car args) '*))))))
+
+(define (rsfrg-eval-sub-list args acc)
+  (cond
+    ((null? args) acc)
+    (else
+     (rsfrg-eval-sub-list (cdr args)
+       (- acc (rsfrg-eval-expect-number (car args) '-))))))
+
+(define (rsfrg-eval-div2 a b)
+  (rsfrg-eval-expect-number a '/)
+  (rsfrg-eval-expect-number b '/)
+  (if (= b 0)
+      (rsfrg-eval-fail "division by zero")
+      (/ a b)))
+
+(define (rsfrg-eval-div-list args acc)
+  (cond
+    ((null? args) acc)
+    (else
+     (rsfrg-eval-div-list (cdr args) (rsfrg-eval-div2 acc (car args))))))
+
+(define (rsfrg-eval-compare-list op args first)
+  (cond
+    ((null? args) #t)
+    (else
+     (let ((next (car args)))
+       (if (rsfrg-eval-compare op first next)
+           (rsfrg-eval-compare-list op (cdr args) next)
+           #f)))))
+
+(define (rsfrg-eval-compare op a b)
+  (rsfrg-eval-expect-number a op)
+  (rsfrg-eval-expect-number b op)
+  (cond
+    ((equal? op '<) (< a b))
+    ((equal? op '>) (> a b))
+    ((equal? op '<=) (<= a b))
+    ((equal? op '>=) (>= a b))
+    ((equal? op '=) (= a b))
+    (else (rsfrg-eval-fail "unknown comparison operator"))))
+
+(define (rsfrg-eval-equal-list args first)
+  (cond
+    ((null? args) #t)
+    (else
+     (let ((next (car args)))
+       (if (equal? first next)
+           (rsfrg-eval-equal-list (cdr args) next)
+           #f)))))
+
+(define (rsfrg-eval-string-append-list args acc)
+  (cond
+    ((null? args) acc)
+    (else
+     (rsfrg-eval-string-append-list (cdr args)
+       (string-append acc
+         (rsfrg-eval-expect-string (car args) 'string-append))))))
+
+(define (rsfrg-eval-append-list args)
+  (cond
+    ((null? args) nil)
+    ((null? (cdr args))
+     (if (rsfrg-eval-list? (car args))
+         (car args)
+         (rsfrg-eval-fail "append expects proper lists")))
+    (else
+     (let ((left (car args)))
+       (if (not (rsfrg-eval-list? left))
+           (rsfrg-eval-fail "append expects proper lists"))
+       (rsfrg-eval-append2 left (rsfrg-eval-append-list (cdr args)))))))
+
+(define (rsfrg-eval-map-list fn xs)
+  (cond
+    ((null? xs) nil)
+    ((pair? xs)
+     (cons (rsfrg-eval-apply-value fn (list (car xs)))
+           (rsfrg-eval-map-list fn (cdr xs))))
+    (else (rsfrg-eval-fail "map expects a proper list"))))
+
+(define (rsfrg-eval-filter-list fn xs acc)
+  (cond
+    ((null? xs) (rsfrg-eval-reverse-list acc nil))
+    ((pair? xs)
+     (if (rsfrg-eval-apply-value fn (list (car xs)))
+         (rsfrg-eval-filter-list fn (cdr xs) (cons (car xs) acc))
+         (rsfrg-eval-filter-list fn (cdr xs) acc)))
+    (else (rsfrg-eval-fail "filter expects a proper list"))))
+
+(define (rsfrg-eval-apply-native fn args)
+  (if (not (callable? fn))
+      (rsfrg-eval-fail "value is not callable"))
+  (apply fn args))
+
+(define (rsfrg-eval-builtin? name)
+  (or (equal? name '+) (equal? name '-) (equal? name '*)
+      (equal? name '/) (equal? name '=) (equal? name '<)
+      (equal? name '>) (equal? name '<=) (equal? name '>=)
+      (equal? name 'not) (equal? name 'cons) (equal? name 'list)
+      (equal? name 'car) (equal? name 'cdr) (equal? name 'pair?)
+      (equal? name 'null?) (equal? name 'length) (equal? name 'nth)
+      (equal? name 'append) (equal? name 'reverse)
+      (equal? name 'apply) (equal? name 'map) (equal? name 'filter)
+      (equal? name 'equal?) (equal? name 'eq?)
+      (equal? name 'string?) (equal? name 'symbol?)
+      (equal? name 'number?) (equal? name 'integer?)
+      (equal? name 'string-append)
+      (equal? name 'string-byte-length)
+      (equal? name 'string-byte-code)
+      (equal? name 'string-byte-take)
+      (equal? name 'string-byte-drop)
+      (equal? name 'string->symbol) (equal? name 'string->number)
+      (equal? name 'write-to-string) (equal? name 'print)
+      (equal? name 'floor) (equal? name 'sqrt)
+      (equal? name 'error)))
+
+(define (rsfrg-eval-call-builtin name args)
+  (cond
+    ((equal? name '+)
+     (rsfrg-eval-add-list args 0))
+    ((equal? name '*)
+     (rsfrg-eval-mul-list args 1))
+    ((equal? name '-)
+     (if (null? args)
+         (rsfrg-eval-fail "wrong argument count for -")
+         (if (null? (cdr args))
+             (- 0 (rsfrg-eval-expect-number (car args) '-))
+             (rsfrg-eval-sub-list (cdr args)
+               (rsfrg-eval-expect-number (car args) '-)))))
+    ((equal? name '/)
+     (if (null? args)
+         (rsfrg-eval-fail "wrong argument count for /")
+         (if (null? (cdr args))
+             (rsfrg-eval-div2 1 (car args))
+             (rsfrg-eval-div-list (cdr args)
+               (rsfrg-eval-expect-number (car args) '/)))))
+    ((or (equal? name '<) (equal? name '>) (equal? name '<=)
+         (equal? name '>=) (equal? name '=))
+     (if (null? args)
+         (rsfrg-eval-fail
+           (string-append "wrong argument count for " (rsfrg-eval-symbol-name name))))
+     (if (null? (cdr args))
+         (begin
+           (rsfrg-eval-expect-number (car args) name)
+           #t)
+         (if (equal? name '=)
+             (rsfrg-eval-equal-list (cdr args) (car args))
+             (rsfrg-eval-compare-list name (cdr args)
+               (rsfrg-eval-expect-number (car args) name)))))
+    ((equal? name 'not)
+     (rsfrg-eval-expect-count args 1 name)
+     (not (car args)))
+    ((equal? name 'cons)
+     (rsfrg-eval-expect-count args 2 name)
+     (cons (car args) (nth 1 args)))
+    ((equal? name 'list) args)
+    ((equal? name 'car)
+     (rsfrg-eval-expect-count args 1 name)
+     (car (rsfrg-eval-expect-pair (car args) name)))
+    ((equal? name 'cdr)
+     (rsfrg-eval-expect-count args 1 name)
+     (cdr (rsfrg-eval-expect-pair (car args) name)))
+    ((equal? name 'pair?)
+     (rsfrg-eval-expect-count args 1 name)
+     (pair? (car args)))
+    ((equal? name 'null?)
+     (rsfrg-eval-expect-count args 1 name)
+     (null? (car args)))
+    ((equal? name 'length)
+     (rsfrg-eval-expect-count args 1 name)
+     (rsfrg-eval-list-length (car args)))
+    ((equal? name 'nth)
+     (rsfrg-eval-expect-count args 2 name)
+     (rsfrg-eval-nth-safe (nth 1 args)
+       (rsfrg-eval-expect-index (car args) name)))
+    ((equal? name 'append)
+     (rsfrg-eval-append-list args))
+    ((equal? name 'reverse)
+     (rsfrg-eval-expect-count args 1 name)
+     (if (not (rsfrg-eval-list? (car args)))
+         (rsfrg-eval-fail "reverse expects a proper list")
+         (rsfrg-eval-reverse-list (car args) nil)))
+    ((equal? name 'apply)
+     (rsfrg-eval-expect-count args 2 name)
+     (if (not (rsfrg-eval-list? (nth 1 args)))
+         (rsfrg-eval-fail "apply expects an argument list"))
+     (rsfrg-eval-apply-value (car args) (nth 1 args)))
+    ((equal? name 'map)
+     (rsfrg-eval-expect-count args 2 name)
+     (if (not (rsfrg-eval-list? (nth 1 args)))
+         (rsfrg-eval-fail "map expects a proper list"))
+     (rsfrg-eval-map-list (car args) (nth 1 args)))
+    ((equal? name 'filter)
+     (rsfrg-eval-expect-count args 2 name)
+     (if (not (rsfrg-eval-list? (nth 1 args)))
+         (rsfrg-eval-fail "filter expects a proper list"))
+     (rsfrg-eval-filter-list (car args) (nth 1 args) nil))
+    ((equal? name 'equal?)
+     (rsfrg-eval-expect-count args 2 name)
+     (equal? (car args) (nth 1 args)))
+    ((equal? name 'eq?)
+     (rsfrg-eval-expect-count args 2 name)
+     (eq? (car args) (nth 1 args)))
+    ((equal? name 'string?)
+     (rsfrg-eval-expect-count args 1 name)
+     (string? (car args)))
+    ((equal? name 'symbol?)
+     (rsfrg-eval-expect-count args 1 name)
+     (symbol? (car args)))
+    ((equal? name 'number?)
+     (rsfrg-eval-expect-count args 1 name)
+     (number? (car args)))
+    ((equal? name 'integer?)
+     (rsfrg-eval-expect-count args 1 name)
+     (integer? (car args)))
+    ((equal? name 'string-append)
+     (rsfrg-eval-string-append-list args ""))
+    ((equal? name 'string-byte-length)
+     (rsfrg-eval-expect-count args 1 name)
+     (string-byte-length (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'string-byte-code)
+     (rsfrg-eval-expect-count args 2 name)
+     (let ((s (rsfrg-eval-expect-string (car args) name))
+           (i (rsfrg-eval-expect-index (nth 1 args) name)))
+       (if (>= i (string-byte-length s))
+           (rsfrg-eval-fail "string byte index out of range"))
+       (string-byte-code s i)))
+    ((equal? name 'string-byte-take)
+     (rsfrg-eval-expect-count args 2 name)
+     (string-byte-take (rsfrg-eval-expect-string (car args) name)
+       (rsfrg-eval-expect-index (nth 1 args) name)))
+    ((equal? name 'string-byte-drop)
+     (rsfrg-eval-expect-count args 2 name)
+     (string-byte-drop (rsfrg-eval-expect-string (car args) name)
+       (rsfrg-eval-expect-index (nth 1 args) name)))
+    ((equal? name 'string->symbol)
+     (rsfrg-eval-expect-count args 1 name)
+     (string->symbol (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'string->number)
+     (rsfrg-eval-expect-count args 1 name)
+     (string->number (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'write-to-string)
+     (rsfrg-eval-expect-count args 1 name)
+     (write-to-string (car args)))
+    ((equal? name 'print)
+     (rsfrg-eval-expect-count args 1 name)
+     (begin (print (car args)) nil))
+    ((equal? name 'floor)
+     (rsfrg-eval-expect-count args 1 name)
+     (floor (rsfrg-eval-expect-number (car args) name)))
+    ((equal? name 'sqrt)
+     (rsfrg-eval-expect-count args 1 name)
+     (sqrt (rsfrg-eval-expect-number (car args) name)))
+    ((equal? name 'error)
+     (rsfrg-eval-expect-count args 1 name)
+     (if (string? (car args))
+         (rsfrg-eval-fail (car args))
+         (rsfrg-eval-fail (write-to-string (car args)))))
+    (else
+     (rsfrg-eval-fail
+       (string-append "unknown builtin: " (rsfrg-eval-symbol-name name))))))
+
+; ---------------------------------------------------- closures and calls
+
+(define (rsfrg-eval-closure? value)
+  (cond
+    ((pair? value)
+     (if (equal? (car value) rsfrg-eval-closure-marker)
+         (if (pair? (cdr value))
+             (if (pair? (cdr (cdr value)))
+                 (if (pair? (cdr (cdr (cdr value))))
+                     #t
+                     #f)
+                 #f)
+             #f)
+         #f))
+    (else #f)))
+
+(define (rsfrg-eval-symbol-list? params)
+  (cond
+    ((null? params) #t)
+    ((pair? params)
+     (if (symbol? (car params))
+         (rsfrg-eval-symbol-list? (cdr params))
+         #f))
+    (else #f)))
+
+(define (rsfrg-eval-bind-params params args)
+  (cond
+    ((null? params) nil)
+    ((null? args) (rsfrg-eval-fail "arity mismatch"))
+    (else
+     (cons (cons (car params)
+                 (rsfrg-eval-make-cell (car args)))
+           (rsfrg-eval-bind-params (cdr params) (cdr args))))))
+
+(define (rsfrg-eval-sequence exprs env)
+  (cond
+    ((null? exprs) nil)
+    ((null? (cdr exprs)) (rsfrg-eval-expr (car exprs) env))
+    (else
+     (begin
+       (rsfrg-eval-expr (car exprs) env)
+       (rsfrg-eval-sequence (cdr exprs) env)))))
+
+(define (rsfrg-eval-apply-closure closure args)
+  (if (not (rsfrg-eval-closure? closure))
+      (rsfrg-eval-fail "value is not an interpreted closure"))
+  (let ((params (nth 1 closure))
+        (body (nth 2 closure))
+        (env (nth 3 closure)))
+    (if (not (= (rsfrg-eval-list-length params)
+                (rsfrg-eval-list-length args)))
+        (rsfrg-eval-fail "arity mismatch"))
+    (let ((frame (rsfrg-eval-bind-params params args)))
+      (rsfrg-eval-sequence body (cons frame env)))))
+
+(define (rsfrg-eval-apply-value value args)
+  (cond
+    ((rsfrg-eval-closure? value)
+     (rsfrg-eval-apply-closure value args))
+    ((symbol? value)
+     (if (rsfrg-eval-builtin? value)
+         (rsfrg-eval-call-builtin value args)
+         (rsfrg-eval-fail
+           (string-append "unbound function: " (rsfrg-eval-symbol-name value)))))
+    ((callable? value)
+     (rsfrg-eval-apply-native value args))
+    (else
+     (rsfrg-eval-fail "value is not callable"))))
+
+; Native bridge closures for fixed arities 0..8. Compiled lambdas capture the
+; evaluator closure record as a normal tagged heap value, so the native GC marks
+; it correctly and precompiled callers can invoke swapped dispatch cells.
+(define (rsfrg-eval-make-bridge-0 fn)
+  (lambda () (rsfrg-eval-apply-closure fn nil)))
+(define (rsfrg-eval-make-bridge-1 fn)
+  (lambda (a) (rsfrg-eval-apply-closure fn (list a))))
+(define (rsfrg-eval-make-bridge-2 fn)
+  (lambda (a b) (rsfrg-eval-apply-closure fn (list a b))))
+(define (rsfrg-eval-make-bridge-3 fn)
+  (lambda (a b c) (rsfrg-eval-apply-closure fn (list a b c))))
+(define (rsfrg-eval-make-bridge-4 fn)
+  (lambda (a b c d) (rsfrg-eval-apply-closure fn (list a b c d))))
+(define (rsfrg-eval-make-bridge-5 fn)
+  (lambda (a b c d e) (rsfrg-eval-apply-closure fn (list a b c d e))))
+(define (rsfrg-eval-make-bridge-6 fn)
+  (lambda (a b c d e f)
+    (rsfrg-eval-apply-closure fn (list a b c d e f))))
+(define (rsfrg-eval-make-bridge-7 fn)
+  (lambda (a b c d e f g)
+    (rsfrg-eval-apply-closure fn (list a b c d e f g))))
+(define (rsfrg-eval-make-bridge-8 fn)
+  (lambda (a b c d e f g h)
+    (rsfrg-eval-apply-closure fn (list a b c d e f g h))))
+
+(define (rsfrg-eval-externalize value)
+  (if (not (rsfrg-eval-closure? value))
+      value
+      (let ((arity (rsfrg-eval-list-length (nth 1 value))))
+        (cond
+          ((= arity 0) (rsfrg-eval-make-bridge-0 value))
+          ((= arity 1) (rsfrg-eval-make-bridge-1 value))
+          ((= arity 2) (rsfrg-eval-make-bridge-2 value))
+          ((= arity 3) (rsfrg-eval-make-bridge-3 value))
+          ((= arity 4) (rsfrg-eval-make-bridge-4 value))
+          ((= arity 5) (rsfrg-eval-make-bridge-5 value))
+          ((= arity 6) (rsfrg-eval-make-bridge-6 value))
+          ((= arity 7) (rsfrg-eval-make-bridge-7 value))
+          ((= arity 8) (rsfrg-eval-make-bridge-8 value))
+          (else
+           (rsfrg-eval-fail
+             "lambda arity exceeds native bridge limit (8)"))))))
+
+; ------------------------------------------------------------- evaluator
+
+(define (rsfrg-eval-symbol-value name env)
+  (let ((cell (rsfrg-eval-lookup-cell env name)))
+    (if cell
+        (rsfrg-eval-cell-ref cell)
+        (if (rsfrg-eval-builtin? name)
+            name
+            (rsfrg-eval-fail
+              (string-append "unbound variable: "
+                             (rsfrg-eval-symbol-name name)))))))
+
+(define (rsfrg-eval-eval-args exprs env)
+  (cond
+    ((null? exprs) nil)
+    (else
+     (cons (rsfrg-eval-expr (car exprs) env)
+           (rsfrg-eval-eval-args (cdr exprs) env)))))
+
+(define (rsfrg-eval-eval-call expr env)
+  (let ((op (car expr))
+        (arg-exprs (cdr expr)))
+    (if (symbol? op)
+        (let ((cell (rsfrg-eval-lookup-cell env op)))
+          (if cell
+              (let ((args (rsfrg-eval-eval-args arg-exprs env)))
+                (rsfrg-eval-apply-value (rsfrg-eval-cell-ref cell) args))
+              (if (rsfrg-eval-builtin? op)
+                  (rsfrg-eval-apply-value op
+                    (rsfrg-eval-eval-args arg-exprs env))
+                  (rsfrg-eval-fail
+                    (string-append "unbound function: "
+                                   (rsfrg-eval-symbol-name op))))))
+        (let ((fn (rsfrg-eval-expr op env))
+              (args (rsfrg-eval-eval-args arg-exprs env)))
+          (rsfrg-eval-apply-value fn args)))))
+
+(define (rsfrg-eval-lambda-form expr env)
+  (let ((parts (cdr expr)))
+    (if (< (rsfrg-eval-list-length parts) 2)
+        (rsfrg-eval-fail "lambda expects parameters and body"))
+    (if (not (rsfrg-eval-symbol-list? (car parts)))
+        (rsfrg-eval-fail
+          "lambda parameters must be a list of symbols (variadics deferred)"))
+    (list rsfrg-eval-closure-marker (car parts) (cdr (cdr expr)) env)))
+
+(define (rsfrg-eval-set-form expr env)
+  (let ((parts (cdr expr)))
+    (if (not (= (rsfrg-eval-list-length parts) 2))
+        (rsfrg-eval-fail "set! expects variable and value"))
+    (if (not (symbol? (car parts)))
+        (rsfrg-eval-fail "set! target must be a symbol"))
+    (let ((value (rsfrg-eval-expr (nth 1 parts) env)))
+      (let ((cell (rsfrg-eval-env-find env (car parts))))
+        (if cell
+            (begin
+              (rsfrg-eval-cell-set! cell value)
+              value)
+            (rsfrg-eval-global-set! (car parts) value))))))
+
+(define (rsfrg-eval-expr expr env)
+  (cond
+    ((number? expr) expr)
+    ((string? expr) expr)
+    ((null? expr) nil)
+    ((equal? expr #t) #t)
+    ((equal? expr #f) #f)
+    ((symbol? expr) (rsfrg-eval-symbol-value expr env))
+    ((pair? expr)
+     (let ((head (car expr)))
+       (if (symbol? head)
+           (cond
+             ((equal? head 'quote)
+              (if (not (= (rsfrg-eval-list-length expr) 2))
+                  (rsfrg-eval-fail "quote expects one datum"))
+              (nth 1 expr))
+             ((equal? head 'if)
+              (let ((parts (cdr expr)))
+                (if (not (if (>= (rsfrg-eval-list-length parts) 2)
+                             (<= (rsfrg-eval-list-length parts) 3)
+                             #f))
+                    (rsfrg-eval-fail "if expects 2 or 3 arguments"))
+                (if (rsfrg-eval-expr (car parts) env)
+                    (rsfrg-eval-expr (nth 1 parts) env)
+                    (if (= (rsfrg-eval-list-length parts) 3)
+                        (rsfrg-eval-expr (nth 2 parts) env)
+                        nil))))
+             ((equal? head 'begin)
+              (rsfrg-eval-sequence (cdr expr) env))
+             ((equal? head 'lambda)
+              (rsfrg-eval-lambda-form expr env))
+             ((equal? head 'set!)
+              (rsfrg-eval-set-form expr env))
+             ((or (equal? head 'define) (equal? head 'define-persistent))
+              (rsfrg-eval-fail "define is only allowed at top level"))
+             ((equal? head 'quasiquote)
+              (rsfrg-eval-fail "unexpanded quasiquote in evaluator input"))
+             (else (rsfrg-eval-eval-call expr env)))
+           (rsfrg-eval-eval-call expr env))))
+    (else (rsfrg-eval-fail "unsupported literal or form in evaluator"))))
+
+; ----------------------------------------------------- top-level transaction
+
+(define (rsfrg-eval-define-skip? name persistent?)
+  (let ((index (rsfrg-eval-dispatch-index name)))
+    (if (not (null? index))
+        (rsfrg-eval-dispatch-persistent? index)
+        (if persistent?
+            (if (rsfrg-eval-globals-find name)
+                #t
+                (if (rsfrg-eval-stage-find name) #t #f))
+            #f))))
+
+(define (rsfrg-eval-define-existing name)
+  (let ((index (rsfrg-eval-dispatch-index name)))
+    (if (not (null? index))
+        (dispatch-ref index)
+        (let ((stage-entry (rsfrg-eval-stage-find name)))
+          (if stage-entry
+              (rsfrg-eval-cell-ref (nth 1 stage-entry))
+              (let ((entry (rsfrg-eval-globals-find name)))
+                (if entry
+                    (rsfrg-eval-cell-ref (nth 1 entry))
+                    nil)))))))
+
+(define (rsfrg-eval-define-name name value persistent?)
+  (rsfrg-eval-stage-put name value #t)
+  value)
+
+(define (rsfrg-eval-top-define form persistent?)
+  (let ((parts (cdr form)))
+    (if (< (rsfrg-eval-list-length parts) 2)
+        (rsfrg-eval-fail "define expects name and value/body"))
+    (let ((target (car parts)))
+      (cond
+        ((symbol? target)
+         (if (not (= (rsfrg-eval-list-length parts) 2))
+             (rsfrg-eval-fail "define value form expects one expression"))
+         (if (rsfrg-eval-define-skip? target persistent?)
+             (rsfrg-eval-define-existing target)
+             (rsfrg-eval-define-name target
+               (rsfrg-eval-expr (nth 1 parts) nil)
+               persistent?)))
+        ((pair? target)
+         (let ((name (car target))
+               (params (cdr target))
+               (body (cdr parts)))
+           (if (not (symbol? name))
+               (rsfrg-eval-fail "define function name must be a symbol"))
+           (if (not (rsfrg-eval-symbol-list? params))
+               (rsfrg-eval-fail
+                 "define function parameters must be a list of symbols"))
+           (if (null? body)
+               (rsfrg-eval-fail "define function expects body"))
+           (if (rsfrg-eval-define-skip? name persistent?)
+               (rsfrg-eval-define-existing name)
+               (rsfrg-eval-define-name name
+                 (list rsfrg-eval-closure-marker params body nil)
+                 persistent?))))
+        (else
+         (rsfrg-eval-fail "define target must be a symbol or signature list"))))))
+
+(define (rsfrg-eval-top-form form)
+  (if (pair? form)
+      (let ((head (car form)))
+        (cond
+          ((if (symbol? head) (equal? head 'define) #f)
+           (rsfrg-eval-top-define form #f))
+          ((if (symbol? head) (equal? head 'define-persistent) #f)
+           (rsfrg-eval-top-define form #t))
+          (else (rsfrg-eval-expr form nil))))
+      (rsfrg-eval-expr form nil)))
+
+(define (rsfrg-eval-top-forms forms)
+  (cond
+    ((null? forms) nil)
+    ((null? (cdr forms)) (rsfrg-eval-top-form (car forms)))
+    (else
+     (begin
+       (rsfrg-eval-top-form (car forms))
+       (rsfrg-eval-top-forms (cdr forms))))))
+
+(define (rsfrg-eval-prepare-updates stage)
+  (if (null? stage)
+      nil
+      (let ((entry (car stage))
+            (rest (rsfrg-eval-prepare-updates (cdr stage))))
+        (let* ((name (nth 0 entry))
+               (cell (nth 1 entry))
+               (define-flag (nth 2 entry))
+               (value (rsfrg-eval-cell-ref cell))
+               (index (rsfrg-eval-dispatch-index name)))
+          (if (null? index)
+              rest
+              (if (if (rsfrg-eval-dispatch-persistent? index)
+                      define-flag
+                      #f)
+                  rest
+                  (cons (list index (rsfrg-eval-externalize value))
+                        rest)))))))
+
+(define (rsfrg-eval-merge-globals stage old)
+  (if (null? stage)
+      old
+      (let ((entry (car stage)))
+        (cons (list (nth 0 entry) (nth 1 entry))
+              (rsfrg-eval-merge-globals (cdr stage) old)))))
+
+(define (rsfrg-eval-commit-globals stage old)
+  (rsfrg-eval-merge-globals stage
+    (rsfrg-eval-filter-table old (rsfrg-eval-stage-names stage))))
+
+(define (rsfrg-eval-apply-updates updates)
+  (if (null? updates)
+      nil
+      (begin
+        (dispatch-set! (nth 0 (car updates)) (nth 1 (car updates)))
+        (rsfrg-eval-apply-updates (cdr updates)))))
+
+(define (rsfrg-eval-commit!)
+  (let ((updates (rsfrg-eval-prepare-updates rsfrg-eval-stage))
+        (new-globals (rsfrg-eval-commit-globals
+                       rsfrg-eval-stage rsfrg-eval-globals)))
+    (rsfrg-eval-apply-updates updates)
+    (set! rsfrg-eval-globals new-globals)
+    (set! rsfrg-eval-stage nil)
+    #t))
+
+(define (rsfrg-eval-run-forms forms)
+  (set! rsfrg-eval-stage nil)
+  (set! rsfrg-eval-transaction-active #t)
+  (let ((caught
+          (catch-result 'rsfrg-eval-error
+            (lambda ()
+              (let ((value (rsfrg-eval-top-forms forms)))
+                (rsfrg-eval-commit!)
+                value)))))
+    (set! rsfrg-eval-transaction-active #f)
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (begin
+          (set! rsfrg-eval-stage nil)
+          (list #f (nth 1 caught))))))
+
+; ------------------------------------------------------------- public API
+
+(define (rsfrg-eval-nodes-to-data nodes)
+  (if (null? nodes)
+      nil
+      (cons (rsfrg->datum (car nodes))
+            (rsfrg-eval-nodes-to-data (cdr nodes)))))
+
+; Every public cycle settles with an explicit GC safe point. The result value
+; is a local/argument root during collection; old staged definitions and
+; replaced closures become collectible after commit or rollback.
+(define (rsfrg-eval-settle result)
+  (gc-collect)
+  result)
+
+(define (rsfrg-eval-text-result text file)
+  (let ((expanded (rsfrg-expand-result-named text file)))
+    (if (nth 0 expanded)
+        (rsfrg-eval-settle
+          (rsfrg-eval-run-forms
+            (rsfrg-eval-nodes-to-data (nth 1 expanded))))
+        (rsfrg-eval-settle
+          (list #f (rsfrg-eval-result-message expanded))))))
+
+(define (rsfrg-eval-file-result path)
+  (let ((loaded (rsfrg-load-source-result path)))
+    (if (nth 0 loaded)
+        (let ((expanded (rsfrg-expand-syntax-list-result (nth 1 loaded) path)))
+          (if (nth 0 expanded)
+              (rsfrg-eval-settle
+                (rsfrg-eval-run-forms
+                  (rsfrg-eval-nodes-to-data (nth 1 expanded))))
+              (rsfrg-eval-settle
+                (list #f (rsfrg-eval-result-message expanded)))))
+        (rsfrg-eval-settle
+          (list #f (rsfrg-eval-result-message loaded))))))
+
+(define (rsfrg-eval-repl-result text)
+  (rsfrg-eval-text-result text "<repl>"))
+
+(define (rsfrg-latch-reload-file path)
+  (rsfrg-eval-file-result path))

@@ -139,6 +139,9 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   loads the full rsfrg compiler and command-line driver
 - `compiler/redstoneforge/cli.real` — Red Stone Forge command-line driver: pipeline
   summary, `--asm`, `--elf`, `--assemble`, `--help` and `--version`
+- `compiler/redstoneforge/eval.real` — Stage-1 pure-REAL AST evaluator and
+  transactional Regeneration Latch (expanded-form kernel, atomic dispatch
+  staging/rollback, persistent-cell preservation, fixed-arity native bridges)
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger
@@ -264,6 +267,41 @@ state, and conservative stack/register candidates that lie on the heap, are
 zero-headed, coalesced, and linked into a sorted free list for reuse. The mark
 worklist holds 262,144 object pointers (2 MiB); symbol intern entries remain
 permanent roots. Collection is not automatic or allocation-triggered yet.
+
+### Stage-1 pure-REAL evaluator (Regeneration Latch)
+
+`compiler/redstoneforge/eval.real` provides a tree-walking REAL AST evaluator
+that compiles through rsfrg into a freestanding native ELF (zero C
+interpreter):
+
+```lisp
+(rsfrg-eval-text-result text file) ; (#t value) or (#f message)
+(rsfrg-eval-file-result path)      ; read/expand/load + atomic latch
+(rsfrg-eval-repl-result text)      ; headless REPL expression form
+(rsfrg-latch-reload-file path)     ; alias for file reload
+```
+
+The evaluator consumes expanded syntax from `reader.real`/`expand.real` and
+supports the kernel forms `quote`, `if`, `begin`, `define`,
+`define-persistent`, fixed-arity `lambda`, `let`, `set!`, literals and calls
+(derived forms from `expand.real` work when they lower to the kernel), plus a
+validated subset of native builtins (`car`/`cdr`/lists/arithmetic/string/print/
+`apply`/`map`/`filter`). Every public eval/reload cycle ends with an explicit
+`(gc-collect)` safe point. Each batch stages definitions in evaluator-local cells,
+evaluates all forms, then commits atomically: non-persistent values are latched
+into `rsfrg_dispatch_entries` cells via `dispatch-set!`; static cells marked
+`define-persistent` are never overwritten on reload (their initializers are not
+evaluated), and dynamic persistent names keep their established value. Any
+read/expand/eval error returns `(#f message)` and leaves previous definitions
+latched. Precompiled native code can call latched interpreted functions through
+fixed-arity native bridge closures (arities 0–8). Evaluator closures use a
+heap record plus lexical mutable cells built from compiled closures; native
+`gc-collect` at reload/REPL cycle boundaries reclaims replaced AST/closure
+state. Current limits: top-level side effects during staging are not rollbackable,
+variadic/optional/destructuring lambdas and TCO are deferred, dynamic REPL
+globals are not visible to precompiled native code, and expander `gensym`
+temporaries remain interned (repeated reloads using `and`/`or`/test-only `cond`
+or macros grow the symbol table; kernel/`let` reloads stay flat).
 
 ### Red Stone Forge parity harness
 

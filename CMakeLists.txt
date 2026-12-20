@@ -274,6 +274,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         $<TARGET_FILE:game>)
     set_tests_properties(RsfrgGcTest PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
+    add_test(NAME RsfrgLatchNativeTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/rsfrg_latch_native_test.sh"
+        $<TARGET_FILE:game>)
+    set_tests_properties(RsfrgLatchNativeTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 180)
     add_test(NAME RsfrgStage1InlineTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/rsfrg_stage1_spike.sh"
         $<TARGET_FILE:game>)
     set_tests_properties(RsfrgStage1InlineTest PROPERTIES

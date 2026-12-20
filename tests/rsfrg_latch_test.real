@@ -1,0 +1,201 @@
+; Native Stage-1 pure-REAL evaluator / Red Energy Regeneration Latch test.
+; Compiled by rsfrg to a freestanding x86-64 ELF and run with a temp file path
+; argument used to exercise hot-reloading a changed .real file.
+
+(load-file "compiler/redstoneforge/eval.real")
+
+(define failures 0)
+(define reload-path (nth 1 (args)))
+
+(define (check condition code)
+  (if condition
+      #t
+      (begin
+        (print (list 'FAIL code))
+        (set! failures (+ failures 1))
+        #f)))
+
+(define (eval-ok text)
+  (let ((r (rsfrg-eval-text-result text "<test>")))
+    (if (nth 0 r)
+        (nth 1 r)
+        (begin
+          (print (list 'UNEXPECTED-ERR text (nth 1 r)))
+          (exit 2)))))
+
+; Precompiled placeholders create stable dispatch cells for native interop
+; tests; define-persistent cells are seeded here at program startup.
+(define (target-fn x) (+ x 1000))
+(define (native-call x) (target-fn x))
+(define (native-add a b) (+ a b))
+(define (stress-fn n) 0)
+(define (native-stress n) (stress-fn n))
+(define-persistent persistent-counter 7)
+(define-persistent persistent-data nil)
+(define (native-persistent-counter) persistent-counter)
+(define (native-persistent-data) persistent-data)
+
+; ---------------------------------------------------------------- REPL eval
+
+(check (= (native-call 5) 1005) 1)
+(check (= (native-persistent-counter) 7) 2)
+(check (= (eval-ok "(+ 20 22)") 42) 3)
+(check (= (eval-ok "(if #t 10 20)") 10) 4)
+(check (= (eval-ok "(if nil 10 20)") 20) 5)
+(check (nth 0 (rsfrg-eval-text-result "(define (square x) (* x x))" "<repl>")) 6)
+(check (= (eval-ok "(square 9)") 81) 7)
+(check (= (eval-ok "(let ((a 2) (b 3)) (+ (* a b) 4))") 10) 8)
+(check (= (eval-ok "((lambda (x y) (- x y)) 10 3)") 7) 9)
+(check (equal? (eval-ok "(quote (a b c))") '(a b c)) 10)
+(check (equal? (eval-ok
+                 "(let ((n 0)) (let ((inc (lambda () (set! n (+ n 1)) n))) (list (inc) (inc))))")
+               '(1 2)) 11)
+(check (= (eval-ok
+            "(let ((make (lambda (a) (lambda (b) (+ a b))))) ((make 4) 5))")
+          9) 12)
+(check (equal? (eval-ok "(map (lambda (x) (* x 2)) '(1 2 3))") '(2 4 6)) 13)
+(check (= (eval-ok "(apply + '(1 2 3))") 6) 14)
+(check (equal? (eval-ok "(cond ((= 1 2) 'a) (else 'b))") 'b) 15)
+
+; ---------------------------------------------- hot swap + native interop
+
+(check (nth 0 (rsfrg-eval-text-result
+                "(define (target-fn x) (* x 3))" "<reload>")) 20)
+(check (= (native-call 5) 15) 21)
+(check (= (eval-ok "(target-fn 6)") 18) 22)
+(check (= (eval-ok "(native-add 3 4)") 7) 23)
+(gc-collect)
+(check (= (native-call 5) 15) 24)
+(check (= (eval-ok "(target-fn 6)") 18) 25)
+
+; --------------------------------------------- persistent preservation
+
+(check (nth 0 (rsfrg-eval-text-result "(set! persistent-counter 12)" "<repl>")) 30)
+(check (= (native-persistent-counter) 12) 31)
+(check (nth 0 (rsfrg-eval-text-result
+                "(set! persistent-data (list 'state 123))" "<repl>")) 32)
+(check (equal? (native-persistent-data) '(state 123)) 33)
+(gc-collect)
+(check (equal? (native-persistent-data) '(state 123)) 34)
+(check (nth 0 (rsfrg-eval-text-result
+                "(define-persistent persistent-counter 99)" "<reload>")) 35)
+(check (nth 0 (rsfrg-eval-text-result
+                "(define-persistent persistent-data (list 'changed 0))" "<reload>")) 36)
+(check (= (native-persistent-counter) 12) 37)
+(check (equal? (native-persistent-data) '(state 123)) 38)
+(check (nth 0 (rsfrg-eval-text-result
+                "(define-persistent dyn-persist 5)" "<repl>")) 39)
+(check (= (eval-ok "dyn-persist") 5) 40)
+(check (nth 0 (rsfrg-eval-text-result "(set! dyn-persist 8)" "<repl>")) 41)
+(check (= (eval-ok "dyn-persist") 8) 42)
+(check (nth 0 (rsfrg-eval-text-result
+                "(define-persistent dyn-persist 99)" "<reload>")) 43)
+(check (= (eval-ok "dyn-persist") 8) 44)
+(check (nth 0 (rsfrg-eval-text-result
+                "(define-persistent persistent-counter (car 1))" "<reload>")) 45)
+(check (= (native-persistent-counter) 12) 46)
+
+; ------------------------------------------------------- rollback errors
+
+(define syntax-bad
+  (rsfrg-eval-text-result
+    "(define (target-fn x) (+ x 500)) (define (broken x) (+ x" "<bad>"))
+(check (not (nth 0 syntax-bad)) 50)
+(check (string? (nth 1 syntax-bad)) 51)
+(check (= (native-call 5) 15) 52)
+(check (= (eval-ok "(target-fn 5)") 15) 53)
+(check (not (nth 0 (rsfrg-eval-text-result "(broken 1)" "<check>"))) 54)
+
+(define runtime-bad
+  (rsfrg-eval-text-result
+    "(define (target-fn x) (+ x 700)) (define boom (car 1))" "<bad>"))
+(check (not (nth 0 runtime-bad)) 55)
+(check (string? (nth 1 runtime-bad)) 56)
+(check (= (native-call 5) 15) 57)
+(check (= (eval-ok "(target-fn 5)") 15) 58)
+
+(define error-bad
+  (rsfrg-eval-text-result
+    "(define (target-fn x) (+ x 800)) (error \"boom\")" "<bad>"))
+(check (not (nth 0 error-bad)) 88)
+(check (equal? (nth 1 error-bad) "boom") 89)
+(check (= (native-call 5) 15) 90)
+(check (= (eval-ok "(target-fn 5)") 15) 91)
+
+; -------------------------------------------------------- file hot reload
+
+(define reload-v1
+  "(define (target-fn x) (* x 5)) (define-persistent persistent-counter 999) (define-persistent persistent-data (list 'changed))")
+(define reload-v2 "(define (target-fn x) (* x 7))")
+(define reload-bad "(define (target-fn x) (* x 9)) (define broken (+ 1")
+(check (file-write reload-path reload-v1) 60)
+(check (nth 0 (rsfrg-latch-reload-file reload-path)) 61)
+(check (= (native-call 5) 25) 62)
+(check (= (native-persistent-counter) 12) 63)
+(check (equal? (native-persistent-data) '(state 123)) 64)
+(check (file-write reload-path reload-v2) 65)
+(check (nth 0 (rsfrg-latch-reload-file reload-path)) 66)
+(check (= (native-call 5) 35) 67)
+(check (= (eval-ok "(target-fn 6)") 42) 68)
+(check (file-write reload-path reload-bad) 69)
+(check (not (nth 0 (rsfrg-latch-reload-file reload-path))) 70)
+(check (= (native-call 5) 35) 71)
+
+; ------------------------------------------------------- GC reload stress
+
+(define stress-src
+  "(define (stress-fn n) (let ((p (list n (+ n 1)))) (+ (car p) (car (cdr p)))))")
+(define stress-bad "(define (stress-fn n) (+ n")
+(define stress-last nil)
+(define stress-base-used 0)
+(define stress-base-live 0)
+(define stress-base-gc 0)
+(define stress-base-symbols 0)
+
+(define (stress-loop n max-used max-live)
+  (if (= n 0)
+      (list max-used max-live)
+      (begin
+        (set! stress-last (rsfrg-eval-text-result stress-src "<stress>"))
+        (if (nth 0 stress-last)
+            #t
+            (begin
+              (print (list 'STRESS-EVAL-ERR (nth 1 stress-last)))
+              (exit 3)))
+        (if (= (native-stress 5) 11)
+            #t
+            (begin (print 'STRESS-CALL-ERR) (exit 4)))
+        (set! stress-last (rsfrg-eval-text-result stress-bad "<badstress>"))
+        (if (nth 0 stress-last)
+            (begin (print 'STRESS-BAD-OK) (exit 5))
+            #t)
+        (if (= n 100)
+            (begin
+              (set! stress-base-used (heap-used))
+              (set! stress-base-live (heap-live))
+              (set! stress-base-gc (gc-count))
+              (set! stress-base-symbols (symbol-count)))
+            #t)
+        (stress-loop (- n 1)
+          (if (> (heap-used) max-used) (heap-used) max-used)
+          (if (> (heap-live) max-live) (heap-live) max-live)))))
+
+; Warm up source/symbol/closure allocation and measure a stable baseline.
+(rsfrg-eval-text-result stress-src "<stress>")
+(rsfrg-eval-text-result stress-bad "<badstress>")
+(gc-collect)
+(rsfrg-eval-text-result stress-src "<stress>")
+(gc-collect)
+(define stress-stats (stress-loop 104 0 0))
+(check (<= (nth 0 stress-stats) (+ stress-base-used 4096)) 80)
+(check (<= (nth 1 stress-stats) (+ stress-base-live 4096)) 81)
+(check (>= (gc-count) (+ stress-base-gc 98)) 82)
+(check (= (symbol-count) stress-base-symbols) 87)
+(check (= (native-stress 5) 11) 83)
+(check (= (native-call 5) 35) 84)
+(check (= (native-persistent-counter) 12) 85)
+(check (equal? (native-persistent-data) '(state 123)) 86)
+
+(if (= failures 0)
+    (print "LATCH-OK")
+    (exit 1))
