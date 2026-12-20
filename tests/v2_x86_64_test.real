@@ -305,7 +305,11 @@
      (print (floor 1))
      (print (string-split-lines \"a\"))
      (print (gensym))
-     (print (apply (lambda (x) x) '(1)))"))
+     (print (apply (lambda (x) x) '(1)))
+     (print (filter (lambda (x) x) '(1)))
+     (print (callable? +))
+     (print (string-utf8-codepoints \"a\"))
+     (print (string-utf8-pop \"a\"))"))
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_equalp")
                    "missing equal? call")
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_append")
@@ -340,6 +344,20 @@
                    "missing gensym call")
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_apply")
                    "missing apply call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_filter")
+                   "missing filter call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_callablep")
+                   "missing callable? call")
+(v2-x86-test-check
+  (v2-x86-test-line? compiler-rt-asm "call v2_rt_utf8_codepoints")
+  "missing string-utf8-codepoints call")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "call v2_rt_utf8_pop")
+                   "missing string-utf8-pop call")
+(v2-x86-test-check
+  (v2-x86-test-line? compiler-rt-asm "v2_ext_entry_v2_rt_add:")
+  "missing external callable wrapper entry")
+(v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "jmp v2_rt_add")
+                   "external callable wrapper does not jump to helper")
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "v2_rt_symbol_full:")
                    "missing symbol table overflow guard")
 (v2-x86-test-check (v2-x86-test-line? compiler-rt-asm "v2_rt_handler_full:")
@@ -385,6 +403,40 @@
   (equal? (nth 1 apply-arity)
           "external apply requires 2 arguments in x86-64 backend")
   "apply arity error mismatch")
+(define filter-arity
+  (v2-x86-test-compile "(print (filter (lambda (x) x)))"
+                       "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 filter-arity))
+                   "filter with one argument was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 filter-arity)
+          "external filter requires 2 arguments in x86-64 backend")
+  "filter arity error mismatch")
+(define callable-arity
+  (v2-x86-test-compile "(print (callable? 1 2))" "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 callable-arity))
+                   "callable? with two arguments was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 callable-arity)
+          "external callable? requires 1 argument in x86-64 backend")
+  "callable? arity error mismatch")
+(define utf8-codepoints-arity
+  (v2-x86-test-compile "(print (string-utf8-codepoints))"
+                       "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 utf8-codepoints-arity))
+                   "string-utf8-codepoints with no arguments was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 utf8-codepoints-arity)
+          "external string-utf8-codepoints requires 1 argument in x86-64 backend")
+  "string-utf8-codepoints arity error mismatch")
+(define utf8-pop-arity
+  (v2-x86-test-compile "(print (string-utf8-pop))" "x86_builtins.real"))
+(v2-x86-test-check (not (nth 0 utf8-pop-arity))
+                   "string-utf8-pop with no arguments was accepted")
+(v2-x86-test-check
+  (equal? (nth 1 utf8-pop-arity)
+          "external string-utf8-pop requires 1 argument in x86-64 backend")
+  "string-utf8-pop arity error mismatch")
 
 ; Freestanding syscall externals and _start argc/argv capture wiring.
 (define syscall-asm

@@ -114,7 +114,8 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `equal?`/`append`/`reverse`/`map`/`write-to-string`/`string->number`/
   boxed binary64 floats (`+ - * / = < > <= >=`, `floor`, `sqrt`, `number?`/
   `integer?`, decimal/exponent `string->number`, `write-to-string`/`print`),
-  `file-write-bytes`/`string-split-lines`/`gensym`/`apply`/`symbol-count`,
+  `file-write-bytes`/`string-split-lines`/`gensym`/`apply`/`filter`/
+  `callable?`/`string-utf8-codepoints`/`string-utf8-pop`/`symbol-count`,
   `catch-result`/`throw`/`error` with a 256-record handler stack, a guarded
   16384-entry symbol intern table and `heap-used`) and constant-stack
   tail-call optimization for closure calls in tail position
@@ -140,8 +141,12 @@ objects (type 6); mixed arithmetic/comparisons work, `floor` returns an
 integral number, `sqrt` maps to SSE `sqrtsd`, and `string->number` parses
 fixnum integers or decimal/exponent floats (invalid/non-finite forms return
 `nil`). Float `print`/`write-to-string` currently renders decimal-normalized
-significant digits (15-digit display); `apply` takes a function and one
-argument list; `error` writes to stderr and exits 1 immediately (not catchable
+significant digits (15-digit display); `apply`, `filter` and `callable?` use
+boxed closures for both lambdas and recognized native externals (external
+values become callable closure wrappers); `string-utf8-codepoints` decodes
+valid UTF-8 into integer code points and `string-utf8-pop` removes the last
+UTF-8 code point (empty stays empty); `error` writes to stderr and exits 1
+immediately (not catchable
 by `catch-result`); `symbol-count` reports intern-table high-water and the
 table aborts cleanly at 16384 entries; handler unwind aborts cleanly beyond
 256 nested `catch-result` frames; the 1 GiB mmap-backed no-GC bump heap

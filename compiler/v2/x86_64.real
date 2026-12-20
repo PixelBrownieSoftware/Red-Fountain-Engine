@@ -14,7 +14,8 @@
 ;     string? symbol? number? integer? string-byte-length string-byte-code
 ;     string-byte-take string-byte-drop string-byte-slice string-append
 ;     string->symbol eq? equal? append reverse map write-to-string
-;     string->number floor sqrt string-split-lines gensym apply
+;     string->number floor sqrt string-split-lines gensym apply filter
+;     callable? string-utf8-codepoints string-utf8-pop
 ;   - freestanding Linux syscall externals: file-read file-write
 ;     file-write-bytes file-exists? exit arg-count args symbol-count heap-used
 ;     (raw argc/argv captured at _start; no libc); top-level load-file is not
@@ -39,6 +40,7 @@
 (define v2-x86-string-constants nil)
 (define v2-x86-symbol-constants nil)
 (define v2-x86-float-constants nil)
+(define v2-x86-external-constants nil)
 (define v2-x86-string-counter 0)
 (define v2-x86-symbol-counter 0)
 (define v2-x86-float-counter 0)
@@ -59,6 +61,7 @@
   (set! v2-x86-string-constants nil)
   (set! v2-x86-symbol-constants nil)
   (set! v2-x86-float-constants nil)
+  (set! v2-x86-external-constants nil)
   (set! v2-x86-string-counter 0)
   (set! v2-x86-symbol-counter 0)
   (set! v2-x86-float-counter 0))
@@ -142,6 +145,19 @@
           (set! v2-x86-float-constants
                 (append v2-x86-float-constants
                         (list (list value label))))
+          label))))
+
+(define (v2-x86-external-entry-label helper)
+  (string-append "v2_ext_entry_" helper))
+
+(define (v2-x86-register-external helper)
+  (let ((found (v2-x86-constant-find helper v2-x86-external-constants)))
+    (if found
+        found
+        (let ((label (v2-x86-external-entry-label helper)))
+          (set! v2-x86-external-constants
+                (append v2-x86-external-constants
+                        (list (list helper label))))
           label))))
 
 (define (v2-x86-mod-int n d)
@@ -490,6 +506,10 @@
     ((equal? name 'string-split-lines) "v2_rt_string_split_lines")
     ((equal? name 'gensym) "v2_rt_gensym")
     ((equal? name 'apply) "v2_rt_apply")
+    ((equal? name 'filter) "v2_rt_filter")
+    ((equal? name 'callable?) "v2_rt_callablep")
+    ((equal? name 'string-utf8-codepoints) "v2_rt_utf8_codepoints")
+    ((equal? name 'string-utf8-pop) "v2_rt_utf8_pop")
     (else #f)))
 
 (define (v2-x86-validate-external name argc source)
@@ -515,6 +535,9 @@
          (equal? name 'reverse) (equal? name 'write-to-string)
          (equal? name 'string->number) (equal? name 'error)
          (equal? name 'floor) (equal? name 'sqrt)
+         (equal? name 'callable?)
+         (equal? name 'string-utf8-codepoints)
+         (equal? name 'string-utf8-pop)
          (equal? name 'string-split-lines))
      (if (not (= argc 1))
          (v2-x86-fail
@@ -529,7 +552,8 @@
          (equal? name 'file-write)
          (equal? name 'equal?) (equal? name 'map)
          (equal? name 'catch-result) (equal? name 'throw)
-         (equal? name 'file-write-bytes) (equal? name 'apply))
+         (equal? name 'file-write-bytes) (equal? name 'apply)
+         (equal? name 'filter))
      (if (not (= argc 2))
          (v2-x86-fail
            (string-append "external " (v2-x86-symbol-name name)
@@ -659,7 +683,26 @@
              "add rax, 4"
              "add rsp, 8"))))
       ((equal? kind 'external)
-       (v2-x86-fail "external function used as a value in x86-64 backend" atom))
+       (let* ((name (nth 1 data))
+              (helper (v2-x86-external-helper name)))
+         (if (not helper)
+             (v2-x86-fail
+               (string-append "unsupported external function in x86-64 backend: "
+                              (v2-x86-symbol-name name))
+               atom)
+             (begin
+               (v2-x86-register-external helper)
+               (list
+                 (string-append "mov rdi, "
+                                (write-to-string (v2-abi-closure-size 0)))
+                 "call v2_rt_alloc"
+                 "mov qword ptr [rax], 1"
+                 (string-append "lea rdx, [rip + "
+                                (v2-x86-external-entry-label helper) "]")
+                 "mov [rax + 8], rdx"
+                 "mov qword ptr [rax + 16], 0"
+                 "mov qword ptr [rax + 24], 0"
+                 "add rax, 4")))))
       (else
        (v2-x86-fail "unknown atom during x86-64 codegen" atom)))))
 
@@ -979,6 +1022,18 @@
           (append fn-lines (v2-x86-drain-functions))))))
 
 ; --------------------------------------------------------- static runtime
+
+(define (v2-x86-external-entry-lines entries)
+  (if (null? entries)
+      nil
+      (let* ((entry (car entries))
+             (helper (nth 0 entry))
+             (label (nth 1 entry)))
+        (append
+          (list
+            (string-append label ":")
+            (string-append "jmp " helper))
+          (v2-x86-external-entry-lines (cdr entries))))))
 
 (define (v2-x86-runtime-lines)
   (list
@@ -1641,6 +1696,21 @@
     "mov rax, 2"
     "ret"
 
+    "v2_rt_callablep:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_callablep_false"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 1"
+    "jne v2_rt_callablep_false"
+    "mov rax, 2"
+    "ret"
+    "v2_rt_callablep_false:"
+    "mov rax, 1"
+    "ret"
+
     "v2_rt_string_from_bytes:"
     "mov r8, rdi"
     "mov r9, rsi"
@@ -1698,6 +1768,211 @@
     "ret"
     "v2_rt_strcode_nil:"
     "mov rax, 3"
+    "ret"
+
+    "v2_rt_utf8_decode:"
+    "cmp rsi, 0"
+    "jle v2_rt_utf8_decode_invalid"
+    "movzx r8d, byte ptr [rdi + 0]"
+    "cmp r8d, 128"
+    "jb v2_rt_utf8_decode_w1"
+    "cmp r8d, 194"
+    "jb v2_rt_utf8_decode_invalid"
+    "cmp r8d, 223"
+    "jbe v2_rt_utf8_decode_w2"
+    "cmp r8d, 224"
+    "jb v2_rt_utf8_decode_invalid"
+    "cmp r8d, 239"
+    "jbe v2_rt_utf8_decode_w3"
+    "cmp r8d, 240"
+    "jb v2_rt_utf8_decode_invalid"
+    "cmp r8d, 244"
+    "jbe v2_rt_utf8_decode_w4"
+    "jmp v2_rt_utf8_decode_invalid"
+    "v2_rt_utf8_decode_w1:"
+    "mov rax, 1"
+    "mov rdx, r8"
+    "ret"
+    "v2_rt_utf8_decode_w2:"
+    "mov rax, 2"
+    "cmp rsi, 2"
+    "jl v2_rt_utf8_decode_invalid"
+    "movzx r9d, byte ptr [rdi + 1]"
+    "mov r10d, r9d"
+    "and r10d, 192"
+    "cmp r10d, 128"
+    "jne v2_rt_utf8_decode_invalid"
+    "mov rdx, r8"
+    "and rdx, 31"
+    "shl rdx, 6"
+    "and r9d, 63"
+    "add rdx, r9"
+    "ret"
+    "v2_rt_utf8_decode_w3:"
+    "mov rax, 3"
+    "cmp rsi, 3"
+    "jl v2_rt_utf8_decode_invalid"
+    "movzx r9d, byte ptr [rdi + 1]"
+    "movzx r10d, byte ptr [rdi + 2]"
+    "mov r11d, r9d"
+    "and r11d, 192"
+    "cmp r11d, 128"
+    "jne v2_rt_utf8_decode_invalid"
+    "mov r11d, r10d"
+    "and r11d, 192"
+    "cmp r11d, 128"
+    "jne v2_rt_utf8_decode_invalid"
+    "cmp r8d, 224"
+    "jne v2_rt_utf8_decode_w3_ed"
+    "cmp r9d, 160"
+    "jb v2_rt_utf8_decode_invalid"
+    "v2_rt_utf8_decode_w3_ed:"
+    "cmp r8d, 237"
+    "jne v2_rt_utf8_decode_w3_calc"
+    "cmp r9d, 160"
+    "jae v2_rt_utf8_decode_invalid"
+    "v2_rt_utf8_decode_w3_calc:"
+    "mov rdx, r8"
+    "and rdx, 15"
+    "shl rdx, 12"
+    "mov r11, r9"
+    "and r11, 63"
+    "shl r11, 6"
+    "add rdx, r11"
+    "and r10d, 63"
+    "add rdx, r10"
+    "ret"
+    "v2_rt_utf8_decode_w4:"
+    "mov rax, 4"
+    "cmp rsi, 4"
+    "jl v2_rt_utf8_decode_invalid"
+    "movzx r9d, byte ptr [rdi + 1]"
+    "movzx r10d, byte ptr [rdi + 2]"
+    "movzx r11d, byte ptr [rdi + 3]"
+    "mov ecx, r9d"
+    "and ecx, 192"
+    "cmp ecx, 128"
+    "jne v2_rt_utf8_decode_invalid"
+    "mov ecx, r10d"
+    "and ecx, 192"
+    "cmp ecx, 128"
+    "jne v2_rt_utf8_decode_invalid"
+    "mov ecx, r11d"
+    "and ecx, 192"
+    "cmp ecx, 128"
+    "jne v2_rt_utf8_decode_invalid"
+    "cmp r8d, 240"
+    "jne v2_rt_utf8_decode_w4_f4"
+    "cmp r9d, 144"
+    "jb v2_rt_utf8_decode_invalid"
+    "v2_rt_utf8_decode_w4_f4:"
+    "cmp r8d, 244"
+    "jne v2_rt_utf8_decode_w4_calc"
+    "cmp r9d, 144"
+    "jae v2_rt_utf8_decode_invalid"
+    "v2_rt_utf8_decode_w4_calc:"
+    "mov rdx, r8"
+    "and rdx, 7"
+    "shl rdx, 18"
+    "mov ecx, r9d"
+    "and ecx, 63"
+    "shl rcx, 12"
+    "add rdx, rcx"
+    "mov ecx, r10d"
+    "and ecx, 63"
+    "shl rcx, 6"
+    "add rdx, rcx"
+    "and r11d, 63"
+    "add rdx, r11"
+    "ret"
+    "v2_rt_utf8_decode_invalid:"
+    "xor eax, eax"
+    "xor edx, edx"
+    "ret"
+
+    "v2_rt_utf8_codepoints:"
+    "push r12"
+    "push r13"
+    "push r14"
+    "push r15"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov r12, rax"
+    "mov r13, [r12 + 8]"
+    "xor r14d, r14d"
+    "mov r15, 3"
+    "v2_rt_utf8_codepoints_loop:"
+    "cmp r14, r13"
+    "jge v2_rt_utf8_codepoints_done"
+    "lea rdi, [r12 + r14 + 16]"
+    "mov rsi, r13"
+    "sub rsi, r14"
+    "call v2_rt_utf8_decode"
+    "test rax, rax"
+    "je v2_rt_type_error"
+    "mov r8, rax"
+    "mov r9, rdx"
+    "shl r9, 3"
+    "mov rdi, 24"
+    "call v2_rt_alloc"
+    "mov qword ptr [rax], 3"
+    "mov [rax + 8], r9"
+    "mov [rax + 16], r15"
+    "lea r15, [rax + 4]"
+    "add r14, r8"
+    "jmp v2_rt_utf8_codepoints_loop"
+    "v2_rt_utf8_codepoints_done:"
+    "mov rdi, r15"
+    "call v2_rt_reverse_value"
+    "pop r15"
+    "pop r14"
+    "pop r13"
+    "pop r12"
+    "ret"
+
+    "v2_rt_utf8_pop:"
+    "push r12"
+    "push r13"
+    "push r14"
+    "push r15"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov r12, rax"
+    "mov r13, [r12 + 8]"
+    "xor r14d, r14d"
+    "xor r15d, r15d"
+    "v2_rt_utf8_pop_loop:"
+    "cmp r14, r13"
+    "jge v2_rt_utf8_pop_done"
+    "mov r15, r14"
+    "lea rdi, [r12 + r14 + 16]"
+    "mov rsi, r13"
+    "sub rsi, r14"
+    "call v2_rt_utf8_decode"
+    "test rax, rax"
+    "je v2_rt_type_error"
+    "add r14, rax"
+    "jmp v2_rt_utf8_pop_loop"
+    "v2_rt_utf8_pop_done:"
+    "lea rdi, [r12 + 16]"
+    "mov rsi, r15"
+    "call v2_rt_string_from_bytes"
+    "pop r15"
+    "pop r14"
+    "pop r13"
+    "pop r12"
     "ret"
 
     "v2_rt_strtake:"
@@ -2485,6 +2760,65 @@
     "mov [rsp], r9"
     "jmp v2_rt_map_loop"
     "v2_rt_map_done:"
+    "mov rdi, [rsp]"
+    "call v2_rt_reverse_value"
+    "add rsp, 24"
+    "ret"
+
+    "v2_rt_filter:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "mov rcx, rax"
+    "sub rcx, 4"
+    "cmp qword ptr [rcx], 1"
+    "jne v2_rt_type_error"
+    "push rax"
+    "mov rax, [rsi + 8]"
+    "push rax"
+    "mov rax, 3"
+    "push rax"
+    "v2_rt_filter_loop:"
+    "mov rax, [rsp + 8]"
+    "cmp rax, 3"
+    "je v2_rt_filter_done"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 3"
+    "jne v2_rt_type_error"
+    "mov r8, [rax + 8]"
+    "mov r9, [rax + 16]"
+    "mov [rsp + 8], r9"
+    "push r8"
+    "mov rdi, [rsp + 24]"
+    "mov rsi, rsp"
+    "mov rdx, 1"
+    "mov rcx, rdi"
+    "sub rcx, 4"
+    "mov rcx, [rcx + 8]"
+    "call rcx"
+    "mov r10, [rsp]"
+    "add rsp, 8"
+    "cmp rax, 1"
+    "je v2_rt_filter_loop"
+    "cmp rax, 3"
+    "je v2_rt_filter_loop"
+    "mov r8, r10"
+    "mov rdi, 24"
+    "call v2_rt_alloc"
+    "mov qword ptr [rax], 3"
+    "mov [rax + 8], r8"
+    "mov r9, [rsp]"
+    "mov [rax + 16], r9"
+    "lea r9, [rax + 4]"
+    "mov [rsp], r9"
+    "jmp v2_rt_filter_loop"
+    "v2_rt_filter_done:"
     "mov rdi, [rsp]"
     "call v2_rt_reverse_value"
     "add rsp, 24"
@@ -3680,6 +4014,11 @@
     "mov rdx, 9"
     "jmp v2_rt_print_syscall"))
 
+(define (v2-x86-runtime-with-entries)
+  (append
+    (v2-x86-runtime-lines)
+    (v2-x86-external-entry-lines v2-x86-external-constants)))
+
 (define (v2-x86-global-lines count)
   (append
     (list ".data" ".align 8" "v2_heap_ptr: .quad 0")
@@ -3856,7 +4195,7 @@
            (append
              top-lines
              function-lines
-             (v2-x86-runtime-lines)
+             (v2-x86-runtime-with-entries)
              (v2-x86-global-lines global-count)
              (v2-x86-rodata-lines)
              (v2-x86-constant-lines)

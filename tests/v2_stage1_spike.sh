@@ -70,7 +70,7 @@ check_summary() {
 check_summary compiler/v2/abi.real 69
 check_summary compiler/v2/optimize.real 17
 check_summary compiler/v2/closure.real 174
-check_summary compiler/v2/x86_64.real 289
+check_summary compiler/v2/x86_64.real 294
 check_summary compiler/v2/elf64.real 160
 check_summary compiler/v2/x86_asm.real 123
 

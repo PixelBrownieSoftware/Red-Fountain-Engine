@@ -1,9 +1,10 @@
 #!/bin/sh
 # Native v2 syscall/runtime verification:
 #   REAL source -> v2 x86-64 asm -> REAL-native assembler/ELF -> execute
-# Covers file/CLI syscalls, stage-2 runtime helpers, unwind invariants,
-# string->number edge cases, and symbol/handler table guards without C/libc,
-# without GNU as/ld, and without host C changes.
+# Covers file/CLI syscalls, stage-2 runtime helpers, floats, filter/callable?,
+# UTF-8 helpers, unwind invariants, string->number edge cases, and symbol/
+# handler table guards without C/libc, without GNU as/ld, and without host C
+# changes.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -152,6 +153,51 @@ cat >"$dir/program.real" <<'EOF'
 (check (= (bn-band 0.75) 9) 112)
 (check (= (bn-blend 0.0 1.0 0.5) 0.75) 113)
 (check (equal? (write-to-string (bn-blend 0.0 1.0 0.5)) "0.75") 114)
+
+; filter: empty lists, ordering, truthiness, and builtin predicates.
+(check (null? (filter (lambda (x) #t) '())) 120)
+(check (equal? (filter (lambda (x) (> x 1)) '(1 2 3 4)) '(2 3 4)) 121)
+(check (equal? (filter (lambda (x) #f) '(1 2 3)) '()) 122)
+(check (equal? (filter (lambda (x) (if (= x 2) 'keep #f)) '(1 2 3))
+               '(2)) 123)
+(check (equal? (filter (lambda (x) 0) '(1 2)) '(1 2)) 124)
+(check (equal? (filter null? (list '() 1 '() 2)) (list '() '())) 125)
+
+; callable?: closures, aliases, native externals vs ordinary values.
+(define (callable-helper x) x)
+(check (callable? (lambda (x) x)) 126)
+(check (callable? callable-helper) 127)
+(check (callable? +) 128)
+(check (callable? filter) 129)
+(check (callable? map) 130)
+(check (not (callable? 42)) 131)
+(check (not (callable? 1.5)) 132)
+(check (not (callable? "x")) 133)
+(check (not (callable? 'x)) 134)
+(check (not (callable? #t)) 135)
+(check (not (callable? #f)) 136)
+(check (not (callable? '())) 137)
+(check (not (callable? (list 1))) 138)
+(check (= (apply + '(1 2 3)) 6) 156)
+
+; UTF-8 codepoint decoding and last-codepoint removal.
+(check (null? (string-utf8-codepoints "")) 139)
+(check (equal? (string-utf8-codepoints "ABC") '(65 66 67)) 140)
+(check (equal? (string-utf8-codepoints "é") '(233)) 141)
+(check (equal? (string-utf8-codepoints "€") '(8364)) 142)
+(check (equal? (string-utf8-codepoints "😀") '(128512)) 143)
+(check (equal? (string-utf8-codepoints "aé€😀") '(97 233 8364 128512)) 144)
+(check (equal? (string-utf8-pop "") "") 145)
+(check (equal? (string-utf8-pop "a") "") 146)
+(check (equal? (string-utf8-pop "abc") "ab") 147)
+(check (equal? (string-utf8-pop "é") "") 148)
+(check (equal? (string-utf8-pop "aé") "a") 149)
+(check (equal? (string-utf8-pop "aé€") "aé") 150)
+(check (equal? (string-utf8-pop "😀") "") 151)
+(check (equal? (string-utf8-pop "x😀y") "x😀") 152)
+(check (equal? (string-utf8-pop "aé€😀") "aé€") 153)
+(check (= (string-byte-length (string-utf8-pop "aé")) 1) 154)
+(check (= (string-byte-length (string-utf8-pop "aé€")) 3) 155)
 
 ; Symbol intern high-water reporting.
 (define sc0 (symbol-count))

@@ -231,7 +231,9 @@ portable save data.
   `(cons value list)` prepends.
 - `not`, `null?`, `pair?`, `number?`, `integer?`, `string?`, `symbol?`,
   `callable?`, `eq?` and `equal?`. `eq?` is object identity; `equal?` compares
-  scalars and proper lists structurally, not entities.
+  scalars and proper lists structurally, not entities. `callable?` is true for
+  closures/functions and recognized native builtins/externals, false for other
+  values. The compiler v2 native runtime implements `filter` and `callable?`.
 - `string-append`, `string-byte-length`, `(string-byte-take text count)`,
   `(string-byte-drop text count)`, `(string-byte-slice text start end)`,
   `(string-byte-code text index)`, `(string->number text)`,
@@ -250,10 +252,12 @@ portable save data.
   `(string-utf8-first-char text)` returns the first code point as a string;
   `(string-utf8-rest text)` removes it and requires nonempty text.
   `(string-utf8-pop text)` removes the last code point, not necessarily a
-  whole user-perceived character. `string-utf8-codepoints` returns numeric
-  code points. Length, take and drop validate the whole string. Their slice
-  counts must be nonnegative integers; counts beyond the length take the
-  whole string or drop it entirely.
+  whole user-perceived character (empty text stays empty).
+  `string-utf8-codepoints` returns numeric code points. Length, take and drop
+  validate the whole string. Their slice counts must be nonnegative integers;
+  counts beyond the length take the whole string or drop it entirely. The
+  compiler v2 native runtime implements `string-utf8-pop` and
+  `string-utf8-codepoints`.
 - `(error "message")` reports an evaluation failure. Errors are not normal
   `nil` results; do not depend on unsupported exception handling.
 - `(macroexpand form)` repeatedly expands macro calls at the head of `form`
