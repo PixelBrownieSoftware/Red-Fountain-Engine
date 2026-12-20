@@ -101,6 +101,24 @@
                            "integer literal out of range")
                    "negative overflow error mismatch")
 
+; SSE2 scalar-double/register encodings used by the float runtime.
+(define sse-image-result
+  (v2-asm-assemble-result
+    ".text\n_start:\n movq xmm0, rax\n movq rax, xmm0\n addsd xmm0, xmm1\n ucomisd xmm0, xmm1\n cvtsi2sd xmm2, rax\n cvttsd2si rbx, xmm4\n shr rax, cl\n ret\n"
+    "sse.s"))
+(v2-elf-test-check (nth 0 sse-image-result) "SSE encoding assembly failed")
+(v2-elf-test-check
+  (equal? (v2-elf-test-section-bytes (nth 1 sse-image-result) "text")
+    (list 102 72 15 110 192
+          102 72 15 126 192
+          242 15 88 193
+          102 15 46 193
+          242 72 15 42 208
+          242 72 15 44 220
+          72 211 232
+          195))
+  "SSE instruction encoding mismatch")
+
 ; mov memory immediate range checking (imm32 sign-extended, imm8 byte).
 (define mov-imm-ok
   (v2-asm-assemble-result

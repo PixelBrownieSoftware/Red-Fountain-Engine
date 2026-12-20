@@ -24,6 +24,7 @@
 ;   symbol:  [0] type=5, [8] byte length (raw), [16 + i] name bytes, NUL byte.
 ;            Symbol objects are interned by the runtime so equal names share
 ;            identity.
+;   float:   [0] type=6, [8] raw IEEE-754 binary64 bit pattern.
 ;
 ; Function calling convention (closure entry):
 ;   rdi = tagged closure value (self)
@@ -84,6 +85,7 @@
 (define v2-abi-obj-pair 3)
 (define v2-abi-obj-string 4)
 (define v2-abi-obj-symbol 5)
+(define v2-abi-obj-float 6)
 
 (define v2-abi-closure-type-offset 0)
 (define v2-abi-closure-code-offset 8)
@@ -106,6 +108,9 @@
 (define v2-abi-symbol-length-offset 8)
 (define v2-abi-symbol-bytes-offset 16)
 
+(define v2-abi-float-type-offset 0)
+(define v2-abi-float-value-offset 8)
+
 (define (v2-abi-fixnum-encode value)
   (* value v2-abi-fixnum-scale))
 
@@ -121,6 +126,8 @@
 
 (define (v2-abi-symbol-size byte-length)
   (+ v2-abi-symbol-bytes-offset byte-length 1))
+
+(define (v2-abi-float-size) 16)
 
 ; Native runtime limits / Linux x86-64 syscall constants.
 (define v2-abi-heap-size 1073741824) ; 1 GiB mmap-backed no-GC bump heap

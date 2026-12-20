@@ -112,17 +112,21 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `args`/`arg-count`/`exit`/`file-read`/`file-write`/`file-exists?`,
   pair/list/string/symbol primitives, interned symbols, runtime type checks,
   `equal?`/`append`/`reverse`/`map`/`write-to-string`/`string->number`/
-  `file-write-bytes`/`floor`/`string-split-lines`/`gensym`/`apply`/
-  `symbol-count`, `catch-result`/`throw`/`error` with a 256-record handler
-  stack, a guarded 16384-entry symbol intern table and `heap-used`) and
-  constant-stack tail-call optimization for closure calls in tail position
+  boxed binary64 floats (`+ - * / = < > <= >=`, `floor`, `sqrt`, `number?`/
+  `integer?`, decimal/exponent `string->number`, `write-to-string`/`print`),
+  `file-write-bytes`/`string-split-lines`/`gensym`/`apply`/`symbol-count`,
+  `catch-result`/`throw`/`error` with a 256-record handler stack, a guarded
+  16384-entry symbol intern table and `heap-used`) and constant-stack
+  tail-call optimization for closure calls in tail position
 - `compiler/v2/x86_asm.real` — v2 internal x86-64 machine-code assembler:
   encodes the backend/runtime instruction subset, section directives, labels,
   rel32/rip32 fixups, `.byte`/`.quad`/`.align`/`.skip` into section byte images
   without a host assembler; buffers section bytes directly in reverse byte
-  lists, uses host/native-portable floor division, and parses full signed /
+  lists, uses host/native-portable floor division, parses full signed /
   unsigned 64-bit integer literals via high/low limbs beyond the native
-  2^60-1 fixnum range
+  2^60-1 fixnum range, and encodes the SSE2 scalar-double/register subset used
+  by the float runtime (`movq`, `movsd`, `addsd`/`subsd`/`mulsd`/`divsd`,
+  `sqrtsd`, `ucomisd`, `cvtsi2sd`/`cvttsd2si`, variable shifts)
 - `compiler/v2/elf64.real` — v2 ELF64 executable writer: lays out text/data/
   rodata/bss into a freestanding static x86-64 ET_EXEC with one PT_LOAD,
   resolves fixups through a sorted label tree and emits raw executable bytes
@@ -131,24 +135,28 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger
 
-Native v2 runtime policy: `string->number` is integer-only (non-integer,
-invalid and fixnum-overflow forms return `nil`); `floor` is fixnum identity;
-`apply` takes a function and one argument list; `error` writes to stderr and
-exits 1 immediately (not catchable by `catch-result`); `symbol-count` reports
-intern-table high-water and the table aborts cleanly at 16384 entries; handler
-unwind aborts cleanly beyond 256 nested `catch-result` frames; the 1 GiB
-mmap-backed no-GC bump heap high-water is reported by `heap-used`. The stage-1
-native driver performs top-level `load-file` multi-file loading, `reader ->
-expander/macro -> core -> resolve -> ir -> optimize`, and supports `--asm`,
-`--elf` and `--assemble` modes. `closure.real`, `x86_64.real`, `x86_asm.real`
-and `elf64.real` compile through the native pipeline (library modules carry
-declared `load-file` dependency chains), and the full compiler reaches a
-**Stage-1 == Stage-2 == Stage-3 byte-identical fixed point**: the 764,557-byte
-compiler ELF compiles itself through native compile + assemble + ELF using
-~512 MB of the heap. Remaining limits: no native GC/streaming for future heap
-growth beyond the 1 GiB cap, `file-read` still caps raw `--assemble` input at
-1 MiB (source modules are loaded individually), and native floats remain
-deferred.
+Native v2 runtime policy: numbers are fixnums or boxed IEEE-754 binary64 float
+objects (type 6); mixed arithmetic/comparisons work, `floor` returns an
+integral number, `sqrt` maps to SSE `sqrtsd`, and `string->number` parses
+fixnum integers or decimal/exponent floats (invalid/non-finite forms return
+`nil`). Float `print`/`write-to-string` currently renders decimal-normalized
+significant digits (15-digit display); `apply` takes a function and one
+argument list; `error` writes to stderr and exits 1 immediately (not catchable
+by `catch-result`); `symbol-count` reports intern-table high-water and the
+table aborts cleanly at 16384 entries; handler unwind aborts cleanly beyond
+256 nested `catch-result` frames; the 1 GiB mmap-backed no-GC bump heap
+high-water is reported by `heap-used`. The stage-1 native driver performs
+top-level `load-file` multi-file loading, `reader -> expander/macro -> core ->
+resolve -> ir -> optimize`, and supports `--asm`, `--elf` and `--assemble`
+modes. `closure.real`, `x86_64.real`, `x86_asm.real` and `elf64.real` compile
+through the native pipeline (library modules carry declared `load-file`
+dependency chains), and the full compiler reaches a **Stage-1 == Stage-2 ==
+Stage-3 byte-identical fixed point** through native compile + assemble + ELF.
+Remaining limits: no native GC/streaming for future heap growth beyond the
+1 GiB cap; `file-read` caps raw `--assemble` input at 1 MiB; full engine/world
+programs also need native host-api bindings (entities, renderer, input, UI and
+project/engine services), and exact host `%.17g` float display parity is not
+implemented yet.
 The compiler supports a growing subset of REAL: functions, recursion,
 destructuring/`&rest` parameters, `let`/`let*`/`letrec`/`letrec*`, closures/cells,
 strings/lists, multiple values (`values`/`call-with-values`/`let-values`),

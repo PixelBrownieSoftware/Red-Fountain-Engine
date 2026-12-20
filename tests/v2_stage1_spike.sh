@@ -67,12 +67,12 @@ check_summary() {
     test "$second" = "$forms"
 }
 
-check_summary compiler/v2/abi.real 65
+check_summary compiler/v2/abi.real 69
 check_summary compiler/v2/optimize.real 17
 check_summary compiler/v2/closure.real 174
-check_summary compiler/v2/x86_64.real 273
-check_summary compiler/v2/elf64.real 152
-check_summary compiler/v2/x86_asm.real 115
+check_summary compiler/v2/x86_64.real 289
+check_summary compiler/v2/elf64.real 160
+check_summary compiler/v2/x86_asm.real 123
 
 if "$dir/stage1b.elf" "$dir/no-such-file.real" >/dev/null; then
     echo "2b missing-file unexpectedly succeeded" >&2

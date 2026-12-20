@@ -479,19 +479,25 @@
 (v2-x86-test-check (equal? (nth 3 unknown-result) "x86_test.real")
                    "x86 error file mismatch")
 
-; Unsupported float literal yields a structured x86 error.
+; Float literals emit boxed binary64 rodata constants and SSE arithmetic.
 (define float-result
-  (v2-x86-test-compile "(print 1.5)" "x86_float.real"))
-(v2-x86-test-check (not (nth 0 float-result))
-                   "float literal was accepted")
-(v2-x86-test-check
-  (equal? (nth 1 float-result)
-          "floating-point literals are not supported by the first x86-64 backend yet")
-  "float literal error message mismatch")
-(v2-x86-test-check (equal? (nth 2 float-result) "x86")
-                   "float error kind mismatch")
-(v2-x86-test-check (equal? (nth 3 float-result) "x86_float.real")
-                   "float error file mismatch")
+  (v2-x86-test-compile "(print 1.5) (print (+ 1 2.5)) (print (sqrt 4))"
+                       "x86_float.real"))
+(v2-x86-test-check (nth 0 float-result)
+                   "float literal/arithmetic was rejected")
+(define float-asm (nth 1 float-result))
+(v2-x86-test-check (v2-x86-test-line? float-asm "v2_const_flt_1:")
+                   "missing float constant label")
+(v2-x86-test-check (v2-x86-test-line? float-asm ".quad 6")
+                   "missing float object header")
+(v2-x86-test-check (v2-x86-test-line? float-asm "addsd xmm1, xmm0")
+                   "missing SSE float addition")
+(v2-x86-test-check (v2-x86-test-line? float-asm "sqrtsd xmm0, xmm0")
+                   "missing SSE sqrt")
+(v2-x86-test-check (v2-x86-test-line? float-asm "call v2_rt_float_to_string_bits")
+                   "missing float formatting helper call")
+(v2-x86-test-check (v2-x86-test-line? float-asm "call v2_rt_sqrt")
+                   "missing sqrt runtime call")
 
 ; Bad external arity is rejected at compile time.
 (define arity-result
@@ -574,7 +580,9 @@
 (v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_symbolp")
                    "missing symbol? call")
 (v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_numberp")
-                   "missing number?/integer? call")
+                   "missing number? call")
+(v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_integerp")
+                   "missing integer? call")
 (v2-x86-test-check (v2-x86-test-line? string-prims-asm "call v2_rt_eqp")
                    "missing eq? call")
 (v2-x86-test-check (v2-x86-test-line? string-prims-asm "v2_rt_strappend:")

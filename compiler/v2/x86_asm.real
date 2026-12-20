@@ -462,6 +462,22 @@
                (= (string-byte-code name 2) 108))
           (v2-asm-reg-value 's 6 8 name)) ; sil
          (else #f)))
+      ((= (string-byte-code name 0) 120) ; xmm0..xmm15
+       (if (and (>= len 4)
+                (= (string-byte-code name 1) 109)
+                (= (string-byte-code name 2) 109))
+           (if (= len 4)
+               (let ((c3 (string-byte-code name 3)))
+                 (if (and (>= c3 48) (<= c3 57))
+                     (v2-asm-reg-value 'xmm (- c3 48) 128 name)
+                     #f))
+               (if (and (= len 5) (= (string-byte-code name 3) 49))
+                   (let ((c4 (string-byte-code name 4)))
+                     (if (and (>= c4 48) (<= c4 53))
+                         (v2-asm-reg-value 'xmm (+ 10 (- c4 48)) 128 name)
+                         #f))
+                   #f))
+           #f))
       (else #f))))
 
 (define (v2-asm-numeric-start? text)
@@ -850,6 +866,16 @@
     ((equal? mnemonic "push") (v2-asm-encode-push operands))
     ((equal? mnemonic "pop") (v2-asm-encode-pop operands))
     ((equal? mnemonic "mov") (v2-asm-encode-mov operands))
+    ((equal? mnemonic "movq") (v2-asm-encode-movq operands))
+    ((equal? mnemonic "movsd") (v2-asm-encode-movsd operands))
+    ((equal? mnemonic "addsd") (v2-asm-encode-xmm-bin operands 242 88))
+    ((equal? mnemonic "subsd") (v2-asm-encode-xmm-bin operands 242 92))
+    ((equal? mnemonic "mulsd") (v2-asm-encode-xmm-bin operands 242 89))
+    ((equal? mnemonic "divsd") (v2-asm-encode-xmm-bin operands 242 94))
+    ((equal? mnemonic "sqrtsd") (v2-asm-encode-xmm-bin operands 242 81))
+    ((equal? mnemonic "ucomisd") (v2-asm-encode-xmm-bin operands 102 46))
+    ((equal? mnemonic "cvtsi2sd") (v2-asm-encode-cvtsi2sd operands))
+    ((equal? mnemonic "cvttsd2si") (v2-asm-encode-cvttsd2si operands))
     ((equal? mnemonic "movzx") (v2-asm-encode-movzx operands))
     ((equal? mnemonic "lea") (v2-asm-encode-lea operands))
     ((equal? mnemonic "add") (v2-asm-encode-arith operands 0))
@@ -860,6 +886,7 @@
     ((equal? mnemonic "test") (v2-asm-encode-test operands))
     ((equal? mnemonic "sar") (v2-asm-encode-shift operands 7))
     ((equal? mnemonic "shl") (v2-asm-encode-shift operands 4))
+    ((equal? mnemonic "shr") (v2-asm-encode-shift operands 5))
     ((equal? mnemonic "imul") (v2-asm-encode-imul operands))
     ((equal? mnemonic "idiv") (v2-asm-encode-div operands 7))
     ((equal? mnemonic "div") (v2-asm-encode-div operands 6))
@@ -870,11 +897,15 @@
     ((equal? mnemonic "jmp") (v2-asm-encode-jump-call operands 4))
     ((equal? mnemonic "je") (v2-asm-encode-jcc operands 132))
     ((equal? mnemonic "jne") (v2-asm-encode-jcc operands 133))
+    ((equal? mnemonic "jb") (v2-asm-encode-jcc operands 130))
+    ((equal? mnemonic "jae") (v2-asm-encode-jcc operands 131))
+    ((equal? mnemonic "jbe") (v2-asm-encode-jcc operands 134))
+    ((equal? mnemonic "ja") (v2-asm-encode-jcc operands 135))
+    ((equal? mnemonic "jp") (v2-asm-encode-jcc operands 138))
     ((equal? mnemonic "jl") (v2-asm-encode-jcc operands 140))
     ((equal? mnemonic "jge") (v2-asm-encode-jcc operands 141))
     ((equal? mnemonic "jle") (v2-asm-encode-jcc operands 142))
     ((equal? mnemonic "jg") (v2-asm-encode-jcc operands 143))
-    ((equal? mnemonic "ja") (v2-asm-encode-jcc operands 135))
     (else
      (v2-asm-fail (string-append "unsupported instruction: " mnemonic)
                   v2-asm-current-line))))
@@ -1120,23 +1151,127 @@
        (v2-asm-fail "unsupported test operand combination"
                     v2-asm-current-line)))))
 
+(define (v2-asm-op-xmm? op)
+  (and (v2-asm-op-reg? op) (= (v2-asm-op-size op) 128)))
+
+(define (v2-asm-require-xmm op mnemonic)
+  (if (not (v2-asm-op-xmm? op))
+      (v2-asm-fail (string-append "expected xmm register for " mnemonic)
+                   v2-asm-current-line)))
+
+(define (v2-asm-require-gpr64 op mnemonic)
+  (if (not (and (v2-asm-op-reg? op)
+                (not (v2-asm-op-xmm? op))
+                (= (v2-asm-op-size op) 64)))
+      (v2-asm-fail (string-append "expected 64-bit register for " mnemonic)
+                   v2-asm-current-line)))
+
+(define (v2-asm-encode-movq operands)
+  (v2-asm-require-count operands 2 "movq")
+  (let ((a (car operands)) (b (nth 1 operands)))
+    (cond
+      ((and (v2-asm-op-xmm? a) (v2-asm-op-reg? b))
+       (v2-asm-require-gpr64 b "movq")
+       (v2-asm-emit-u8 102)
+       (v2-asm-emit-rex #t (v2-asm-ext (v2-asm-op-code a)) #f
+                        (v2-asm-ext (v2-asm-op-code b)) #f)
+       (v2-asm-emit-u8 15)
+       (v2-asm-emit-u8 110)
+       (v2-asm-emit-u8 (v2-asm-emit-modrm-reg
+                         (v2-asm-op-code a) (v2-asm-op-code b))))
+      ((and (v2-asm-op-reg? a) (v2-asm-op-xmm? b))
+       (v2-asm-require-gpr64 a "movq")
+       (v2-asm-emit-u8 102)
+       (v2-asm-emit-rex #t (v2-asm-ext (v2-asm-op-code b)) #f
+                        (v2-asm-ext (v2-asm-op-code a)) #f)
+       (v2-asm-emit-u8 15)
+       (v2-asm-emit-u8 126)
+       (v2-asm-emit-u8 (v2-asm-emit-modrm-reg
+                         (v2-asm-op-code b) (v2-asm-op-code a))))
+      (else
+       (v2-asm-fail "unsupported movq operand combination"
+                    v2-asm-current-line)))))
+
+(define (v2-asm-encode-movsd operands)
+  (v2-asm-require-count operands 2 "movsd")
+  (let ((a (car operands)) (b (nth 1 operands)))
+    (v2-asm-require-xmm a "movsd")
+    (v2-asm-require-xmm b "movsd")
+    (v2-asm-emit-u8 242)
+    (v2-asm-emit-rex #f (v2-asm-ext (v2-asm-op-code a)) #f
+                     (v2-asm-ext (v2-asm-op-code b)) #f)
+    (v2-asm-emit-u8 15)
+    (v2-asm-emit-u8 16)
+    (v2-asm-emit-u8 (v2-asm-emit-modrm-reg
+                      (v2-asm-op-code a) (v2-asm-op-code b)))))
+
+(define (v2-asm-encode-xmm-bin operands prefix opcode2)
+  (v2-asm-require-count operands 2 "SSE instruction")
+  (let ((a (car operands)) (b (nth 1 operands)))
+    (v2-asm-require-xmm a "SSE instruction")
+    (v2-asm-require-xmm b "SSE instruction")
+    (v2-asm-emit-u8 prefix)
+    (v2-asm-emit-rex #f (v2-asm-ext (v2-asm-op-code a)) #f
+                     (v2-asm-ext (v2-asm-op-code b)) #f)
+    (v2-asm-emit-u8 15)
+    (v2-asm-emit-u8 opcode2)
+    (v2-asm-emit-u8 (v2-asm-emit-modrm-reg
+                      (v2-asm-op-code a) (v2-asm-op-code b)))))
+
+(define (v2-asm-encode-cvtsi2sd operands)
+  (v2-asm-require-count operands 2 "cvtsi2sd")
+  (let ((dst (car operands)) (src (nth 1 operands)))
+    (v2-asm-require-xmm dst "cvtsi2sd")
+    (v2-asm-require-gpr64 src "cvtsi2sd")
+    (v2-asm-emit-u8 242)
+    (v2-asm-emit-rex #t (v2-asm-ext (v2-asm-op-code dst)) #f
+                     (v2-asm-ext (v2-asm-op-code src)) #f)
+    (v2-asm-emit-u8 15)
+    (v2-asm-emit-u8 42)
+    (v2-asm-emit-u8 (v2-asm-emit-modrm-reg
+                      (v2-asm-op-code dst) (v2-asm-op-code src)))))
+
+(define (v2-asm-encode-cvttsd2si operands)
+  (v2-asm-require-count operands 2 "cvttsd2si")
+  (let ((dst (car operands)) (src (nth 1 operands)))
+    (v2-asm-require-gpr64 dst "cvttsd2si")
+    (v2-asm-require-xmm src "cvttsd2si")
+    (v2-asm-emit-u8 242)
+    (v2-asm-emit-rex #t (v2-asm-ext (v2-asm-op-code dst)) #f
+                     (v2-asm-ext (v2-asm-op-code src)) #f)
+    (v2-asm-emit-u8 15)
+    (v2-asm-emit-u8 44)
+    (v2-asm-emit-u8 (v2-asm-emit-modrm-reg
+                      (v2-asm-op-code dst) (v2-asm-op-code src)))))
+
 (define (v2-asm-encode-shift operands ext)
   (v2-asm-require-count operands 2 "shift")
   (let ((dst (car operands)) (amount (nth 1 operands)))
-    (if (not (and (v2-asm-op-reg? dst) (v2-asm-op-imm? amount)))
-        (v2-asm-fail "shift expects register, immediate"
+    (if (not (v2-asm-op-reg? dst))
+        (v2-asm-fail "shift expects register destination"
                      v2-asm-current-line)
         (let ((size (v2-asm-op-size dst))
-              (code (v2-asm-op-code dst))
-              (value (nth 1 amount)))
-          (if (v2-asm-wide-int? value)
-              (v2-asm-fail "shift immediate out of range"
-                           v2-asm-current-line)
-              (begin
-                (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code) #f)
-                (v2-asm-emit-u8 193)
-                (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code)))
-                (v2-asm-emit-u8 value)))))))
+              (code (v2-asm-op-code dst)))
+          (cond
+            ((and (v2-asm-op-reg? amount)
+                  (= (v2-asm-op-size amount) 8)
+                  (= (v2-asm-op-code amount) 1))
+             (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code) #f)
+             (v2-asm-emit-u8 211)
+             (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code))))
+            ((v2-asm-op-imm? amount)
+             (let ((value (nth 1 amount)))
+               (if (v2-asm-wide-int? value)
+                   (v2-asm-fail "shift immediate out of range"
+                                v2-asm-current-line)
+                   (begin
+                     (v2-asm-emit-rex (= size 64) #f #f (v2-asm-ext code) #f)
+                     (v2-asm-emit-u8 193)
+                     (v2-asm-emit-u8 (+ 192 (* 8 ext) (v2-asm-low3 code)))
+                     (v2-asm-emit-u8 value)))))
+            (else
+             (v2-asm-fail "shift expects immediate or cl"
+                          v2-asm-current-line)))))))
 
 (define (v2-asm-encode-imul operands)
   (v2-asm-require-count operands 2 "imul")
