@@ -7,7 +7,7 @@
 
 #define RVM_REGISTER_COUNT 16
 #define RVM_MEMORY_SIZE 1024
-#define RVM_VERSION 12
+#define RVM_VERSION 13
 #define RVM_SENTINEL_RETURN UINT32_MAX
 
 enum {
@@ -93,6 +93,7 @@ enum {
     RVM_OP_CATCH = 79,
     RVM_OP_CATCHPOP = 80,
     RVM_OP_THROW = 81,
+    RVM_OP_GETARGC = 82,
 };
 
 typedef struct {
@@ -1929,12 +1930,18 @@ static bool vm_step(VmMachine *m) {
         } else {
             m->argc = a;
         }
-    } else if (op == RVM_OP_RESTLIST) {
+    } else if (op == RVM_OP_GETARGC) {
         if (a >= RVM_REGISTER_COUNT) {
             vm_set_error(m, "rvm: invalid register");
             ok = false;
-        } else if (b > m->argc) {
-            vm_set_error(m, "rvm: restlist start exceeds argument count");
+        } else {
+            lisp_value *result = lisp_number((double)m->argc);
+            vm_set_value(&m->registers[a], result);
+            lisp_release(&result);
+        }
+    } else if (op == RVM_OP_RESTLIST) {
+        if (a >= RVM_REGISTER_COUNT) {
+            vm_set_error(m, "rvm: invalid register");
             ok = false;
         } else {
             lisp_value *result = lisp_nil();

@@ -14,3 +14,8 @@
 (print (sum-all 1 2 3 4))
 (print (foldl (lambda (acc x) (+ acc x)) 0 (list 5 6 7)))
 (print (entity-get probe-entity "value"))
+(print (with-defaults 1))
+(print (with-defaults 1 2))
+(print (with-defaults 1 2 3 4 5))
+(print (scaled 6))
+(print (scaled 6 5))

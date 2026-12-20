@@ -17,7 +17,11 @@
       (file-delete beal-poc-artifact)
       nil)
   (let ((expected
-          (list "macro-case-ok" 30 10 18 42)))
+          (list "macro-case-ok" 30 10 18 42
+                (list 1 10 nil nil)
+                (list 1 2 nil nil)
+                (list 1 2 3 (list 4 5))
+                12 30)))
     (beal-poc-check
       (equal? (beal-run-project beal-poc-manifest beal-poc-root) expected)
       "BEAL project bytecode run produced wrong output")

@@ -9,7 +9,7 @@
 
 (define rvasm-bytecode (rvasm-assemble rvasm-arithmetic))
 
-(rvasm-test-check (equal? (rvm-version) 12) "Unexpected VM version")
+(rvasm-test-check (equal? (rvm-version) 13) "Unexpected VM version")
 (rvasm-test-check (equal? (nth 0 rvasm-bytecode) 'rvm-code)
                   "Assembler did not return rvm-code")
 (rvasm-test-check
@@ -448,6 +448,45 @@
 (rvasm-test-check
   (equal? (rvm-run-silent (rvasm-assemble restlist-program)) (list 3))
   "restlist/setargc opcodes produced wrong output")
+
+; getargc reads the current call argument count; restlist past argc is nil.
+(define getargc-program
+  (list 'asm
+    (list 'lda 'r0 10)
+    (list 'lda 'r1 20)
+    (list 'setargc 2)
+    (list 'call 'arg-count)
+    (list 'print 'r0)
+    (list 'halt)
+    (list 'label 'arg-count)
+    (list 'enter 1)
+    (list 'getargc 'r1)
+    (list 'stl 0 'r1)
+    (list 'ldl 'r0 0)
+    (list 'leave)
+    (list 'ret)))
+(rvasm-test-check
+  (equal? (rvm-run-silent (rvasm-assemble getargc-program)) (list 2))
+  "getargc opcode produced wrong output")
+
+(define restlist-empty-program
+  (list 'asm
+    (list 'lda 'r0 1)
+    (list 'setargc 1)
+    (list 'call 'rest-past)
+    (list 'print 'r0)
+    (list 'halt)
+    (list 'label 'rest-past)
+    (list 'enter 1)
+    (list 'restlist 'r0 2)
+    (list 'stl 0 'r0)
+    (list 'ldl 'r0 0)
+    (list 'length 'r0 'r0)
+    (list 'leave)
+    (list 'ret)))
+(rvasm-test-check
+  (equal? (rvm-run-silent (rvasm-assemble restlist-empty-program)) (list 0))
+  "restlist with start past argc was not empty")
 
 ; Source-location pseudo instructions populate compact source maps.
 (define source-map-program

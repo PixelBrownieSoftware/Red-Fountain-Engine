@@ -3,8 +3,8 @@
 ; BEAL uses the same S-expression core as REAL but starts with BlueFountain-
 ; Engine's beal/core.beal and beal/prelude.beal instead of REAL's prelude and
 ; macro libraries. The REAL front end already supports BEAL's procedural
-; defmacro, &rest/destructuring parameters, quasiquote, load-file/require,
-; catch/throw and host-call bridge; this adapter makes source-root and
+; defmacro, &optional defaults, &rest/destructuring parameters, quasiquote,
+; load-file/require, catch/throw and host-call bridge; this adapter makes source-root and
 ; bootstrap selection explicit and targets the existing pre-v2 bytecode VM.
 ;
 ; Root layout expected:

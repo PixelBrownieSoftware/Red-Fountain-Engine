@@ -446,6 +446,22 @@
   (equal? (rvm-run (rvasm-assemble macro-program)) (list 3 5 30 (list 7 8)))
   "Procedural macro program produced wrong output")
 
+; Procedural macros also accept &optional defaults in their parameter lists.
+(define optional-macro-program
+  (rxc-compile-program
+    '((defmacro (with-opt a &optional (b 10) c) `(list ,a ,b ,c))
+      (defmacro (add-opt a &optional (b (+ a 1))) `(list ,a ,b))
+      (print (with-opt 1))
+      (print (with-opt 1 2))
+      (print (with-opt 1 2 3))
+      (print (add-opt 5))
+      (print (add-opt 5 9)))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble optional-macro-program))
+          (list (list 1 10 nil) (list 1 2 nil) (list 1 2 3)
+                (list 5 6) (list 5 9)))
+  "Optional macro parameters produced wrong output")
+
 ; syntax-rules macros: ellipsis, literals, multiple rules and binder hygiene.
 (define syntax-rules-program
   (rxc-compile-program
@@ -829,6 +845,94 @@
                         (print (f)))))))
   (rxc-test-check (equal? (nth 0 bad) #f)
                   "Malformed &rest parameter was accepted"))
+
+; &optional parameters: bare defaults nil, defaults evaluate in the function
+; environment (including earlier/destructured params and captures), supplied
+; arguments skip defaults, saved argument count survives nested calls, and
+; &rest starts after fixed parameters.
+(define optional-program
+  (rxc-compile-program
+    '((define (f a &optional (b 10) c) (list a b c))
+      (define (g (a b) &optional (c (+ a b))) (+ a b c))
+      (define (h a &optional (b (+ a 1)) (c (+ b 1))) (list a b c))
+      (define (fr a &optional (b 2) &rest xs) (list a b xs))
+      (define (touch) ((lambda (a b c) (+ a b c)) 1 2 3))
+      (define (clobber x &optional (a (touch)) (b 20) (c 30))
+        (list x a b c))
+      (define calls 0)
+      (define (bump) (set! calls (+ calls 1)) calls)
+      (define (side a &optional (b (bump)) (c (bump)))
+        (list a b c calls))
+      (define (make-opt k)
+        (lambda (x &optional (y (+ x k))) (list x y k)))
+      (define (loop n &optional (acc 0))
+        (if (= n 0) acc (loop (- n 1) (+ acc n))))
+      (define (closure-default a &optional (g (lambda () a))) (g))
+      (print (f 1))
+      (print (f 1 2))
+      (print (f 1 2 3))
+      (print (f 1 nil 3))
+      (print (g (list 2 3)))
+      (print (g (list 2 3) 4))
+      (print (h 1))
+      (print (h 1 5))
+      (print (h 1 5 9))
+      (print (fr 1))
+      (print (fr 1 3))
+      (print (fr 1 3 4 5))
+      (print (clobber 1))
+      (print (clobber 1 9))
+      (print (side 7))
+      (print (side 7 8))
+      (print (side 7 8 9))
+      (print ((make-opt 10) 5))
+      (print ((make-opt 10) 5 2))
+      (print (loop 5))
+      (print (loop 5 10))
+      (print (let ((k (lambda (x &optional (y 4)) (+ x y)))) (k 6)))
+      (print ((lambda (a &optional (b (when #t 7))) (list a b)) 3))
+      (print (closure-default 12)))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble optional-program))
+          (list (list 1 10 nil) (list 1 2 nil) (list 1 2 3)
+                (list 1 nil 3) 10 9 (list 1 2 3) (list 1 5 6)
+                (list 1 5 9) (list 1 2 nil) (list 1 3 nil)
+                (list 1 3 (list 4 5)) (list 1 6 20 30)
+                (list 1 9 20 30) (list 7 1 2 2) (list 7 8 3 3)
+                (list 7 8 9 3) (list 5 15 10) (list 5 2 10) 15 25
+                10 (list 3 7) 12))
+  "Optional parameter program produced wrong output")
+
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f a &optional (b 1)) b)
+                        (print (f)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Optional call with too few arguments was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f a &optional (b 1)) b)
+                        (print (f 1 2 3)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Optional call with too many arguments was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f a &optional (b 1) &optional (c 2)) b)
+                        (print (f 1)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Duplicate &optional section was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f a &optional (b 1 2)) b)
+                        (print (f 1)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Malformed optional default was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f a &optional b b) a)
+                        (print (f 1)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "Duplicate optional parameter name was accepted"))
+(let ((bad (try-eval '(rxc-compile-program
+                       ((define (f &rest r &optional b) a)
+                        (print (f 1)))))))
+  (rxc-test-check (equal? (nth 0 bad) #f)
+                  "&optional after &rest was accepted"))
 
 ; Batch 2 runtime features: values, call-with-values, let-values, catch/throw, try-eval.
 (define batch2-program

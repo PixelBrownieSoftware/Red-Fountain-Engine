@@ -100,7 +100,7 @@
       (equal? name 'define-syntax) (equal? name 'syntax-rules)
       (equal? name 'host-call) (equal? name 'declare-host)
       (equal? name 'catch) (equal? name 'catch-result)
-      (equal? name 'let-values)
+      (equal? name 'let-values) (equal? name '&optional) (equal? name '&rest)
       (equal? name '+) (equal? name '-) (equal? name '*) (equal? name '/)
       (equal? name '=) (equal? name 'equal?) (equal? name '<)
       (equal? name '<=) (equal? name '>) (equal? name '>=)))
@@ -141,17 +141,37 @@
        (= (length form) 3) (symbol? (nth 1 form))
        (pair? (nth 2 form)) (equal? (car (nth 2 form)) 'syntax-rules)))
 
+(define (rxc-macro-rest-params-ok? params)
+  (and (pair? params)
+       (null? (cdr params))
+       (symbol? (car params))
+       (not (rxc-param-keyword? (car params)))))
+
+(define (rxc-macro-optional-params-ok? params)
+  (cond
+    ((null? params) #t)
+    ((equal? (car params) '&rest)
+     (rxc-macro-rest-params-ok? (cdr params)))
+    ((rxc-optional-param-valid? (car params))
+     (rxc-macro-optional-params-ok? (cdr params)))
+    (else #f)))
+
+(define (rxc-macro-params-structure-ok? params)
+  (cond
+    ((null? params) #t)
+    ((equal? (car params) '&optional)
+     (rxc-macro-optional-params-ok? (cdr params)))
+    ((equal? (car params) '&rest)
+     (rxc-macro-rest-params-ok? (cdr params)))
+    ((and (symbol? (car params))
+          (not (rxc-param-keyword? (car params))))
+     (rxc-macro-params-structure-ok? (cdr params)))
+    (else #f)))
+
 (define (rxc-macro-params-ok? params)
-  (if (null? params)
-      #t
-      (if (not (symbol? (car params)))
-          #f
-          (if (equal? (car params) '&rest)
-              (and (pair? (cdr params))
-                   (symbol? (nth 1 params))
-                   (null? (cdr (cdr params))))
-              (and (not (rxc-param-duplicate? (car params) (cdr params)))
-                   (rxc-macro-params-ok? (cdr params)))))))
+  (and (rxc-param-proper-list? params)
+       (rxc-macro-params-structure-ok? params)
+       (rxc-param-names-unique? (rxc-params-all-names params))))
 
 (define (rxc-macro-parts form)
   (let ((second (nth 1 form)))
@@ -265,18 +285,43 @@
 (define (rxc-macro-truthy? value)
   (not (or (equal? value #f) (equal? value nil))))
 
-(define (rxc-macro-bind-params params args)
-  (if (null? params)
-      (if (null? args)
-          nil
-          (rxc-error "macro received too many arguments"))
-      (if (equal? (car params) '&rest)
-          (let ((rest-name (nth 1 params)))
-            (list (list rest-name args)))
-          (if (null? args)
-              (rxc-error "macro received too few arguments")
-              (cons (list (car params) (car args))
-                    (rxc-macro-bind-params (cdr params) (cdr args)))))))
+(define (rxc-macro-bind-optional entries args env macros depth)
+  (cond
+    ((null? entries)
+     (if (null? args)
+         env
+         (rxc-error "macro received too many arguments")))
+    ((equal? (car entries) '&rest)
+     (cons (list (nth 1 entries) args) env))
+    (else
+     (let* ((entry (rxc-optional-entry (car entries)))
+            (name (car entry))
+            (default (nth 1 entry)))
+       (if (not (null? args))
+           (rxc-macro-bind-optional (cdr entries) (cdr args)
+             (cons (list name (car args)) env) macros depth)
+           (let ((value (rxc-macro-eval default env macros (+ depth 1))))
+             (rxc-macro-bind-optional (cdr entries) args
+               (cons (list name value) env) macros depth)))))))
+
+(define (rxc-macro-bind-params-loop params args env macros depth)
+  (cond
+    ((null? params)
+     (if (null? args)
+         env
+         (rxc-error "macro received too many arguments")))
+    ((equal? (car params) '&optional)
+     (rxc-macro-bind-optional (cdr params) args env macros depth))
+    ((equal? (car params) '&rest)
+     (cons (list (nth 1 params) args) env))
+    (else
+     (if (null? args)
+         (rxc-error "macro received too few arguments")
+         (rxc-macro-bind-params-loop (cdr params) (cdr args)
+           (cons (list (car params) (car args)) env) macros depth)))))
+
+(define (rxc-macro-bind-params params args macros depth base-env)
+  (rxc-macro-bind-params-loop params args base-env macros depth))
 
 (define (rxc-macro-eval-list forms env macros depth)
   (if (null? forms)
@@ -434,16 +479,17 @@
     (if (null? fn)
         (rxc-error (string-append "unknown macro function: "
                                   (write-to-string name)))
-        (let ((env (rxc-macro-bind-params (nth 1 fn) args)))
+        (let ((env (rxc-macro-bind-params (nth 1 fn) args macros depth nil)))
           (rxc-macro-eval-seq (nth 2 fn) env macros (+ depth 1))))))
 
 (define (rxc-macro-call proc args macros depth)
   (cond
     ((and (pair? proc) (equal? (car proc) 'rxc-macro-closure))
-     (let ((env (rxc-macro-bind-params (nth 1 proc) args)))
-       (let ((closure-env (nth 3 proc)))
-         (rxc-macro-eval-seq (nth 2 proc)
-           (append env closure-env) macros (+ depth 1)))))
+     (let* ((closure-env (nth 3 proc))
+            (env (rxc-macro-bind-params (nth 1 proc) args macros depth
+                                        closure-env)))
+       (rxc-macro-eval-seq (nth 2 proc)
+         env macros (+ depth 1))))
     ((and (pair? proc) (equal? (car proc) 'rxc-macro-topfn))
      (rxc-macro-call-top (nth 1 proc) args macros depth))
     (else (rxc-error "macro value is not callable"))))
@@ -580,21 +626,76 @@
           #t
           (rxc-expand-env-bound? name (cdr env)))))
 
-(define (rxc-expand-param-spec-env spec env)
-  (cond
-    ((symbol? spec)
-     (if (equal? spec '&rest) env (rxc-expand-env-add spec env)))
-    ((null? spec) env)
-    ((pair? spec)
-     (rxc-expand-param-spec-env (cdr spec)
-       (rxc-expand-param-spec-env (car spec) env)))
-    (else env)))
-
-(define (rxc-expand-param-env params env)
-  (if (not (pair? params))
+(define (rxc-expand-param-names-add names env)
+  (if (null? names)
       env
-      (rxc-expand-param-env (cdr params)
-        (rxc-expand-param-spec-env (car params) env))))
+      (rxc-expand-param-names-add (cdr names)
+        (rxc-expand-env-add (car names) env))))
+
+(define (rxc-expand-optional-params params env macros depth acc)
+  (cond
+    ((not (pair? params))
+     (list (append (reverse acc) params) env))
+    ((null? params)
+     (list (reverse acc) env))
+    ((equal? (car params) '&rest)
+     (let* ((tail (cdr params))
+            (spec (if (pair? tail) (car tail) nil))
+            (env2 (if (and spec (symbol? spec))
+                      (rxc-expand-env-add spec env)
+                      (if (and spec (pair? spec))
+                          (rxc-expand-param-names-add
+                            (rxc-param-names spec) env)
+                          env))))
+       (list (append (reverse acc) (list '&rest) tail) env2)))
+    (else
+     (let ((spec (car params)))
+       (cond
+         ((symbol? spec)
+          (rxc-expand-optional-params (cdr params)
+            (if (rxc-param-keyword? spec)
+                env
+                (rxc-expand-env-add spec env))
+            macros depth (cons spec acc)))
+         ((and (pair? spec) (rxc-param-proper-list? spec)
+               (= (length spec) 2)
+               (symbol? (car spec))
+               (not (rxc-param-keyword? (car spec))))
+          (let* ((name (car spec))
+                 (expanded-default
+                   (rxc-expand-form (nth 1 spec) macros depth env))
+                 (env2 (rxc-expand-env-add name env)))
+            (rxc-expand-optional-params (cdr params) env2 macros depth
+              (cons (list name expanded-default) acc))))
+         (else
+          (rxc-expand-optional-params (cdr params) env macros depth
+            (cons spec acc))))))))
+
+(define (rxc-expand-required-params params env macros depth acc)
+  (cond
+    ((not (pair? params))
+     (list (append (reverse acc) params) env))
+    ((null? params)
+     (list (reverse acc) env))
+    ((equal? (car params) '&optional)
+     (rxc-expand-optional-params (cdr params) env macros depth
+       (cons '&optional acc)))
+    ((equal? (car params) '&rest)
+     (let* ((tail (cdr params))
+            (spec (if (pair? tail) (car tail) nil))
+            (env2 (if (and spec (symbol? spec))
+                      (rxc-expand-env-add spec env)
+                      (if (and spec (pair? spec))
+                          (rxc-expand-param-names-add
+                            (rxc-param-names spec) env)
+                          env))))
+       (list (append (reverse acc) (list '&rest) tail) env2)))
+    (else
+     (let* ((spec (car params))
+            (env2 (rxc-expand-param-names-add
+                    (rxc-param-names spec) env)))
+       (rxc-expand-required-params (cdr params) env2 macros depth
+         (cons spec acc))))))
 
 (define (rxc-binding-names bindings)
   (if (null? bindings)
@@ -720,9 +821,13 @@
         ((equal? (car form) 'lambda)
          (if (< (length form) 3)
              form
-             (let ((env2 (rxc-expand-param-env (nth 1 form) env)))
+             (let* ((expanded-params
+                      (rxc-expand-required-params (nth 1 form) env
+                                                  macros depth nil))
+                    (params2 (nth 0 expanded-params))
+                    (env2 (nth 1 expanded-params)))
                (cons 'lambda
-                     (cons (nth 1 form)
+                     (cons params2
                            (rxc-expand-list (cdr (cdr form)) macros depth env2))))))
         ((or (equal? (car form) 'define)
              (equal? (car form) 'define-persistent))
@@ -730,9 +835,14 @@
              form
              (if (pair? (nth 1 form))
                  (let* ((signature (nth 1 form))
-                        (env2 (rxc-expand-param-env (cdr signature) env)))
+                        (expanded-params
+                          (rxc-expand-required-params (cdr signature) env
+                                                      macros depth nil))
+                        (params2 (nth 0 expanded-params))
+                        (env2 (nth 1 expanded-params))
+                        (signature2 (cons (car signature) params2)))
                    (cons (car form)
-                         (cons signature
+                         (cons signature2
                                (rxc-expand-list (cdr (cdr form)) macros depth env2))))
                  (list (car form) (nth 1 form)
                        (rxc-expand-form (nth 2 form) macros depth env)))))
@@ -1127,7 +1237,7 @@
             result))
       (let* ((params (nth 3 macro))
              (body (nth 4 macro))
-             (env (rxc-macro-bind-params params args)))
+             (env (rxc-macro-bind-params params args macros depth nil)))
         (rxc-macro-eval-seq body env macros (+ depth 1)))))
 
 (define (rxc-program-definition-form? form)
@@ -1219,9 +1329,12 @@
       (or (equal? name (car params))
           (rxc-param-duplicate? name (cdr params)))))
 
+(define (rxc-param-keyword? spec)
+  (or (equal? spec '&rest) (equal? spec '&optional)))
+
 (define (rxc-param-spec-valid? spec)
   (cond
-    ((symbol? spec) (not (equal? spec '&rest)))
+    ((symbol? spec) (not (rxc-param-keyword? spec)))
     ((null? spec) #t)
     ((pair? spec)
      (and (rxc-param-proper-list? spec)
@@ -1234,46 +1347,79 @@
       (and (rxc-param-spec-valid? (car specs))
            (rxc-param-spec-list-valid? (cdr specs)))))
 
-(define (rxc-params-structure-valid? params)
+(define (rxc-optional-param-valid? spec)
+  (cond
+    ((symbol? spec) (not (rxc-param-keyword? spec)))
+    ((and (pair? spec) (rxc-param-proper-list? spec)
+          (= (length spec) 2)
+          (symbol? (car spec))
+          (not (rxc-param-keyword? (car spec))))
+     #t)
+    (else #f)))
+
+(define (rxc-rest-params-valid? params)
+  (and (pair? params)
+       (null? (cdr params))
+       (rxc-param-spec-valid? (car params))))
+
+(define (rxc-optional-params-valid? params)
   (cond
     ((null? params) #t)
     ((equal? (car params) '&rest)
-     (and (pair? (cdr params))
-          (null? (cdr (cdr params)))
-          (rxc-param-spec-valid? (nth 1 params))))
-    ((rxc-param-spec-valid? (car params))
-     (rxc-params-structure-valid? (cdr params)))
+     (rxc-rest-params-valid? (cdr params)))
+    ((rxc-optional-param-valid? (car params))
+     (rxc-optional-params-valid? (cdr params)))
     (else #f)))
+
+(define (rxc-required-params-valid? params)
+  (cond
+    ((null? params) #t)
+    ((equal? (car params) '&optional)
+     (rxc-optional-params-valid? (cdr params)))
+    ((equal? (car params) '&rest)
+     (rxc-rest-params-valid? (cdr params)))
+    ((rxc-param-spec-valid? (car params))
+     (rxc-required-params-valid? (cdr params)))
+    (else #f)))
+
+(define (rxc-params-structure-valid? params)
+  (rxc-required-params-valid? params))
 
 (define (rxc-param-names spec)
   (cond
-    ((symbol? spec) (if (equal? spec '&rest) nil (list spec)))
+    ((symbol? spec) (if (rxc-param-keyword? spec) nil (list spec)))
     ((null? spec) nil)
     ((pair? spec)
      (append (rxc-param-names (car spec))
              (rxc-param-names (cdr spec))))
     (else nil)))
 
-(define (rxc-params-all-names params)
-  (if (null? params)
-      nil
-      (if (equal? (car params) '&rest)
-          (rxc-param-names (nth 1 params))
-          (append (rxc-param-names (car params))
-                  (rxc-params-all-names (cdr params))))))
+(define (rxc-optional-entry spec)
+  (if (symbol? spec) (list spec nil) spec))
 
-(define (rxc-param-names-unique? names)
-  (if (null? names)
-      #t
-      (and (not (rxc-param-duplicate? (car names) (cdr names)))
-           (rxc-param-names-unique? (cdr names)))))
-
-(define (rxc-params-fixed params)
+(define (rxc-optional-collect params acc)
   (if (null? params)
-      nil
+      (reverse acc)
       (if (equal? (car params) '&rest)
-          nil
-          (cons (car params) (rxc-params-fixed (cdr params))))))
+          (reverse acc)
+          (rxc-optional-collect (cdr params)
+            (cons (rxc-optional-entry (car params)) acc)))))
+
+(define (rxc-params-required params)
+  (cond
+    ((null? params) nil)
+    ((or (equal? (car params) '&optional)
+         (equal? (car params) '&rest))
+     nil)
+    (else (cons (car params) (rxc-params-required (cdr params))))))
+
+(define (rxc-params-optional params)
+  (cond
+    ((null? params) nil)
+    ((equal? (car params) '&optional)
+     (rxc-optional-collect (cdr params) nil))
+    ((equal? (car params) '&rest) nil)
+    (else (rxc-params-optional (cdr params)))))
 
 (define (rxc-params-has-rest? params)
   (if (null? params)
@@ -1289,17 +1435,60 @@
           (nth 1 params)
           (rxc-params-rest-spec (cdr params)))))
 
+(define (rxc-optional-names entries)
+  (if (null? entries)
+      nil
+      (cons (car (car entries))
+            (rxc-optional-names (cdr entries)))))
+
+(define (rxc-params-all-names params)
+  (cond
+    ((null? params) nil)
+    ((equal? (car params) '&rest)
+     (rxc-param-names (nth 1 params)))
+    ((equal? (car params) '&optional)
+     (append (rxc-optional-names (rxc-params-optional params))
+             (let ((rest (rxc-params-rest-spec params)))
+               (if (null? rest) nil (rxc-param-names rest)))))
+    (else (append (rxc-param-names (car params))
+                  (rxc-params-all-names (cdr params))))))
+
+(define (rxc-param-names-unique? names)
+  (if (null? names)
+      #t
+      (and (not (rxc-param-duplicate? (car names) (cdr names)))
+           (rxc-param-names-unique? (cdr names)))))
+
+(define (rxc-params-required-count params)
+  (length (rxc-params-required params)))
+
+(define (rxc-params-optional-count params)
+  (length (rxc-params-optional params)))
+
+(define (rxc-params-fixed-count params)
+  (+ (rxc-params-required-count params)
+     (rxc-params-optional-count params)))
+
+(define (rxc-params-defaults params)
+  (map (lambda (entry) (nth 1 entry))
+       (rxc-params-optional params)))
+
+(define (rxc-params-needs-argc? params)
+  (or (rxc-params-has-rest? params)
+      (not (null? (rxc-params-optional params)))))
+
 (define (rxc-valid-params? params)
   (and (rxc-param-proper-list? params)
        (rxc-params-structure-valid? params)
        (rxc-param-names-unique? (rxc-params-all-names params))
-       (<= (length (rxc-params-fixed params)) 16)))
+       (<= (rxc-params-fixed-count params) 16)))
 
 (define (rxc-params-accept-arity? params arity)
-  (let ((required (length (rxc-params-fixed params))))
+  (let ((required (rxc-params-required-count params))
+        (optional (rxc-params-optional-count params)))
     (if (rxc-params-has-rest? params)
         (and (>= arity required) (<= arity 16))
-        (= arity required))))
+        (and (>= arity required) (<= arity (+ required optional))))))
 
 (define (rxc-collect-functions forms functions)
   (if (null? forms)
@@ -1316,7 +1505,7 @@
               (if (not (rxc-valid-params? params))
                   (rxc-error (string-append "invalid parameters for "
                                             (write-to-string name))))
-              (if (> (length (rxc-params-fixed params)) 16)
+              (if (> (rxc-params-fixed-count params) 16)
                   (rxc-error "too many function parameters"))
               (if (null? body)
                   (rxc-error (string-append "function has no body: "
@@ -1465,7 +1654,7 @@
             ((rxc-args-simple? args env functions)
              (append (list (list 'rxc-call-begin arity))
                      (rxc-simple-args-code args 0 env functions)
-                     (if (rxc-params-has-rest? params)
+                     (if (rxc-params-needs-argc? params)
                          (list (list 'setargc arity))
                          nil)
                      (list (list 'call name)
@@ -1475,7 +1664,7 @@
                     (pops (rxc-pop-args (- arity 1) nil)))
                (append (list (list 'rxc-call-begin arity))
                        args-code pops
-                       (if (rxc-params-has-rest? params)
+                       (if (rxc-params-needs-argc? params)
                            (list (list 'setargc arity))
                            nil)
                        (list (list 'call name)
@@ -2006,7 +2195,7 @@
         (list (list 'pop 'r0))
         (rxc-pattern-bind-list (cdr items) env))))
 
-(define (rxc-alloc-fixed-param-slots specs env jobs)
+(define (rxc-alloc-required-param-slots specs env jobs)
   (if (null? specs)
       (list env jobs)
       (let* ((spec (car specs))
@@ -2018,7 +2207,17 @@
              (jobs2 (if symbol-param
                         jobs
                         (append jobs (list (list spec slot))))))
-        (rxc-alloc-fixed-param-slots (cdr specs) env2 jobs2))))
+        (rxc-alloc-required-param-slots (cdr specs) env2 jobs2))))
+
+(define (rxc-alloc-optional-param-slots entries acc)
+  (if (null? entries)
+      (reverse acc)
+      (let* ((entry (car entries))
+             (name (car entry))
+             (default (nth 1 entry))
+             (slot (rxc-alloc-slot)))
+        (rxc-alloc-optional-param-slots (cdr entries)
+          (cons (list name slot default) acc)))))
 
 (define (rxc-alloc-pattern-envs jobs env)
   (if (null? jobs)
@@ -2026,12 +2225,12 @@
       (rxc-alloc-pattern-envs (cdr jobs)
         (rxc-pattern-env-add (car (car jobs)) env))))
 
-(define (rxc-fixed-store-code specs index code)
-  (if (null? specs)
+(define (rxc-store-fixed-arg-slots count index code)
+  (if (>= index count)
       code
-      (let ((reg (rxc-register-symbol index)))
-        (rxc-fixed-store-code (cdr specs) (+ index 1)
-          (append code (rxc-store-reg-to-slot reg index))))))
+      (rxc-store-fixed-arg-slots count (+ index 1)
+        (append code
+          (rxc-store-reg-to-slot (rxc-register-symbol index) index)))))
 
 (define (rxc-pattern-jobs-code jobs env code)
   (if (null? jobs)
@@ -2042,29 +2241,105 @@
             (rxc-load-slot-to-r0 (nth 1 job))
             (rxc-pattern-bind-reg (nth 0 job) env))))))
 
-(define (rxc-setup-param-bindings params)
-  (let* ((fixed (rxc-params-fixed params))
-         (required (length fixed))
-         (allocated (rxc-alloc-fixed-param-slots fixed nil nil))
-         (env1 (nth 0 allocated))
-         (jobs1 (nth 1 allocated))
+; Allocate slots and build the lexical environments for a parameter list.
+; Layout: (param-env base-env optional-infos required-jobs has-rest rest-spec
+;          rest-slot rest-bindings argc-slot fixed-count)
+(define (rxc-param-layout params)
+  (let* ((required-specs (rxc-params-required params))
+         (opt-entries (rxc-params-optional params))
+         (required-count (length required-specs))
+         (optional-count (length opt-entries))
+         (fixed-count (+ required-count optional-count))
+         (allocated (rxc-alloc-required-param-slots required-specs nil nil))
+         (required-symbol-env (nth 0 allocated))
+         (required-jobs (nth 1 allocated))
+         (optional-infos (rxc-alloc-optional-param-slots opt-entries nil))
          (has-rest (rxc-params-has-rest? params))
-         (rest-spec (if has-rest (rxc-params-rest-spec params) nil)))
-    (let* ((rest-slot (if has-rest (rxc-alloc-slot) -1))
-           (env2 (if (and has-rest (symbol? rest-spec))
-                     (cons (list rest-spec rest-slot) env1)
-                     env1))
-           (jobs2 (if (and has-rest (not (symbol? rest-spec)))
-                      (append jobs1 (list (list rest-spec rest-slot)))
-                      jobs1))
-           (env3 (rxc-alloc-pattern-envs jobs2 env2))
-           (store-code (rxc-fixed-store-code fixed 0 nil))
-           (rest-code (if has-rest
-                          (append (list (list 'restlist 'r0 required))
-                                  (rxc-store-reg-to-slot 'r0 rest-slot))
-                          nil))
-           (destructure-code (rxc-pattern-jobs-code jobs2 env3 nil)))
-      (list env3 (append store-code rest-code destructure-code)))))
+         (rest-spec (if has-rest (rxc-params-rest-spec params) nil))
+         (rest-slot (if has-rest (rxc-alloc-slot) -1))
+         (base-env (rxc-alloc-pattern-envs required-jobs required-symbol-env))
+         (rest-bindings
+           (if (not has-rest)
+               nil
+               (if (symbol? rest-spec)
+                   (list (list rest-spec rest-slot))
+                   (rxc-alloc-pattern-envs
+                     (list (list rest-spec rest-slot)) nil))))
+         (optional-bindings
+           (map (lambda (info) (list (car info) (nth 1 info)))
+                optional-infos))
+         (argc-slot (if (> optional-count 0) (rxc-alloc-slot) -1))
+         (param-env (append rest-bindings
+                            (append optional-bindings base-env))))
+    (list param-env base-env optional-infos required-jobs has-rest
+          rest-spec rest-slot rest-bindings argc-slot fixed-count)))
+
+(define (rxc-emit-optional-defaults infos index env argc-slot capture-env
+                                     functions code)
+  (if (null? infos)
+      code
+      (let* ((info (car infos))
+             (name (car info))
+             (slot (nth 1 info))
+             (default (nth 2 info))
+             (omitted-label (gensym "rxc_opt_omit_"))
+             (done-label (gensym "rxc_opt_done_"))
+             (default-code
+               (rxc-emit-expr default (append env capture-env) functions)))
+        (rxc-emit-optional-defaults (cdr infos) (+ index 1)
+          (cons (list name slot) env)
+          argc-slot capture-env functions
+          (append code
+            (list (list 'ldl 'r1 argc-slot)
+                  (list 'lda 'r2 index)
+                  (list 'ble 'r1 'r2 omitted-label)
+                  (list 'jmp done-label)
+                  (list 'label omitted-label))
+            default-code
+            (rxc-store-reg-to-slot 'r0 slot)
+            (list (list 'label done-label)))))))
+
+(define (rxc-emit-param-prologue layout capture-env capture-count capture-base
+                                 functions)
+  (let* ((base-env (nth 1 layout))
+         (optional-infos (nth 2 layout))
+         (required-jobs (nth 3 layout))
+         (has-rest (nth 4 layout))
+         (rest-spec (nth 5 layout))
+         (rest-slot (nth 6 layout))
+         (rest-bindings (nth 7 layout))
+         (argc-slot (nth 8 layout))
+         (fixed-count (nth 9 layout))
+         (required-count (- fixed-count (length optional-infos)))
+         (argc-code
+           (if (>= argc-slot 0)
+               (list (list 'getargc 'r1)
+                     (list 'stl argc-slot 'r1))
+               nil))
+         (store-code (rxc-store-fixed-arg-slots fixed-count 0 nil))
+         (rest-code
+           (if has-rest
+               (append (list (list 'restlist 'r0 fixed-count))
+                       (rxc-store-reg-to-slot 'r0 rest-slot))
+               nil))
+         (required-destructure
+           (rxc-pattern-jobs-code required-jobs base-env nil))
+         (capture-code
+           (if (> capture-count 0)
+               (rxc-load-captures capture-count 0 capture-base nil)
+               nil))
+         (optional-code
+           (if (null? optional-infos)
+               nil
+               (rxc-emit-optional-defaults optional-infos required-count
+                 base-env argc-slot capture-env functions nil)))
+         (rest-destructure
+           (if (and has-rest (not (symbol? rest-spec)))
+               (rxc-pattern-jobs-code (list (list rest-spec rest-slot))
+                                      rest-bindings nil)
+               nil)))
+    (append store-code rest-code argc-code required-destructure
+            capture-code optional-code rest-destructure)))
 
 (define (rxc-alloc-capture-list outer-env acc)
   (if (null? outer-env)
@@ -2080,22 +2355,27 @@
       (rxc-error "invalid lambda parameters"))
   (if (null? body)
       (rxc-error "lambda has no body"))
-  (let* ((required (length (rxc-params-fixed params)))
-         (variadic (rxc-params-has-rest? params))
+  (let* ((required (rxc-params-required-count params))
+         (needs-argc (rxc-params-needs-argc? params))
          (capture-count (length outer-env))
          (label (gensym "rxc_lambda_"))
          (saved-cursor rxc-slot-cursor)
          (saved-box rxc-box-locals)
          (saved-tail rxc-tail-arity)
-         (boxed (or (> capture-count 0) (rxc-forms-need-boxes? body #f))))
+         (boxed (or (> capture-count 0)
+                    (rxc-forms-need-boxes? body #f)
+                    (rxc-forms-need-boxes?
+                      (rxc-params-defaults params) #f))))
     (set! rxc-slot-cursor 0)
     (set! rxc-box-locals boxed)
     (set! rxc-tail-arity required)
-    (let* ((setup (rxc-setup-param-bindings params))
-           (param-env (nth 0 setup))
-           (param-code (nth 1 setup))
+    (let* ((layout (rxc-param-layout params))
+           (param-env (nth 0 layout))
            (capture-base rxc-slot-cursor)
            (capture-env (rxc-alloc-capture-list outer-env nil))
+           (param-code (rxc-emit-param-prologue layout capture-env
+                                               capture-count capture-base
+                                               functions))
            (lambda-env (append param-env capture-env))
            (body-code (rxc-emit-forms body lambda-env functions #f #t))
            (slots rxc-slot-cursor))
@@ -2108,11 +2388,10 @@
                   (list (list 'label label)
                         (list 'enter slots))
                   param-code
-                  (rxc-load-captures capture-count 0 capture-base nil)
                   body-code
                   (list (list 'leave)
                         (list 'ret)))
-                (not boxed) #f (if variadic 16 required))))
+                (not boxed) #f (if needs-argc 16 required))))
         (set! rxc-lambda-code (cons lambda-code rxc-lambda-code))
         (list (append (list 'closure 'r0 label)
                       (rxc-env-slots outer-env)))))))
@@ -2444,7 +2723,8 @@
              (equal? op 'call-list) (equal? op 'catch)
              (equal? op 'catch-pop) (equal? op 'throw)
              (equal? op 'hostcall) (equal? op 'restlist)
-             (equal? op 'setargc) (equal? op 'raise)))))
+             (equal? op 'setargc) (equal? op 'getargc)
+             (equal? op 'raise)))))
 
 (define (rxc-list-mentions-reg? items reg)
   (if (null? items)
@@ -3361,7 +3641,7 @@
                  (if (not (rxc-valid-params? params))
                      (rxc-error (string-append "invalid parameters for "
                                                (write-to-string name))))
-                 (if (> (length (rxc-params-fixed params)) 16)
+                 (if (> (rxc-params-fixed-count params) 16)
                      (rxc-error "too many function parameters"))
                  (if (null? body)
                      (rxc-error (string-append "function has no body: "
@@ -3427,22 +3707,24 @@
          (params (nth 1 entry))
          (body (nth 2 entry))
          (origin (if (>= (length entry) 4) (nth 3 entry) nil))
-         (required (length (rxc-params-fixed params)))
-         (variadic (rxc-params-has-rest? params))
+         (required (rxc-params-required-count params))
+         (needs-argc (rxc-params-needs-argc? params))
          (saved-cursor rxc-slot-cursor)
          (saved-box rxc-box-locals)
          (saved-tail rxc-tail-arity)
          (saved-file rxc-current-file))
-    (let ((boxed (rxc-forms-need-boxes? body #f)))
+    (let ((boxed (or (rxc-forms-need-boxes? body #f)
+                     (rxc-forms-need-boxes?
+                       (rxc-params-defaults params) #f))))
       (set! rxc-slot-cursor 0)
       (set! rxc-box-locals boxed)
       (set! rxc-tail-arity required)
       (if origin
           (set! rxc-current-file (nth 0 origin))
           nil)
-      (let* ((setup (rxc-setup-param-bindings params))
-             (env (nth 0 setup))
-             (param-code (nth 1 setup))
+      (let* ((layout (rxc-param-layout params))
+             (env (nth 0 layout))
+             (param-code (rxc-emit-param-prologue layout nil 0 0 functions))
              (body-code (rxc-emit-forms body env functions #f #t))
              (slots rxc-slot-cursor))
         (set! rxc-slot-cursor saved-cursor)
@@ -3460,7 +3742,7 @@
             body-code
             (list (list 'leave)
                   (list 'ret)))
-          (not boxed) #f (if variadic 16 required))))))
+          (not boxed) #f (if needs-argc 16 required))))))
 
 (define (rxc-compile-program forms)
   (if (not (or (null? forms) (pair? forms)))

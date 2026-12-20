@@ -71,7 +71,7 @@ Run from the engine repository root so engine-relative `load-file` paths and
 
 RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 
-- `arbiter/src/real_vm.c` — the stage-0 register VM executing bytecode version 12
+- `arbiter/src/real_vm.c` — the stage-0 register VM executing bytecode version 13
 - `compiler/real_expr_compiler.real` — the REAL compiler (written in REAL)
 - `compiler/rvasm.real` — the REAL assembler (written in REAL), producing
   `rvm-code` bytecode from textual VM assembly
@@ -166,7 +166,8 @@ programs also need native host-api bindings (entities, renderer, input, UI and
 project/engine services), and exact host `%.17g` float display parity is not
 implemented yet.
 The compiler supports a growing subset of REAL: functions, recursion,
-destructuring/`&rest` parameters, `let`/`let*`/`letrec`/`letrec*`, closures/cells,
+`&optional` defaults, destructuring/`&rest` parameters, `let`/`let*`/`letrec`/
+`letrec*`, closures/cells,
 strings/lists, multiple values (`values`/`call-with-values`/`let-values`),
 conditions (`catch`/`catch-result`/`throw`), `try-eval`, standard prelude and
 macro definitions in compiled projects, `map`/`filter`,
@@ -182,7 +183,8 @@ host-environment auto-discovery and opaque entity values, recursive top-level
 `load-file`/`require` loading, bytecode artifact build/load helpers
 (`compiler/real_build.real`), multi-file and manifest project compilation
 (`rxc-compile-files`, `rxc-compile-project`), configurable globals up to 1024
-cells (`rxc-set-max-globals`), compile-time source locations,
+cells (`rxc-set-max-globals`), `&optional` parameter defaults with saved
+argument counts (`getargc`), compile-time source locations,
 and a BEAL dialect adapter proof of concept (`compiler/beal.real`) that
 compiles BlueFountainEngine `.beal` projects through the same front end and
 VM bytecode with BEAL's bootstrap macros and source-root-relative loads,

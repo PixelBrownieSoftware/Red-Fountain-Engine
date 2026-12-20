@@ -8,7 +8,7 @@ The existing C interpreter remains the reference semantics and bootstrap host.
 
 ```lisp
 (rvm-code
-  (version 12)
+  (version 13)
   (words (W1 W2 ...))
   (consts (C1 C2 ...)))
 ```
@@ -102,13 +102,14 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 72 | `(tailcallr argc)` | `a=argc` | pop args and closure, replace frame/closure, tail-jump |
 | 73 | `(hostcall name argc)` | `a=argc`, `b:c=const` | call host binding with `r0`..`rN-1` args, result `r0` |
 | 74 | `(setargc argc)` | `a=argc` | set current call argument count for `call`/`callr` |
-| 75 | `(restlist Rd start)` | `a=Rd`, `b=start` | build list from argument registers `rStart`..`r(argc-1)` into Rd |
+| 75 | `(restlist Rd start)` | `a=Rd`, `b=start` | build list from argument registers `rStart`..`r(argc-1)` into Rd; nil when `start >= argc` |
 | 76 | `(mkvalues argc)` | `a=argc` | pop argc stack values into r0 as multiple values |
 | 77 | `(valueslist Rd Rv)` | `a=Rd`, `b=Rv` | convert multiple-values object (or single value) to value list |
 | 78 | `(call-list Rf Rargs)` | `a=Rf`, `b=Rargs` | call closure Rf with proper argument list Rargs |
 | 79 | `(catch handler)` | next word handler | pop tag/thunk, install handler and call thunk |
 | 80 | `(catch-pop)` | — | remove top active catch handler |
 | 81 | `(throw Rtag Rvalue)` | `a=Rtag`, `b=Rvalue` | unwind to nearest catch with matching tag |
+| 82 | `(getargc Rd)` | `a=Rd` | store current call argument count into Rd as a number |
 
 Bytecode also carries an optional `(labels ((name index)...))` table and a
 compact `(sources ((word "path" line column)...))` table emitted by the
@@ -131,8 +132,9 @@ predicate helpers; version 8 added unary numeric math ops; version 9 added
 file/source reading for the self-hosting bootstrap driver; version 10 added
 direct/indirect tail calls and the host-call bridge; version 11 added argument
 count/rest-list support for variadic compiled functions; version 12 added
-multiple values, call-with-list, catch/throw and try-eval support. Older
-binaries reject new bytecode cleanly as an unsupported version. After rebuilding the C
+multiple values, call-with-list, catch/throw and try-eval support; version 13
+added `getargc` for `&optional` parameter prologues. Older binaries reject new
+bytecode cleanly as an unsupported version. After rebuilding the C
 VM, close and relaunch any running launcher/game process — hot reload replaces
 REAL files, not the running C VM.
 
@@ -339,15 +341,21 @@ rest spill to frame slots. `let` evaluates its initializers in the outer scope;
 `let*` evaluates them sequentially; `letrec` and `letrec*` pre-box bindings and
 initialize them sequentially. Inner bindings shadow outer locals and globals.
 Function/lambda parameters support nested destructuring patterns like
-`((a b) c)` and a final `&rest rest` parameter. Destructuring and rest-list
-binding are lowered into frame prologue code; calls set the argument count via
-`setargc`/`tailcall`, and variadic prologues build rest lists with `restlist`.
-Variadic functions keep locals in frame slots to avoid clobbering incoming
-argument registers.
+`((a b) c)`, an `&optional` section whose entries are symbols (default `nil`)
+or `(name default-expr)`, and a final `&rest rest` parameter. Optional default
+expressions are evaluated left-to-right in the function environment when their
+argument is omitted (they can reference earlier parameters and captured
+variables) and are skipped when an argument is supplied. Calls set the argument
+count via `setargc`/`tailcall`; optional prologues save it in a local slot with
+`getargc`, and variadic prologues build rest lists with `restlist`. Destructuring,
+optional-default and rest-list binding are lowered into frame prologue code.
+Variadic and optional functions keep locals in frame slots to avoid clobbering
+incoming argument registers.
 
 Procedural macros are collected from top-level `define-macro`/`defmacro`
 definitions and expanded before compilation. Macro parameters support
-`&rest`; macro bodies are evaluated by a compile-time evaluator supporting
+`&optional` defaults and `&rest`; macro bodies are evaluated by a
+compile-time evaluator supporting
 quote/quasiquote, list/string/math/predicate operations, `if`/`cond`/`let`/
 `let*`/`lambda`, `map`/`filter`, `gensym` and `error`. This is non-hygienic:
 use `gensym` in macro bodies for fresh names.
@@ -530,7 +538,7 @@ automatic cache warming are the next steps. `rxc-compile-files`/`rxc-compile-pro
 wrap top-level forms with source metadata, emit `(src ...)` annotations during
 codegen, and preserve nested locations where unchanged so runtime errors and
 debug snapshots report REAL file/line/column positions. Parameter
-destructuring, `&rest`, `letrec*`, multiple
+destructuring, `&optional` defaults, `&rest`, `letrec*`, multiple
 values, conditions/catch/throw, `try-eval`, and prelude macros (`do`,
 `restart-case`, `guard`, `let-values`) are covered by tests. Procedural macro
 helpers can call top-level REAL functions during macro expansion. `tests/real_selfhost_test.real` compiles the
@@ -557,8 +565,8 @@ pre-v2 VM and host-call bridge. Entry points: `beal-compile-file`,
 `tests/beal_compiler_poc_test.real` covers a fixture BEAL project; manual
 smoke checks against BlueFountainEngine also compiled and ran its
 `test/beal_inverse_parser.beal` and `test/beal_core.beal` with host entity and
-`eval`/`load-string` bindings. Known POC limits: `&optional` defaults are not
-yet in the pre-v2 compiler, global slots are configurable up to 1024 cells,
+`eval`/`load-string` bindings, and BFE's `&optional` libraries compile against
+this adapter. Known POC limits: global slots are configurable up to 1024 cells,
 and embedding the VM/host loop directly inside BFE is not implemented yet. Possible
 future compiler work is automatic cache warming/incremental runtime
 compilation (hot reload and `try-eval` without the C evaluator), broader

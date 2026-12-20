@@ -10,3 +10,9 @@
 
 (define (sum-all &rest xs)
   (foldl (lambda (acc x) (+ acc x)) 0 xs))
+
+(define (with-defaults a &optional (b 10) c &rest rest)
+  (list a b c rest))
+
+(define (scaled value &optional (factor (+ 1 1)))
+  (* value factor))
