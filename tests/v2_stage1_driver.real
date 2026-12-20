@@ -1,4 +1,4 @@
 ; Compatibility redirect: the Red Stone Forge CLI driver lives in
-; compiler/v2/cli.real and its canonical program entry is
-; compiler/v2/redstone.real.
-(load-file "compiler/v2/cli.real")
+; compiler/redstoneforge/cli.real and its canonical program entry is
+; compiler/redstoneforge/redstone.real.
+(load-file "compiler/redstoneforge/cli.real")

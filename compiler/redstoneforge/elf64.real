@@ -1,6 +1,6 @@
 ; REAL compiler v2 ELF64 executable writer.
 ;
-; Takes the assembled image from compiler/v2/x86_asm.real and lays out a
+; Takes the assembled image from compiler/redstoneforge/x86_asm.real and lays out a
 ; freestanding Linux x86-64 ET_EXEC ELF64 binary:
 ;   - ELF header (64 bytes) + one PT_LOAD program header (56 bytes)
 ;   - sections laid out in image order: text, data, rodata, bss
@@ -11,7 +11,7 @@
 ; The emitted program uses direct Linux syscalls and needs no libc, dynamic
 ; linker, section headers or host assembler/linker.
 
-(load-file "compiler/v2/x86_asm.real")
+(load-file "compiler/redstoneforge/x86_asm.real")
 
 (define v2-elf64-base-address 4194304)
 

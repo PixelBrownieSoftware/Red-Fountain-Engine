@@ -136,21 +136,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
     set(REDSTONE_BIN "${CMAKE_BINARY_DIR}/bin/redstone")
     set(REDSTONE_ASM "${CMAKE_BINARY_DIR}/bin/redstone.s")
     set(REDSTONE_COMPILER_SOURCES
-        ${CMAKE_SOURCE_DIR}/compiler/v2/abi.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/reader.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/load.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/macro.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/expand.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/core.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/resolve.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/ir.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/optimize.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/closure.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/x86_64.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/x86_asm.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/elf64.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/cli.real
-        ${CMAKE_SOURCE_DIR}/compiler/v2/redstone.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/abi.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/reader.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/load.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/macro.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/expand.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/core.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/resolve.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/ir.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/optimize.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/closure.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/x86_64.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/x86_asm.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/elf64.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/cli.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/redstone.real
         ${CMAKE_SOURCE_DIR}/tests/v2_stage1_compile_asm.real
         ${CMAKE_SOURCE_DIR}/tests/v2_stage1_assemble_elf.real)
     add_custom_command(
@@ -159,7 +159,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
                 rsf-bootstrap
                 ${CMAKE_COMMAND} -E env
-                "V2_SRC=${CMAKE_SOURCE_DIR}/compiler/v2/redstone.real"
+                "V2_SRC=${CMAKE_SOURCE_DIR}/compiler/redstoneforge/redstone.real"
                 "V2_ASM=${REDSTONE_ASM}"
                 "$<TARGET_FILE:game>" --headless --ticks 1
                 "${CMAKE_SOURCE_DIR}/tests/v2_stage1_compile_asm.real"
@@ -186,11 +186,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Testing Red Stone Forge CLI"
         VERBATIM)
+    add_custom_target(redstone-parity
+        COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_parity_test.sh"
+                "$<TARGET_FILE:game>" "${REDSTONE_BIN}"
+        DEPENDS redstone
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Running Red Stone Forge parity suite"
+        VERBATIM)
     if(REDEN_BUILD_REDSTONE)
         add_test(NAME RedstoneCliTest
                  COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_cli_test.sh" "${REDSTONE_BIN}")
         set_tests_properties(RedstoneCliTest PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
+        add_test(NAME RedstoneParityTest
+                 COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_parity_test.sh"
+                         "$<TARGET_FILE:game>" "${REDSTONE_BIN}")
+        set_tests_properties(RedstoneParityTest PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 180)
     endif()
 else()
     message(STATUS "Red Stone Forge CLI target requires Linux x86-64; skipping")

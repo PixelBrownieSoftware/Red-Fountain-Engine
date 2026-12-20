@@ -42,7 +42,7 @@ chmod +x "$dir/stage1a.elf"
 out_a=$("$dir/stage1a.elf")
 printf '2a output:\n%s\n' "$out_a"
 test "$out_a" = "42
-OPT-OK"
+\"OPT-OK\""
 echo "2a PASS: size=$(wc -c < "$dir/stage1a.elf") bytes"
 
 if [ "${STAGE1_FAST:-0}" = "1" ]; then
@@ -67,12 +67,12 @@ check_summary() {
     test "$second" = "$forms"
 }
 
-check_summary compiler/v2/abi.real 69
-check_summary compiler/v2/optimize.real 17
-check_summary compiler/v2/closure.real 174
-check_summary compiler/v2/x86_64.real 294
-check_summary compiler/v2/elf64.real 160
-check_summary compiler/v2/x86_asm.real 123
+check_summary compiler/redstoneforge/abi.real 69
+check_summary compiler/redstoneforge/optimize.real 17
+check_summary compiler/redstoneforge/closure.real 174
+check_summary compiler/redstoneforge/x86_64.real 294
+check_summary compiler/redstoneforge/elf64.real 160
+check_summary compiler/redstoneforge/x86_asm.real 123
 
 if "$dir/stage1b.elf" "$dir/no-such-file.real" >/dev/null; then
     echo "2b missing-file unexpectedly succeeded" >&2
@@ -117,11 +117,11 @@ test "$native_a_heap" -gt 0
 cmp "$dir/stage1a.elf" "$dir/stage1a_native.elf"
 chmod +x "$dir/stage1a_native.elf"
 test "$("$dir/stage1a_native.elf")" = "42
-OPT-OK"
+\"OPT-OK\""
 echo "2d PASS: stage1a native ELF byte-identical heap=$native_a_heap"
 
 # --- 2e: full native compile of x86_asm.real through assemble + ELF ---
-asm_out=$("$dir/stage1b.elf" --elf compiler/v2/x86_asm.real "$dir/x86_asm_native.elf")
+asm_out=$("$dir/stage1b.elf" --elf compiler/redstoneforge/x86_asm.real "$dir/x86_asm_native.elf")
 printf '2e x86_asm.real native --elf output:\n%s\n' "$asm_out"
 case "$asm_out" in
     ELF*) ;;

@@ -1,4 +1,4 @@
 ; Stage-1 native compiler program used by the bootstrap fixed-point test.
 ; The canonical Red Stone Forge CLI program now lives in
-; compiler/v2/redstone.real.
-(load-file "compiler/v2/redstone.real")
+; compiler/redstoneforge/redstone.real.
+(load-file "compiler/redstoneforge/redstone.real")

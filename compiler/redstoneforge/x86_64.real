@@ -1,7 +1,7 @@
 ; REAL compiler v2 x86-64/Linux backend (assembly stage).
 ;
 ; Lowers closure-converted IR to GNU as (Intel syntax) assembly text using
-; the native runtime ABI in compiler/v2/abi.real.  The generated program is a
+; the native runtime ABI in compiler/redstoneforge/abi.real.  The generated program is a
 ; freestanding Linux x86-64 executable entry (_start) using direct syscalls for
 ; write/exit and a simple bump allocator over a static .bss heap; no libc or C
 ; runtime is required.
@@ -30,8 +30,8 @@
 ; Unsupported constructs (unknown externals, unsupported literal data, GC)
 ; produce structured x86 errors for now.
 
-(load-file "compiler/v2/abi.real")
-(load-file "compiler/v2/ir.real")
+(load-file "compiler/redstoneforge/abi.real")
+(load-file "compiler/redstoneforge/ir.real")
 
 (define v2-x86-current-file "")
 (define v2-x86-pending-functions nil)
@@ -3944,91 +3944,12 @@
     "syscall"
 
     "v2_rt_print:"
-    "mov rax, [rsi]"
-    "cmp rax, 1"
-    "je v2_rt_print_false"
-    "cmp rax, 2"
-    "je v2_rt_print_true"
-    "cmp rax, 3"
-    "je v2_rt_print_nil"
-    "mov rcx, rax"
-    "and rcx, 7"
-    "cmp rcx, 4"
-    "jne v2_rt_print_fixnum"
+    "mov rdi, [rsi]"
+    "call v2_rt_wts_value"
     "sub rax, 4"
-    "cmp qword ptr [rax], 4"
-    "je v2_rt_print_string"
-    "cmp qword ptr [rax], 5"
-    "je v2_rt_print_string"
-    "cmp qword ptr [rax], 6"
-    "je v2_rt_print_float"
-    "jmp v2_rt_print_object"
-    "v2_rt_print_float:"
-    "mov rdi, [rax + 8]"
-    "call v2_rt_float_to_string_bits"
-    "sub rax, 4"
-    "jmp v2_rt_print_string"
-    "v2_rt_print_fixnum:"
-    "sar rax, 3"
-    "lea rdi, [rip + v2_print_buf + 32]"
-    "sub rdi, 1"
-    "mov byte ptr [rdi], 10"
-    "xor r8d, r8d"
-    "test rax, rax"
-    "jge v2_rt_print_pos"
-    "mov r8d, 1"
-    "neg rax"
-    "v2_rt_print_pos:"
-    "mov r9, 10"
-    "test rax, rax"
-    "jne v2_rt_print_digits"
-    "sub rdi, 1"
-    "mov byte ptr [rdi], 48"
-    "jmp v2_rt_print_sign"
-    "v2_rt_print_digits:"
-    "test rax, rax"
-    "je v2_rt_print_sign"
-    "xor rdx, rdx"
-    "div r9"
-    "add dl, 48"
-    "sub rdi, 1"
-    "mov byte ptr [rdi], dl"
-    "jmp v2_rt_print_digits"
-    "v2_rt_print_sign:"
-    "test r8d, r8d"
-    "je v2_rt_print_write"
-    "sub rdi, 1"
-    "mov byte ptr [rdi], 45"
-    "v2_rt_print_write:"
-    "lea rdx, [rip + v2_print_buf + 32]"
-    "sub rdx, rdi"
-    "mov rsi, rdi"
-    "mov rax, 1"
-    "mov rdi, 1"
-    "syscall"
-    "mov rax, 3"
-    "ret"
-    "v2_rt_print_true:"
-    "lea rsi, [rip + v2_str_true]"
-    "mov rdx, 3"
-    "jmp v2_rt_print_syscall"
-    "v2_rt_print_false:"
-    "lea rsi, [rip + v2_str_false]"
-    "mov rdx, 3"
-    "jmp v2_rt_print_syscall"
-    "v2_rt_print_nil:"
-    "lea rsi, [rip + v2_str_nil]"
-    "mov rdx, 4"
-    "jmp v2_rt_print_syscall"
-    "v2_rt_print_syscall:"
-    "mov rax, 1"
-    "mov rdi, 1"
-    "syscall"
-    "mov rax, 3"
-    "ret"
-    "v2_rt_print_string:"
     "mov rdx, [rax + 8]"
     "lea rsi, [rax + 16]"
+    "v2_rt_print_string:"
     "mov rax, 1"
     "mov rdi, 1"
     "syscall"
@@ -4038,11 +3959,7 @@
     "mov rdi, 1"
     "syscall"
     "mov rax, 3"
-    "ret"
-    "v2_rt_print_object:"
-    "lea rsi, [rip + v2_str_object]"
-    "mov rdx, 9"
-    "jmp v2_rt_print_syscall"))
+    "ret"))
 
 (define (v2-x86-runtime-with-entries)
   (append

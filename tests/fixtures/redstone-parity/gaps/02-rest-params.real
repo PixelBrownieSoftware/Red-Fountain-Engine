@@ -1,0 +1,4 @@
+(define (g a &rest xs)
+  (list a xs))
+(print (g 1 2 3))
+(print (g 1))

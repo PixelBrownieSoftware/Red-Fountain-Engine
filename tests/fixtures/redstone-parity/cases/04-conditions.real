@@ -1,0 +1,6 @@
+(print (catch-result 'tag (lambda () (throw 'tag 42))))
+(print (catch-result 'tag (lambda () 7)))
+(print (catch-result 'outer
+         (lambda ()
+           (catch-result 'inner
+             (lambda () (throw 'outer 55))))))

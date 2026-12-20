@@ -1,0 +1,4 @@
+(define (loop n acc)
+  (if (= n 0) acc (loop (- n 1) (+ acc n))))
+(print (loop 10000 0))
+(print (loop 100000 0))

@@ -1,0 +1,1 @@
+(print (catch 'tag (lambda () (throw 'tag 99))))

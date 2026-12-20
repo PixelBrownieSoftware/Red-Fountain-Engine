@@ -1,5 +1,5 @@
 ; REAL compiler v2 native ABI tests.
-(load-file "compiler/v2/abi.real")
+(load-file "compiler/redstoneforge/abi.real")
 
 (define (v2-abi-check condition message)
   (if condition #t (error message)))

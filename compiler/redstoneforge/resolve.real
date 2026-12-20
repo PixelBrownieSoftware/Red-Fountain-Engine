@@ -1,6 +1,6 @@
 ; REAL compiler v2 binding resolver.
 ;
-; Runs on the core AST produced by compiler/v2/core.real and resolves variable
+; Runs on the core AST produced by compiler/redstoneforge/core.real and resolves variable
 ; references to lexical addresses, global slots, or external/runtime names.
 ;
 ; Resolved data annotations:

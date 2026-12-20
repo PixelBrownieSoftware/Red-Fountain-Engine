@@ -1,8 +1,8 @@
 ; REAL compiler v2 derived-form and quasiquote expansion tests.
-(load-file "compiler/v2/reader.real")
-(load-file "compiler/v2/expand.real")
-(load-file "compiler/v2/core.real")
-(load-file "compiler/v2/resolve.real")
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/expand.real")
+(load-file "compiler/redstoneforge/core.real")
+(load-file "compiler/redstoneforge/resolve.real")
 
 (define (v2-expand-check condition message)
   (if condition #t (error message)))
@@ -109,6 +109,13 @@
           "(letrec ((f (lambda (n) (if (= n 0) 0 (+ n (f (- n 1))))))) (f 3))")))
 (v2-expand-check (equal? (v2-ast-kind letrec-ast) 'call)
                  "letrec did not expand to call")
+
+; letrec* uses the same sequential lambda-frame expansion.
+(define letrec-star-ast
+  (car (v2-expand-run
+          "(letrec* ((a 2) (b (+ a 1))) b)")))
+(v2-expand-check (equal? (v2-ast-kind letrec-star-ast) 'call)
+                 "letrec* did not expand to call")
 
 ; Expansion preserves source spans on generated forms.
 (define expanded-span (v2-expand-result "(when x (print 1))"))

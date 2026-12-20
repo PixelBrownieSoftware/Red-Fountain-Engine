@@ -1,0 +1,5 @@
+(define (f a &optional (b 10) c)
+  (list a b c))
+(print (f 1))
+(print (f 1 2))
+(print (f 1 2 3))

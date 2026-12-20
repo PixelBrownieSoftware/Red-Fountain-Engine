@@ -1,6 +1,6 @@
 ; REAL compiler v2 core AST lowering tests.
-(load-file "compiler/v2/reader.real")
-(load-file "compiler/v2/core.real")
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/core.real")
 
 (define (v2-core-check condition message)
   (if condition #t (error message)))

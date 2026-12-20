@@ -1,11 +1,11 @@
 ; REAL compiler v2 closure conversion tests.
-(load-file "compiler/v2/reader.real")
-(load-file "compiler/v2/expand.real")
-(load-file "compiler/v2/core.real")
-(load-file "compiler/v2/resolve.real")
-(load-file "compiler/v2/ir.real")
-(load-file "compiler/v2/optimize.real")
-(load-file "compiler/v2/closure.real")
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/expand.real")
+(load-file "compiler/redstoneforge/core.real")
+(load-file "compiler/redstoneforge/resolve.real")
+(load-file "compiler/redstoneforge/ir.real")
+(load-file "compiler/redstoneforge/optimize.real")
+(load-file "compiler/redstoneforge/closure.real")
 
 (define (v2-clo-check condition message)
   (if condition #t (error message)))

@@ -1,0 +1,2 @@
+(print (quasiquote (1 (unquote (+ 1 1)) 4)))
+(print (quasiquote (1 (unquote-splicing (list 2 3)) 4)))

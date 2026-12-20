@@ -1,0 +1,4 @@
+(define-module math (export double)
+  (define (helper x) (* x 2))
+  (define (double x) (helper x)))
+(print (math.double 5))

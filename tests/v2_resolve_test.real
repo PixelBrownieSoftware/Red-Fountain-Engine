@@ -1,7 +1,7 @@
 ; REAL compiler v2 resolver tests.
-(load-file "compiler/v2/reader.real")
-(load-file "compiler/v2/core.real")
-(load-file "compiler/v2/resolve.real")
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/core.real")
+(load-file "compiler/redstoneforge/resolve.real")
 
 (define (v2-resolve-check condition message)
   (if condition #t (error message)))

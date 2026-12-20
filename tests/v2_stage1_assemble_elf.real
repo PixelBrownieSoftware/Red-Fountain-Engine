@@ -1,7 +1,7 @@
 ; Stage-1 verification helper: assemble V2_ASM and emit ELF64 bytes to V2_OUT
 ; using the REAL-native x86_asm + elf64 writer (work runs in update).
-(load-file "compiler/v2/x86_asm.real")
-(load-file "compiler/v2/elf64.real")
+(load-file "compiler/redstoneforge/x86_asm.real")
+(load-file "compiler/redstoneforge/elf64.real")
 
 (define (update)
   (let* ((asm-path (getenv "V2_ASM"))

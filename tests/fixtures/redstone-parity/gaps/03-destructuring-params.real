@@ -1,0 +1,3 @@
+(define (f (a b))
+  (+ a b))
+(print (f (list 2 3)))

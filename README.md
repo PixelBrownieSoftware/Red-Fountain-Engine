@@ -75,37 +75,37 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/real_expr_compiler.real` — the REAL compiler (written in REAL)
 - `compiler/rvasm.real` — the REAL assembler (written in REAL), producing
   `rvm-code` bytecode from textual VM assembly
-- `compiler/v2/reader.real` — the REAL-native compiler v2 reader/lexer,
+- `compiler/redstoneforge/reader.real` — the REAL-native compiler v2 reader/lexer,
   producing spanned syntax nodes (`v2-node`) plus plain-datum compatibility
   helpers (`v2->datum`) for the clean native-compiler effort
-- `compiler/v2/load.real` — top-level multi-file `load-file` source loader:
+- `compiler/redstoneforge/load.real` — top-level multi-file `load-file` source loader:
   recursively splices `(load-file "path")` top-level forms with path
   de-duplication before expansion, so the native driver needs no external
   source concatenation
-- `compiler/v2/core.real` — spans-preserving core AST lowering for v2
+- `compiler/redstoneforge/core.real` — spans-preserving core AST lowering for v2
   (`literal`, `quote`, `var`, `define`, `define-persistent`, `lambda`, `if`,
   `begin`, `set!`, `call`) with structured reader/core errors
-- `compiler/v2/resolve.real` — v2 binding resolver mapping variables/set! to
+- `compiler/redstoneforge/resolve.real` — v2 binding resolver mapping variables/set! to
   lexical `(depth index)` addresses, global slots or external runtime names
-- `compiler/v2/expand.real` — v2 syntax expander for derived forms (`cond`,
+- `compiler/redstoneforge/expand.real` — v2 syntax expander for derived forms (`cond`,
   `and`, `or`, `when`, `unless`, `let`, `let*`, `letrec`), quasiquote, and
   top-level `syntax-rules` macro expansion at syntax-node level
-- `compiler/v2/macro.real` — v2 `syntax-rules` pattern matcher/template
+- `compiler/redstoneforge/macro.real` — v2 `syntax-rules` pattern matcher/template
   expander with flat ellipsis, literals, multiple rules and basic binder
   hygiene for template-introduced lambda/let binders
-- `compiler/v2/ir.real` — v2 ANF IR lowering: explicit temp `let` bindings for
+- `compiler/redstoneforge/ir.real` — v2 ANF IR lowering: explicit temp `let` bindings for
   non-atomic subexpressions, left-to-right operand evaluation, tail calls,
   spans and structured ANF errors
-- `compiler/v2/optimize.real` — v2 ANF optimizer: constant-if folding,
+- `compiler/redstoneforge/optimize.real` — v2 ANF optimizer: constant-if folding,
   dead pure `let` elimination and single-use pure temp substitution while
   preserving spans and semantics
-- `compiler/v2/closure.real` — v2 closure conversion: free-variable analysis,
+- `compiler/redstoneforge/closure.real` — v2 closure conversion: free-variable analysis,
   closure labels/environments, captured-parameter boxing for shared mutation,
   `param`/`env`/`box-ref`/`box`/`box-set!` IR kinds and deterministic names
-- `compiler/v2/abi.real` — v2 native runtime ABI: tagged 64-bit values
+- `compiler/redstoneforge/abi.real` — v2 native runtime ABI: tagged 64-bit values
   (fixnums, booleans, nil, heap pointers), closure/box/pair/string/symbol object
   layouts and closure/runtime calling conventions
-- `compiler/v2/x86_64.real` — v2 x86-64/Linux backend (assembly-text stage):
+- `compiler/redstoneforge/x86_64.real` — v2 x86-64/Linux backend (assembly-text stage):
   lowers closure-converted IR to freestanding GNU as Intel-syntax assembly with
   static runtime helpers (1 GiB mmap-backed no-GC bump allocator with bounds check,
   arithmetic/comparison/print, Linux syscalls, argv/argc capture,
@@ -120,7 +120,7 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `catch-result`/`throw`/`error` with a 256-record handler stack, a guarded
   16384-entry symbol intern table and `heap-used`) and constant-stack
   tail-call optimization for closure calls in tail position
-- `compiler/v2/x86_asm.real` — v2 internal x86-64 machine-code assembler:
+- `compiler/redstoneforge/x86_asm.real` — v2 internal x86-64 machine-code assembler:
   encodes the backend/runtime instruction subset, section directives, labels,
   rel32/rip32 fixups, `.byte`/`.quad`/`.align`/`.skip` into section byte images
   without a host assembler; buffers section bytes directly in reverse byte
@@ -129,13 +129,13 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   2^60-1 fixnum range, and encodes the SSE2 scalar-double/register subset used
   by the float runtime (`movq`, `movsd`, `addsd`/`subsd`/`mulsd`/`divsd`,
   `sqrtsd`, `ucomisd`, `cvtsi2sd`/`cvttsd2si`, variable shifts)
-- `compiler/v2/elf64.real` — v2 ELF64 executable writer: lays out text/data/
+- `compiler/redstoneforge/elf64.real` — v2 ELF64 executable writer: lays out text/data/
   rodata/bss into a freestanding static x86-64 ET_EXEC with one PT_LOAD,
   resolves fixups through a sorted label tree and emits raw executable bytes
   (plus optional hex/file-write)
-- `compiler/v2/redstone.real` — Red Stone Forge native CLI program entry:
+- `compiler/redstoneforge/redstone.real` — Red Stone Forge native CLI program entry:
   loads the full v2 compiler and command-line driver
-- `compiler/v2/cli.real` — Red Stone Forge command-line driver: pipeline
+- `compiler/redstoneforge/cli.real` — Red Stone Forge command-line driver: pipeline
   summary, `--asm`, `--elf`, `--assemble`, `--help` and `--version`
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
@@ -207,7 +207,33 @@ runtime builtins. Set `-DREDEN_BUILD_REDSTONE=ON` to include `redstone` in
 normal builds, or run `--target redstone-test` to verify the CLI. The target
 requires Linux x86-64; other platforms currently skip it. The legacy
 `tests/v2_stage1_program.real` bootstrap entry now uses the same canonical
-`compiler/v2/redstone.real` program.
+`compiler/redstoneforge/redstone.real` program.
+
+### Red Stone Forge parity harness
+
+The v2 compiler source lives under `compiler/redstoneforge/` (formerly
+`compiler/v2/`). Because Red Stone Forge is written in REAL and emits its own
+native ELF, the long-term goal is a fully REAL-owned interpreter/compiler path
+that can read and compile REAL code headlessly without C runtime dependencies.
+
+`tests/redstone_parity_test.sh` compares output from the C-hosted reference
+interpreter against a native Red Stone Forge ELF for the same REAL fixtures:
+
+```sh
+cmake --build --preset linux-headless-release --target redstone-parity
+```
+
+- `tests/fixtures/redstone-parity/cases/*.real` must match on both paths.
+- `tests/fixtures/redstone-parity/gaps/*.real` records known parity gaps. The
+  harness reports open gaps and flags `GAP-CLOSED` when a fixture starts
+  matching so it can be moved into `cases/`.
+
+Current tracked gaps include `&optional`/`&rest`/destructuring parameters,
+procedural macros, modules, multiple values, full `catch`, nested quasiquote,
+`eval`/`load-data`, UTF-8 helpers, and `write-data`. The first parity batch
+fixed native `print` display via `write-to-string` formatting (strings/lists/
+symbols/booleans), `letrec*` expansion, and explicit `(quasiquote ...)` /
+`(unquote ...)` forms.
 
 The compiler supports a growing subset of REAL: functions, recursion,
 `&optional` defaults, destructuring/`&rest` parameters, `let`/`let*`/`letrec`/

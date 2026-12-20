@@ -1,7 +1,7 @@
 ; REAL compiler v2 reader/lexer tests.
 ; Differential-tests the REAL reader against the existing C reader oracle and
 ; checks source spans, syntax nodes, primitives and malformed-input errors.
-(load-file "compiler/v2/reader.real")
+(load-file "compiler/redstoneforge/reader.real")
 
 (define (v2r-test-check condition message)
   (if condition #t (error message)))

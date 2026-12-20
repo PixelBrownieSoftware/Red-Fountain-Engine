@@ -1,7 +1,7 @@
 ; REAL compiler v2 x86-64 machine-code assembler.
 ;
 ; Assembles the regular subset of GNU as Intel-syntax text emitted by
-; compiler/v2/x86_64.real into section byte lists, labels and fixups.  This is
+; compiler/redstoneforge/x86_64.real into section byte lists, labels and fixups.  This is
 ; an internal assembler for our generated output, not a general gas clone:
 ;   - .intel_syntax noprefix, .text, .data, .section .rodata/.bss
 ;   - .globl, .align, .quad, .byte, .skip

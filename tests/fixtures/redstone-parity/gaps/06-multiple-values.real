@@ -1,0 +1,3 @@
+(print (let-values (((a b) (values 3 4))) (+ a b)))
+(print (call-with-values (lambda () (values 1 2 3))
+                          (lambda (a b c) (* a b c))))

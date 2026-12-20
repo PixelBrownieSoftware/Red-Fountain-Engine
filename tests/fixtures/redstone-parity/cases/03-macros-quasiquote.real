@@ -1,0 +1,17 @@
+(define-syntax swap!
+  (syntax-rules ()
+    ((swap! a b)
+     (let ((tmp a))
+       (set! a b)
+       (set! b tmp)))))
+(define x 1)
+(define y 2)
+(swap! x y)
+(print x)
+(print y)
+(define-syntax sum2
+  (syntax-rules ()
+    ((sum2 a b) (+ a b))))
+(print (sum2 3 4))
+(print `(1 ,(+ 1 1) 4))
+(print `(1 ,@(list 2 3) 4))

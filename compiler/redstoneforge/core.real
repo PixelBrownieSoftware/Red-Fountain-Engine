@@ -1,6 +1,6 @@
 ; REAL compiler v2 core AST lowering.
 ;
-; Consumes spanned syntax nodes from compiler/v2/reader.real and lowers the
+; Consumes spanned syntax nodes from compiler/redstoneforge/reader.real and lowers the
 ; core special forms into a small explicit AST. This is the front-end boundary
 ; that the macro expander, resolver and IR stages will build on.
 ;
@@ -20,7 +20,7 @@
 ;   set!              data is (name value-ast)
 ;   call              data is (cons operator-ast argument-asts)
 
-(load-file "compiler/v2/reader.real")
+(load-file "compiler/redstoneforge/reader.real")
 
 ; --------------------------------------------------------------- core AST
 

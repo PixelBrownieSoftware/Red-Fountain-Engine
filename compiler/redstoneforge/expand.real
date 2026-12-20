@@ -1,4 +1,4 @@
-(load-file "compiler/v2/macro.real")
+(load-file "compiler/redstoneforge/macro.real")
 
 (define v2-expand-macros nil)
 
@@ -107,7 +107,9 @@
        (let ((data (v2-node-data node)))
          (if (null? (cdr data))
              (let ((items (car data)))
-               (if (and (pair? items) (null? (cdr items))
+               (if (and (pair? items)
+                        (pair? (cdr items))
+                        (null? (cdr (cdr items)))
                         (v2-expand-symbol-node? (car items)))
                    (let ((name (v2-node-data (car items))))
                      (if (equal? name 'unquote)
@@ -409,7 +411,7 @@
     ((equal? name 'let*)
      (v2-expand-node (v2-expand-let* node items file)
                      file (+ depth 1)))
-    ((equal? name 'letrec)
+    ((or (equal? name 'letrec) (equal? name 'letrec*))
      (v2-expand-node (v2-expand-letrec node items file)
                      file (+ depth 1)))
     ((equal? name 'lambda)

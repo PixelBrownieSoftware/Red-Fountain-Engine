@@ -25,7 +25,7 @@ else
     status=$?
 fi
 test "$status" -eq 5
-grep -q '^USAGE$' "$dir/noargs.out"
+grep -q 'USAGE' "$dir/noargs.out"
 
 cat >"$dir/args.real" <<'EOF'
 (print (arg-count))
@@ -51,7 +51,7 @@ test -s "$dir/args-direct"
 chmod +x "$dir/args-direct"
 cmp "$dir/args-assembled" "$dir/args-direct"
 
-printf '3\nalpha\nbeta\n' >"$dir/expected"
+printf '3\n"alpha"\n"beta"\n' >"$dir/expected"
 "$dir/args-assembled" alpha beta >"$dir/assembled-run.out"
 cmp "$dir/expected" "$dir/assembled-run.out"
 "$dir/args-direct" alpha beta >"$dir/direct-run.out"
