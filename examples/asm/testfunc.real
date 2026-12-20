@@ -1,0 +1,1 @@
+(asm (lda r0 5) (lda r1 2) (jmp endtestfunc) (label testfunc) (push r0) (lda r0 7) (sta r1 5) (lda r1 5) (pop r0) (label endtestfunc) (bne r1 r0 testfunc) (halt))

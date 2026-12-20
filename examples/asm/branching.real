@@ -1,0 +1,1 @@
+(asm (lda r0 10) (sta r0 1) (push r0) (ldm r8 1) (lda r2 7) (lda r1 0) (label looplabl) (inc r1) (beq r1 r2 looplabl) (print r2) (halt))
