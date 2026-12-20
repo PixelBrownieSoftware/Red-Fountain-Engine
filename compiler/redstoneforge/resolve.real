@@ -1,4 +1,4 @@
-; REAL compiler v2 binding resolver.
+; REAL compiler rsfrg binding resolver.
 ;
 ; Runs on the core AST produced by compiler/redstoneforge/core.real and resolves variable
 ; references to lexical addresses, global slots, or external/runtime names.
@@ -11,71 +11,71 @@
 ;   lambda      (params body-ast)  ; params remain names in positional order
 ;   other kinds unchanged.
 
-(define (v2-resolve-fail message source file)
-  (throw 'v2-resolve-error
+(define (rsfrg-resolve-fail message source file)
+  (throw 'rsfrg-resolve-error
          (list message
-               (v2-ast-line source)
-               (v2-ast-column source)
-               (v2-ast-start source)
+               (rsfrg-ast-line source)
+               (rsfrg-ast-column source)
+               (rsfrg-ast-start source)
                file)))
 
-(define (v2-resolve-global-find name globals)
+(define (rsfrg-resolve-global-find name globals)
   (if (null? globals)
       nil
       (if (equal? name (nth 0 (car globals)))
           (car globals)
-          (v2-resolve-global-find name (cdr globals)))))
+          (rsfrg-resolve-global-find name (cdr globals)))))
 
-(define (v2-resolve-collect-globals asts file globals index)
+(define (rsfrg-resolve-collect-globals asts file globals index)
   (if (null? asts)
       globals
       (let ((ast (car asts)))
-        (let ((kind (v2-ast-kind ast)))
+        (let ((kind (rsfrg-ast-kind ast)))
           (if (or (equal? kind 'define)
                   (equal? kind 'define-persistent))
-              (let* ((data (v2-ast-data ast))
+              (let* ((data (rsfrg-ast-data ast))
                      (name (nth 0 data)))
-                (if (not (null? (v2-resolve-global-find name globals)))
-                    (v2-resolve-fail
+                (if (not (null? (rsfrg-resolve-global-find name globals)))
+                    (rsfrg-resolve-fail
                       (string-append "duplicate global: "
                                      (write-to-string name))
                       ast file)
-                    (v2-resolve-collect-globals
+                    (rsfrg-resolve-collect-globals
                       (cdr asts) file
                       (append globals (list (list name index)))
                       (+ index 1))))
-              (v2-resolve-collect-globals (cdr asts) file globals index))))))
+              (rsfrg-resolve-collect-globals (cdr asts) file globals index))))))
 
-(define (v2-resolve-name-index name names index)
+(define (rsfrg-resolve-name-index name names index)
   (cond
     ((null? names) #f)
     ((equal? name (car names)) index)
-    (else (v2-resolve-name-index name (cdr names) (+ index 1)))))
+    (else (rsfrg-resolve-name-index name (cdr names) (+ index 1)))))
 
-(define (v2-resolve-local-lookup name frames depth)
+(define (rsfrg-resolve-local-lookup name frames depth)
   (if (null? frames)
       #f
-      (let ((index (v2-resolve-name-index name (car frames) 0)))
+      (let ((index (rsfrg-resolve-name-index name (car frames) 0)))
         (if index
             (list 'local name depth index)
-            (v2-resolve-local-lookup name (cdr frames) (+ depth 1))))))
+            (rsfrg-resolve-local-lookup name (cdr frames) (+ depth 1))))))
 
-(define (v2-resolve-lookup name frames globals)
-  (let ((local (v2-resolve-local-lookup name frames 0)))
+(define (rsfrg-resolve-lookup name frames globals)
+  (let ((local (rsfrg-resolve-local-lookup name frames 0)))
     (if local
         local
-        (let ((global (v2-resolve-global-find name globals)))
+        (let ((global (rsfrg-resolve-global-find name globals)))
           (if (not (null? global))
               (list 'global name (nth 1 global))
               (list 'external name))))))
 
-(define (v2-resolve-expr-list asts frames globals file)
+(define (rsfrg-resolve-expr-list asts frames globals file)
   (if (null? asts)
       nil
-      (cons (v2-resolve-expr (car asts) frames globals file)
-            (v2-resolve-expr-list (cdr asts) frames globals file))))
+      (cons (rsfrg-resolve-expr (car asts) frames globals file)
+            (rsfrg-resolve-expr-list (cdr asts) frames globals file))))
 
-(define (v2-resolve-binding-dump binding)
+(define (rsfrg-resolve-binding-dump binding)
   (cond
     ((equal? (car binding) 'local)
      (list 'local (nth 1 binding) (nth 2 binding) (nth 3 binding)))
@@ -83,84 +83,84 @@
      (list 'global (nth 1 binding) (nth 2 binding)))
     (else (list 'external (nth 1 binding)))))
 
-(define (v2-resolve-expr ast frames globals file)
-  (let ((kind (v2-ast-kind ast))
-        (data (v2-ast-data ast)))
+(define (rsfrg-resolve-expr ast frames globals file)
+  (let ((kind (rsfrg-ast-kind ast))
+        (data (rsfrg-ast-data ast)))
     (cond
       ((or (equal? kind 'literal) (equal? kind 'quote))
        ast)
       ((equal? kind 'var)
-       (v2-ast 'var (v2-resolve-lookup data frames globals) ast))
+       (rsfrg-ast 'var (rsfrg-resolve-lookup data frames globals) ast))
       ((equal? kind 'lambda)
        (let* ((params (nth 0 data))
               (body (nth 1 data))
               (frames2 (cons params frames)))
-         (v2-ast 'lambda
-                 (list params (v2-resolve-expr body frames2 globals file))
+         (rsfrg-ast 'lambda
+                 (list params (rsfrg-resolve-expr body frames2 globals file))
                  ast)))
       ((equal? kind 'if)
-       (v2-ast 'if
-               (list (v2-resolve-expr (nth 0 data) frames globals file)
-                     (v2-resolve-expr (nth 1 data) frames globals file)
-                     (v2-resolve-expr (nth 2 data) frames globals file))
+       (rsfrg-ast 'if
+               (list (rsfrg-resolve-expr (nth 0 data) frames globals file)
+                     (rsfrg-resolve-expr (nth 1 data) frames globals file)
+                     (rsfrg-resolve-expr (nth 2 data) frames globals file))
                ast))
       ((equal? kind 'begin)
-       (v2-ast 'begin
-               (v2-resolve-expr-list data frames globals file)
+       (rsfrg-ast 'begin
+               (rsfrg-resolve-expr-list data frames globals file)
                ast))
       ((equal? kind 'set!)
        (let* ((name (nth 0 data))
               (value (nth 1 data))
-              (binding (v2-resolve-lookup name frames globals)))
+              (binding (rsfrg-resolve-lookup name frames globals)))
          (if (equal? (car binding) 'external)
-             (v2-resolve-fail
+             (rsfrg-resolve-fail
                (string-append "set! on unbound variable: "
                               (write-to-string name))
                ast file)
-             (v2-ast 'set!
+             (rsfrg-ast 'set!
                      (list binding
-                           (v2-resolve-expr value frames globals file))
+                           (rsfrg-resolve-expr value frames globals file))
                      ast))))
       ((equal? kind 'call)
-       (let* ((operator (v2-resolve-expr (car data) frames globals file))
-              (args (v2-resolve-expr-list (cdr data) frames globals file)))
-         (v2-ast 'call (cons operator args) ast)))
+       (let* ((operator (rsfrg-resolve-expr (car data) frames globals file))
+              (args (rsfrg-resolve-expr-list (cdr data) frames globals file)))
+         (rsfrg-ast 'call (cons operator args) ast)))
       ((or (equal? kind 'define) (equal? kind 'define-persistent))
-       (v2-resolve-fail "define is only allowed at top level" ast file))
+       (rsfrg-resolve-fail "define is only allowed at top level" ast file))
       (else
-       (v2-resolve-fail "unknown core AST kind" ast file)))))
+       (rsfrg-resolve-fail "unknown core AST kind" ast file)))))
 
-(define (v2-resolve-top ast globals file)
-  (let ((kind (v2-ast-kind ast))
-        (data (v2-ast-data ast)))
+(define (rsfrg-resolve-top ast globals file)
+  (let ((kind (rsfrg-ast-kind ast))
+        (data (rsfrg-ast-data ast)))
     (if (or (equal? kind 'define)
             (equal? kind 'define-persistent))
         (let* ((name (nth 0 data))
                (expr (nth 1 data))
-               (global (v2-resolve-global-find name globals)))
+               (global (rsfrg-resolve-global-find name globals)))
           (if (null? global)
-              (v2-resolve-fail "internal resolver error: missing global"
+              (rsfrg-resolve-fail "internal resolver error: missing global"
                                ast file)
-              (v2-ast kind
+              (rsfrg-ast kind
                       (list (nth 1 global)
                             name
-                            (v2-resolve-expr expr nil globals file))
+                            (rsfrg-resolve-expr expr nil globals file))
                       ast)))
-        (v2-resolve-expr ast nil globals file))))
+        (rsfrg-resolve-expr ast nil globals file))))
 
-(define (v2-resolve-program-list asts globals file)
+(define (rsfrg-resolve-program-list asts globals file)
   (if (null? asts)
       nil
-      (cons (v2-resolve-top (car asts) globals file)
-            (v2-resolve-program-list (cdr asts) globals file))))
+      (cons (rsfrg-resolve-top (car asts) globals file)
+            (rsfrg-resolve-program-list (cdr asts) globals file))))
 
-(define (v2-resolve-program-result asts file)
+(define (rsfrg-resolve-program-result asts file)
   (let ((caught
-          (catch-result 'v2-resolve-error
+          (catch-result 'rsfrg-resolve-error
             (lambda ()
               (let ((globals
-                      (v2-resolve-collect-globals asts file nil 0)))
-                (v2-resolve-program-list asts globals file))))))
+                      (rsfrg-resolve-collect-globals asts file nil 0)))
+                (rsfrg-resolve-program-list asts globals file))))))
     (if (nth 0 caught)
         (list #t (nth 1 caught))
         (let ((info (nth 1 caught)))
@@ -172,46 +172,46 @@
                 (nth 2 info)
                 (nth 3 info))))))
 
-(define (v2-resolve-program asts file)
-  (let ((result (v2-resolve-program-result asts file)))
+(define (rsfrg-resolve-program asts file)
+  (let ((result (rsfrg-resolve-program-result asts file)))
     (if (nth 0 result)
         (nth 1 result)
         (error (nth 1 result)))))
 
-(define (v2-resolve-dump-list asts)
+(define (rsfrg-resolve-dump-list asts)
   (if (null? asts)
       nil
-      (cons (v2-resolve-dump (car asts))
-            (v2-resolve-dump-list (cdr asts)))))
+      (cons (rsfrg-resolve-dump (car asts))
+            (rsfrg-resolve-dump-list (cdr asts)))))
 
-(define (v2-resolve-dump ast)
-  (let ((kind (v2-ast-kind ast))
-        (data (v2-ast-data ast)))
+(define (rsfrg-resolve-dump ast)
+  (let ((kind (rsfrg-ast-kind ast))
+        (data (rsfrg-ast-data ast)))
     (cond
       ((equal? kind 'literal) (list 'literal data))
       ((equal? kind 'quote) (list 'quote data))
-      ((equal? kind 'var) (list 'var (v2-resolve-binding-dump data)))
+      ((equal? kind 'var) (list 'var (rsfrg-resolve-binding-dump data)))
       ((equal? kind 'define)
        (list 'define (nth 0 data) (nth 1 data)
-             (v2-resolve-dump (nth 2 data))))
+             (rsfrg-resolve-dump (nth 2 data))))
       ((equal? kind 'define-persistent)
        (list 'define-persistent (nth 0 data) (nth 1 data)
-             (v2-resolve-dump (nth 2 data))))
+             (rsfrg-resolve-dump (nth 2 data))))
       ((equal? kind 'lambda)
-       (list 'lambda (nth 0 data) (v2-resolve-dump (nth 1 data))))
+       (list 'lambda (nth 0 data) (rsfrg-resolve-dump (nth 1 data))))
       ((equal? kind 'if)
        (list 'if
-             (v2-resolve-dump (nth 0 data))
-             (v2-resolve-dump (nth 1 data))
-             (v2-resolve-dump (nth 2 data))))
+             (rsfrg-resolve-dump (nth 0 data))
+             (rsfrg-resolve-dump (nth 1 data))
+             (rsfrg-resolve-dump (nth 2 data))))
       ((equal? kind 'begin)
-       (cons 'begin (v2-resolve-dump-list data)))
+       (cons 'begin (rsfrg-resolve-dump-list data)))
       ((equal? kind 'set!)
        (list 'set!
-             (v2-resolve-binding-dump (nth 0 data))
-             (v2-resolve-dump (nth 1 data))))
+             (rsfrg-resolve-binding-dump (nth 0 data))
+             (rsfrg-resolve-dump (nth 1 data))))
       ((equal? kind 'call)
        (cons 'call
-             (cons (v2-resolve-dump (car data))
-                   (v2-resolve-dump-list (cdr data)))))
+             (cons (rsfrg-resolve-dump (car data))
+                   (rsfrg-resolve-dump-list (cdr data)))))
       (else (list 'unknown kind)))))

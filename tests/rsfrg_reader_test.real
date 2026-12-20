@@ -1,85 +1,85 @@
-; REAL compiler v2 reader/lexer tests.
+; REAL compiler rsfrg reader/lexer tests.
 ; Differential-tests the REAL reader against the existing C reader oracle and
 ; checks source spans, syntax nodes, primitives and malformed-input errors.
 (load-file "compiler/redstoneforge/reader.real")
 
-(define (v2r-test-check condition message)
+(define (rsfrg-r-test-check condition message)
   (if condition #t (error message)))
 
 ; Byte/string/symbol primitives used by the reader.
-(v2r-test-check (= (string-byte-code "abc" 0) 97)
+(rsfrg-r-test-check (= (string-byte-code "abc" 0) 97)
                 "string-byte-code failed at byte 0")
-(v2r-test-check (= (string-byte-code "abc" 2) 99)
+(rsfrg-r-test-check (= (string-byte-code "abc" 2) 99)
                 "string-byte-code failed at byte 2")
-(v2r-test-check (null? (string-byte-code "abc" 3))
+(rsfrg-r-test-check (null? (string-byte-code "abc" 3))
                 "string-byte-code past end did not return nil")
-(v2r-test-check (= (string->number "12.5") 12.5)
+(rsfrg-r-test-check (= (string->number "12.5") 12.5)
                 "string->number failed for decimal")
-(v2r-test-check (= (string->number "-3") -3)
+(rsfrg-r-test-check (= (string->number "-3") -3)
                 "string->number failed for negative integer")
-(v2r-test-check (null? (string->number "1.2.3"))
+(rsfrg-r-test-check (null? (string->number "1.2.3"))
                 "string->number accepted invalid number")
-(v2r-test-check (equal? (string->symbol "hello") 'hello)
+(rsfrg-r-test-check (equal? (string->symbol "hello") 'hello)
                 "string->symbol did not match existing symbol")
 
 ; Syntax node spans and datum conversion.
-(define span-forms (v2r-read-all "(a b)\n(c . d)\n'x"))
-(v2r-test-check (= (length span-forms) 3)
+(define span-forms (rsfrg-r-read-all "(a b)\n(c . d)\n'x"))
+(rsfrg-r-test-check (= (length span-forms) 3)
                 "span test returned wrong form count")
-(v2r-test-check (equal? (v2-node-span (nth 0 span-forms))
+(rsfrg-r-test-check (equal? (rsfrg-node-span (nth 0 span-forms))
                         (list 0 5 1 1 1 6))
                 "list span was wrong")
-(v2r-test-check (equal? (v2-node-span (nth 1 span-forms))
+(rsfrg-r-test-check (equal? (rsfrg-node-span (nth 1 span-forms))
                         (list 6 13 2 1 2 8))
                 "dotted list span was wrong")
-(v2r-test-check
-  (equal? (v2-node-span (car (v2r-read-all "\"ab\"")))
+(rsfrg-r-test-check
+  (equal? (rsfrg-node-span (car (rsfrg-r-read-all "\"ab\"")))
           (list 0 4 1 1 1 5))
   "string atom span was wrong")
-(v2r-test-check (equal? (v2-node-kind (nth 2 span-forms)) 'quote)
+(rsfrg-r-test-check (equal? (rsfrg-node-kind (nth 2 span-forms)) 'quote)
                 "quote sugar did not produce a quote syntax node")
-(v2r-test-check (equal? (v2-node-span (nth 2 span-forms))
+(rsfrg-r-test-check (equal? (rsfrg-node-span (nth 2 span-forms))
                         (list 14 16 3 1 3 3))
                 "quote syntax span was wrong")
-(define span-list-data (v2-node-data (nth 0 span-forms)))
-(v2r-test-check (equal? (v2-node-span (car (car span-list-data)))
+(define span-list-data (rsfrg-node-data (nth 0 span-forms)))
+(rsfrg-r-test-check (equal? (rsfrg-node-span (car (car span-list-data)))
                         (list 1 2 1 2 1 3))
                 "first child span was wrong")
-(v2r-test-check (equal? (v2-node-span (nth 1 (car span-list-data)))
+(rsfrg-r-test-check (equal? (rsfrg-node-span (nth 1 (car span-list-data)))
                         (list 3 4 1 4 1 5))
                 "second child span was wrong")
-(v2r-test-check (equal? (write-data (v2->datum (nth 1 span-forms))) "(c . d)")
+(rsfrg-r-test-check (equal? (write-data (rsfrg->datum (nth 1 span-forms))) "(c . d)")
                 "dotted syntax datum conversion was wrong")
 
 ; Differential tests against the C reader.
-(define (v2r-diff-case text)
+(define (rsfrg-r-diff-case text)
   (let ((c (try-eval (list 'read-all text)))
-        (v (v2r-read-all-result text)))
+        (v (rsfrg-r-read-all-result text)))
     (if (nth 0 c)
         (begin
-          (v2r-test-check (nth 0 v)
+          (rsfrg-r-test-check (nth 0 v)
                           (string-append "REAL reader rejected valid input: "
                                          (write-to-string text)))
-          (v2r-test-check
+          (rsfrg-r-test-check
             (equal? (write-data (nth 1 c))
-                    (write-data (map v2->datum (nth 1 v))))
+                    (write-data (map rsfrg->datum (nth 1 v))))
             (string-append "REAL reader datum mismatch for: "
                            (write-to-string text)
                            " C=" (write-data (nth 1 c))
-                           " V=" (write-data (map v2->datum (nth 1 v))))))
+                           " V=" (write-data (map rsfrg->datum (nth 1 v))))))
         (begin
-          (v2r-test-check (not (nth 0 v))
+          (rsfrg-r-test-check (not (nth 0 v))
                           (string-append "REAL reader accepted invalid input: "
                                          (write-to-string text)))
-          (v2r-test-check (equal? (nth 1 c) (nth 1 v))
+          (rsfrg-r-test-check (equal? (nth 1 c) (nth 1 v))
                           (string-append "error message mismatch for: "
                                          (write-to-string text)))
-          (v2r-test-check (equal? (nth 2 c) (nth 2 v))
+          (rsfrg-r-test-check (equal? (nth 2 c) (nth 2 v))
                           "error kind mismatch")
-          (v2r-test-check (equal? (nth 4 c) (nth 4 v))
+          (rsfrg-r-test-check (equal? (nth 4 c) (nth 4 v))
                           (string-append "error line mismatch for: "
                                          (write-to-string text)))
-          (v2r-test-check (equal? (nth 5 c) (nth 5 v))
+          (rsfrg-r-test-check (equal? (nth 5 c) (nth 5 v))
                           (string-append "error column mismatch for: "
                                          (write-to-string text)))))))
 
@@ -117,52 +117,52 @@
     "1.2.3"
     "-a"))
 
-(define (v2r-run-cases items)
+(define (rsfrg-r-run-cases items)
   (if (null? items)
       #t
       (begin
-        (v2r-diff-case (car items))
-        (v2r-run-cases (cdr items)))))
-(v2r-run-cases reader-cases)
+        (rsfrg-r-diff-case (car items))
+        (rsfrg-r-run-cases (cdr items)))))
+(rsfrg-r-run-cases reader-cases)
 
 ; Single-expression reader parity with C read-data.
-(define (v2r-diff-one-case text)
+(define (rsfrg-r-diff-one-case text)
   (let ((c (try-eval (list 'read-data text)))
-        (v (v2r-read-one-result text)))
+        (v (rsfrg-r-read-one-result text)))
     (if (nth 0 c)
         (begin
-          (v2r-test-check (nth 0 v)
+          (rsfrg-r-test-check (nth 0 v)
                           (string-append "REAL read-one rejected valid input: "
                                          (write-to-string text)))
-          (v2r-test-check
+          (rsfrg-r-test-check
             (equal? (write-data (nth 1 c))
-                    (write-data (v2->datum (nth 1 v))))
+                    (write-data (rsfrg->datum (nth 1 v))))
             (string-append "REAL read-one datum mismatch for: "
                            (write-to-string text)
                            " C=" (write-data (nth 1 c))
-                           " V=" (write-data (v2->datum (nth 1 v)))))
+                           " V=" (write-data (rsfrg->datum (nth 1 v)))))
           (if (not (null? (nth 1 c)))
-              (v2r-test-check
+              (rsfrg-r-test-check
                 (equal? (value-location (nth 1 c))
-                        (v2-node-location (nth 1 v)))
+                        (rsfrg-node-location (nth 1 v)))
                 (string-append "REAL read-one location mismatch for: "
                                (write-to-string text)))))
         (begin
-          (v2r-test-check (not (nth 0 v))
+          (rsfrg-r-test-check (not (nth 0 v))
                           (string-append "REAL read-one accepted invalid input: "
                                          (write-to-string text)))
-          (v2r-test-check (equal? (nth 1 c) (nth 1 v))
+          (rsfrg-r-test-check (equal? (nth 1 c) (nth 1 v))
                           (string-append "read-one error message mismatch for: "
                                          (write-to-string text)
                                          " C=" (nth 1 c) " V=" (nth 1 v)))
-          (v2r-test-check (equal? (nth 2 c) (nth 2 v))
+          (rsfrg-r-test-check (equal? (nth 2 c) (nth 2 v))
                           "read-one error kind mismatch")
-          (v2r-test-check (equal? (nth 3 c) (nth 3 v))
+          (rsfrg-r-test-check (equal? (nth 3 c) (nth 3 v))
                           "read-one error file mismatch")
-          (v2r-test-check (equal? (nth 4 c) (nth 4 v))
+          (rsfrg-r-test-check (equal? (nth 4 c) (nth 4 v))
                           (string-append "read-one error line mismatch for: "
                                          (write-to-string text)))
-          (v2r-test-check (equal? (nth 5 c) (nth 5 v))
+          (rsfrg-r-test-check (equal? (nth 5 c) (nth 5 v))
                           (string-append "read-one error column mismatch for: "
                                          (write-to-string text)))))))
 
@@ -183,30 +183,30 @@
     "\"unterminated"
     "1abc"))
 
-(define (v2r-run-one-cases items)
+(define (rsfrg-r-run-one-cases items)
   (if (null? items)
       #t
       (begin
-        (v2r-diff-one-case (car items))
-        (v2r-run-one-cases (cdr items)))))
-(v2r-run-one-cases one-cases)
-(v2r-test-check
-  (equal? (write-data (v2r-read-one-data "(+ 1 2)")) "(+ 1 2)")
-  "v2r-read-one-data did not return the parsed datum")
+        (rsfrg-r-diff-one-case (car items))
+        (rsfrg-r-run-one-cases (cdr items)))))
+(rsfrg-r-run-one-cases one-cases)
+(rsfrg-r-test-check
+  (equal? (write-data (rsfrg-r-read-one-data "(+ 1 2)")) "(+ 1 2)")
+  "rsfrg-r-read-one-data did not return the parsed datum")
 
-(define (v2r-diff-file path)
+(define (rsfrg-r-diff-file path)
   (let ((text (file-read path))
-        (v (v2r-read-file-result path)))
-    (v2r-test-check (nth 0 v)
+        (v (rsfrg-r-read-file-result path)))
+    (rsfrg-r-test-check (nth 0 v)
                     (string-append "REAL reader rejected file: " path))
     (let ((c (read-all text)))
-      (v2r-test-check
+      (rsfrg-r-test-check
         (equal? (write-data c)
-                (write-data (map v2->datum (nth 1 v))))
+                (write-data (map rsfrg->datum (nth 1 v))))
         (string-append "REAL reader file mismatch: " path)))))
 
-(v2r-diff-file "compiler/real_build.real")
-(v2r-diff-file "examples/lib/prelude.real")
-(v2r-diff-file "examples/lib/real_macros.real")
+(rsfrg-r-diff-file "compiler/real_build.real")
+(rsfrg-r-diff-file "examples/lib/prelude.real")
+(rsfrg-r-diff-file "examples/lib/real_macros.real")
 
 (define (update) nil)

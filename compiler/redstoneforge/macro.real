@@ -1,180 +1,180 @@
-; REAL compiler v2 syntax-rules macro expansion.
+; REAL compiler rsfrg syntax-rules macro expansion.
 ;
 ; Operates on datum trees extracted from spanned syntax nodes. Expander wraps
 ; the resulting datum back into syntax nodes at the macro call site.
 ; Supports flat ellipsis patterns/templates, literals, multiple rules and
 ; basic hygiene by fresh renaming of template-introduced lambda/let binders.
 
-(define (v2-macro-fail message source file)
-  (throw 'v2-expand-error
+(define (rsfrg-macro-fail message source file)
+  (throw 'rsfrg-expand-error
          (list message
-               (v2-node-line source)
-               (v2-node-column source)
-               (v2-node-start source)
+               (rsfrg-node-line source)
+               (rsfrg-node-column source)
+               (rsfrg-node-start source)
                file)))
 
-(define (v2-macro-take items count)
+(define (rsfrg-macro-take items count)
   (if (or (<= count 0) (null? items))
       nil
-      (cons (car items) (v2-macro-take (cdr items) (- count 1)))))
+      (cons (car items) (rsfrg-macro-take (cdr items) (- count 1)))))
 
-(define (v2-macro-drop items count)
+(define (rsfrg-macro-drop items count)
   (if (or (<= count 0) (null? items))
       items
-      (v2-macro-drop (cdr items) (- count 1))))
+      (rsfrg-macro-drop (cdr items) (- count 1))))
 
-(define (v2-macro-length items)
-  (if (null? items) 0 (+ 1 (v2-macro-length (cdr items)))))
+(define (rsfrg-macro-length items)
+  (if (null? items) 0 (+ 1 (rsfrg-macro-length (cdr items)))))
 
-(define (v2-macro-proper-list? value)
+(define (rsfrg-macro-proper-list? value)
   (cond
     ((null? value) #t)
-    ((pair? value) (v2-macro-proper-list? (cdr value)))
+    ((pair? value) (rsfrg-macro-proper-list? (cdr value)))
     (else #f)))
 
-(define (v2-macro-member? item items)
+(define (rsfrg-macro-member? item items)
   (cond
     ((null? items) #f)
     ((equal? item (car items)) #t)
-    (else (v2-macro-member? item (cdr items)))))
+    (else (rsfrg-macro-member? item (cdr items)))))
 
-(define (v2-macro-unique-append left right)
+(define (rsfrg-macro-unique-append left right)
   (cond
     ((null? left) right)
-    ((v2-macro-member? (car left) right)
-     (v2-macro-unique-append (cdr left) right))
+    ((rsfrg-macro-member? (car left) right)
+     (rsfrg-macro-unique-append (cdr left) right))
     (else
-     (cons (car left) (v2-macro-unique-append (cdr left) right)))))
+     (cons (car left) (rsfrg-macro-unique-append (cdr left) right)))))
 
-(define (v2-macro-literal? symbol literals)
-  (v2-macro-member? symbol literals))
+(define (rsfrg-macro-literal? symbol literals)
+  (rsfrg-macro-member? symbol literals))
 
 ; ---------------------------------------------------------- macro collection
 
-(define (v2-macro-node-list-items node file)
-  (if (not (v2-node-list? node))
-      (v2-macro-fail "syntax-rules form must be a list" node file)
-      (let ((data (v2-node-data node)))
+(define (rsfrg-macro-node-list-items node file)
+  (if (not (rsfrg-node-list? node))
+      (rsfrg-macro-fail "syntax-rules form must be a list" node file)
+      (let ((data (rsfrg-node-data node)))
         (if (null? (cdr data))
             (car data)
-            (v2-macro-fail "syntax-rules form must be a proper list" node file)))))
+            (rsfrg-macro-fail "syntax-rules form must be a proper list" node file)))))
 
-(define (v2-macro-symbol-items items file)
+(define (rsfrg-macro-symbol-items items file)
   (cond
     ((null? items) nil)
-    ((not (and (v2-node-atom? (car items))
-               (symbol? (v2-node-data (car items)))))
-     (v2-macro-fail "syntax-rules literal must be a symbol" (car items) file))
+    ((not (and (rsfrg-node-atom? (car items))
+               (symbol? (rsfrg-node-data (car items)))))
+     (rsfrg-macro-fail "syntax-rules literal must be a symbol" (car items) file))
     (else
-     (cons (v2-node-data (car items))
-           (v2-macro-symbol-items (cdr items) file)))))
+     (cons (rsfrg-node-data (car items))
+           (rsfrg-macro-symbol-items (cdr items) file)))))
 
-(define (v2-macro-parse-rules rule-nodes file)
+(define (rsfrg-macro-parse-rules rule-nodes file)
   (if (null? rule-nodes)
       nil
       (let ((rule-node (car rule-nodes)))
-        (let ((items (v2-macro-node-list-items rule-node file)))
+        (let ((items (rsfrg-macro-node-list-items rule-node file)))
           (if (not (= (length items) 2))
-              (v2-macro-fail "syntax-rules rule must be (pattern template)"
+              (rsfrg-macro-fail "syntax-rules rule must be (pattern template)"
                              rule-node file)
-              (cons (list (v2->datum (car items))
-                          (v2->datum (nth 1 items)))
-                    (v2-macro-parse-rules (cdr rule-nodes) file)))))))
+              (cons (list (rsfrg->datum (car items))
+                          (rsfrg->datum (nth 1 items)))
+                    (rsfrg-macro-parse-rules (cdr rule-nodes) file)))))))
 
-(define (v2-macro-parse-definition node items file)
+(define (rsfrg-macro-parse-definition node items file)
   (if (not (= (length items) 3))
-      (v2-macro-fail "define-syntax expects name and syntax-rules form"
+      (rsfrg-macro-fail "define-syntax expects name and syntax-rules form"
                      node file)
-      (if (not (and (v2-node-atom? (nth 1 items))
-                    (symbol? (v2-node-data (nth 1 items)))))
-          (v2-macro-fail "define-syntax name must be a symbol" node file)
-          (let* ((name (v2-node-data (nth 1 items)))
+      (if (not (and (rsfrg-node-atom? (nth 1 items))
+                    (symbol? (rsfrg-node-data (nth 1 items)))))
+          (rsfrg-macro-fail "define-syntax name must be a symbol" node file)
+          (let* ((name (rsfrg-node-data (nth 1 items)))
                  (spec-node (nth 2 items))
-                 (spec-items (v2-macro-node-list-items spec-node file)))
+                 (spec-items (rsfrg-macro-node-list-items spec-node file)))
             (if (null? spec-items)
-                (v2-macro-fail "syntax-rules form is empty" spec-node file)
-                (if (not (and (v2-node-atom? (car spec-items))
-                              (symbol? (v2-node-data (car spec-items)))
-                              (equal? (v2-node-data (car spec-items))
+                (rsfrg-macro-fail "syntax-rules form is empty" spec-node file)
+                (if (not (and (rsfrg-node-atom? (car spec-items))
+                              (symbol? (rsfrg-node-data (car spec-items)))
+                              (equal? (rsfrg-node-data (car spec-items))
                                       'syntax-rules)))
-                    (v2-macro-fail
+                    (rsfrg-macro-fail
                       "define-syntax currently supports syntax-rules only"
                       spec-node file)
                     (if (< (length spec-items) 2)
-                        (v2-macro-fail
+                        (rsfrg-macro-fail
                           "syntax-rules expects a literal list" spec-node file)
                         (let* ((literals-node (nth 1 spec-items))
-                               (literals (v2-macro-symbol-items
-                                           (v2-macro-node-list-items
+                               (literals (rsfrg-macro-symbol-items
+                                           (rsfrg-macro-node-list-items
                                              literals-node file)
                                            file))
-                               (rules (v2-macro-parse-rules
+                               (rules (rsfrg-macro-parse-rules
                                         (cdr (cdr spec-items)) file)))
                           (if (null? rules)
-                              (v2-macro-fail
+                              (rsfrg-macro-fail
                                 "syntax-rules requires at least one rule"
                                 spec-node file)
                               (list 'syntax name literals rules))))))))))
 
-(define (v2-macro-collect-top-loop nodes file macros kept-reversed)
+(define (rsfrg-macro-collect-top-loop nodes file macros kept-reversed)
   (if (null? nodes)
       (list macros (reverse kept-reversed))
       (let ((node (car nodes)))
-        (if (and (v2-node-list? node)
-                 (let ((items (v2-macro-node-list-items node file)))
+        (if (and (rsfrg-node-list? node)
+                 (let ((items (rsfrg-macro-node-list-items node file)))
                    (and (pair? items)
-                        (v2-node-atom? (car items))
-                        (symbol? (v2-node-data (car items)))
-                        (equal? (v2-node-data (car items)) 'define-syntax))))
-            (let* ((items (v2-macro-node-list-items node file))
-                   (definition (v2-macro-parse-definition node items file))
+                        (rsfrg-node-atom? (car items))
+                        (symbol? (rsfrg-node-data (car items)))
+                        (equal? (rsfrg-node-data (car items)) 'define-syntax))))
+            (let* ((items (rsfrg-macro-node-list-items node file))
+                   (definition (rsfrg-macro-parse-definition node items file))
                    (name (nth 1 definition)))
-              (if (not (null? (v2-macro-find name macros)))
-                  (v2-macro-fail
+              (if (not (null? (rsfrg-macro-find name macros)))
+                  (rsfrg-macro-fail
                     (string-append "duplicate macro: "
                                    (write-to-string name))
                     node file)
-                  (v2-macro-collect-top-loop
+                  (rsfrg-macro-collect-top-loop
                     (cdr nodes) file
                     (append macros (list definition))
                     kept-reversed)))
-            (v2-macro-collect-top-loop
+            (rsfrg-macro-collect-top-loop
               (cdr nodes) file macros (cons node kept-reversed))))))
 
-(define (v2-macro-collect-top nodes file)
-  (v2-macro-collect-top-loop nodes file nil nil))
+(define (rsfrg-macro-collect-top nodes file)
+  (rsfrg-macro-collect-top-loop nodes file nil nil))
 
-(define (v2-macro-find name macros)
+(define (rsfrg-macro-find name macros)
   (cond
     ((null? macros) nil)
     ((and (equal? (nth 0 (car macros)) 'syntax)
           (equal? (nth 1 (car macros)) name))
      (car macros))
-    (else (v2-macro-find name (cdr macros)))))
+    (else (rsfrg-macro-find name (cdr macros)))))
 
 ; ---------------------------------------------------------- pattern matching
 
-(define (v2-macro-formals pattern literals)
+(define (rsfrg-macro-formals pattern literals)
   (cond
     ((symbol? pattern)
      (if (or (equal? pattern '_) (equal? pattern '...)
-             (v2-macro-literal? pattern literals))
+             (rsfrg-macro-literal? pattern literals))
          nil
          (list pattern)))
     ((pair? pattern)
-     (v2-macro-unique-append
-       (v2-macro-formals (car pattern) literals)
-       (v2-macro-formals (cdr pattern) literals)))
+     (rsfrg-macro-unique-append
+       (rsfrg-macro-formals (car pattern) literals)
+       (rsfrg-macro-formals (cdr pattern) literals)))
     (else nil)))
 
-(define (v2-macro-binding-find name bindings)
+(define (rsfrg-macro-binding-find name bindings)
   (cond
     ((null? bindings) nil)
     ((equal? name (nth 0 (car bindings))) (car bindings))
-    (else (v2-macro-binding-find name (cdr bindings)))))
+    (else (rsfrg-macro-binding-find name (cdr bindings)))))
 
-(define (v2-macro-bind-var name value bindings)
-  (let ((existing (v2-macro-binding-find name bindings)))
+(define (rsfrg-macro-bind-var name value bindings)
+  (let ((existing (rsfrg-macro-binding-find name bindings)))
     (if (null? existing)
         (list (cons (list name value #f) bindings))
         (if (and (not (nth 2 existing))
@@ -182,35 +182,35 @@
             (list bindings)
             #f))))
 
-(define (v2-macro-ellipsis-index items index)
+(define (rsfrg-macro-ellipsis-index items index)
   (cond
     ((not (pair? items)) #f)
     ((and (symbol? (car items)) (equal? (car items) '...))
      (if (= index 0) #f index))
-    (else (v2-macro-ellipsis-index (cdr items) (+ index 1)))))
+    (else (rsfrg-macro-ellipsis-index (cdr items) (+ index 1)))))
 
-(define (v2-macro-match-fixed patterns forms literals bindings)
+(define (rsfrg-macro-match-fixed patterns forms literals bindings)
   (cond
     ((null? patterns)
      (if (null? forms) (list bindings) #f))
     ((null? forms) #f)
     (else
-     (let ((matched (v2-macro-match (car patterns) (car forms)
+     (let ((matched (rsfrg-macro-match (car patterns) (car forms)
                                     literals bindings)))
        (if (not matched)
            #f
-           (v2-macro-match-fixed (cdr patterns) (cdr forms)
+           (rsfrg-macro-match-fixed (cdr patterns) (cdr forms)
                                  literals (nth 0 matched)))))))
 
-(define (v2-macro-add-repeat-bindings vars bindings)
+(define (rsfrg-macro-add-repeat-bindings vars bindings)
   (cond
     ((null? vars) bindings)
-    ((not (null? (v2-macro-binding-find (car vars) bindings))) #f)
+    ((not (null? (rsfrg-macro-binding-find (car vars) bindings))) #f)
     (else
-     (v2-macro-add-repeat-bindings
+     (rsfrg-macro-add-repeat-bindings
        (cdr vars) (cons (list (car vars) nil #t) bindings)))))
 
-(define (v2-macro-update-repeat-binding var value bindings)
+(define (rsfrg-macro-update-repeat-binding var value bindings)
   (cond
     ((null? bindings) #f)
     ((equal? var (nth 0 (car bindings)))
@@ -219,332 +219,332 @@
                  #t)
            (cdr bindings)))
     (else
-     (let ((rest (v2-macro-update-repeat-binding
+     (let ((rest (rsfrg-macro-update-repeat-binding
                    var value (cdr bindings))))
        (if (not rest)
            #f
            (cons (car bindings) rest))))))
 
-(define (v2-macro-match-repeated pattern forms literals vars bindings)
+(define (rsfrg-macro-match-repeated pattern forms literals vars bindings)
   (cond
     ((null? forms) (list bindings))
     (else
-     (let ((matched (v2-macro-match pattern (car forms) literals nil)))
+     (let ((matched (rsfrg-macro-match pattern (car forms) literals nil)))
        (if (not matched)
            #f
            (let ((local (nth 0 matched)))
              (let ((updated
-                     (v2-macro-append-repeat-values vars local bindings)))
+                     (rsfrg-macro-append-repeat-values vars local bindings)))
                (if (not updated)
                    #f
-                   (v2-macro-match-repeated
+                   (rsfrg-macro-match-repeated
                      pattern (cdr forms) literals vars updated)))))))))
 
-(define (v2-macro-append-repeat-values vars local bindings)
+(define (rsfrg-macro-append-repeat-values vars local bindings)
   (cond
     ((null? vars) bindings)
     (else
-     (let ((local-entry (v2-macro-binding-find (car vars) local)))
+     (let ((local-entry (rsfrg-macro-binding-find (car vars) local)))
        (if (null? local-entry)
            #f
            (let ((updated
-                   (v2-macro-update-repeat-binding
+                   (rsfrg-macro-update-repeat-binding
                      (car vars) (nth 1 local-entry) bindings)))
              (if (not updated)
                  #f
-                 (v2-macro-append-repeat-values
+                 (rsfrg-macro-append-repeat-values
                    (cdr vars) local updated))))))))
 
-(define (v2-macro-match-ellipsis pattern form literals bindings ellipsis)
-  (if (not (v2-macro-proper-list? form))
+(define (rsfrg-macro-match-ellipsis pattern form literals bindings ellipsis)
+  (if (not (rsfrg-macro-proper-list? form))
       #f
       (let* ((prefix-count (- ellipsis 1))
-             (prefix-pattern (v2-macro-take pattern prefix-count))
+             (prefix-pattern (rsfrg-macro-take pattern prefix-count))
              (repeated-pattern (nth prefix-count pattern))
-             (suffix-pattern (v2-macro-drop pattern (+ ellipsis 1)))
-             (suffix-count (v2-macro-length suffix-pattern))
-             (form-length (v2-macro-length form)))
+             (suffix-pattern (rsfrg-macro-drop pattern (+ ellipsis 1)))
+             (suffix-count (rsfrg-macro-length suffix-pattern))
+             (form-length (rsfrg-macro-length form)))
         (if (< form-length (+ prefix-count suffix-count))
             #f
-            (let* ((prefix-form (v2-macro-take form prefix-count))
-                   (suffix-form (v2-macro-drop form (- form-length suffix-count)))
+            (let* ((prefix-form (rsfrg-macro-take form prefix-count))
+                   (suffix-form (rsfrg-macro-drop form (- form-length suffix-count)))
                    (repeated-count (- form-length prefix-count suffix-count))
-                   (repeated-form (v2-macro-take
-                                    (v2-macro-drop form prefix-count)
+                   (repeated-form (rsfrg-macro-take
+                                    (rsfrg-macro-drop form prefix-count)
                                     repeated-count))
                    (prefix-matched
-                     (v2-macro-match-fixed prefix-pattern prefix-form
+                     (rsfrg-macro-match-fixed prefix-pattern prefix-form
                                            literals bindings)))
               (if (not prefix-matched)
                   #f
-                  (let* ((vars (v2-macro-formals repeated-pattern literals))
+                  (let* ((vars (rsfrg-macro-formals repeated-pattern literals))
                          (with-empty
-                           (v2-macro-add-repeat-bindings
+                           (rsfrg-macro-add-repeat-bindings
                              vars (nth 0 prefix-matched))))
                     (if (not with-empty)
                         #f
                         (let ((repeat-matched
-                                (v2-macro-match-repeated
+                                (rsfrg-macro-match-repeated
                                   repeated-pattern repeated-form
                                   literals vars with-empty)))
                           (if (not repeat-matched)
                               #f
-                              (v2-macro-match-fixed
+                              (rsfrg-macro-match-fixed
                                 suffix-pattern suffix-form literals
                                 (nth 0 repeat-matched))))))))))))
 
-(define (v2-macro-match pattern form literals bindings)
+(define (rsfrg-macro-match pattern form literals bindings)
   (cond
     ((symbol? pattern)
      (cond
        ((equal? pattern '_) (list bindings))
        ((equal? pattern '...) #f)
-       ((v2-macro-literal? pattern literals)
+       ((rsfrg-macro-literal? pattern literals)
         (if (and (symbol? form) (equal? pattern form))
             (list bindings)
             #f))
-       (else (v2-macro-bind-var pattern form bindings))))
+       (else (rsfrg-macro-bind-var pattern form bindings))))
     ((null? pattern)
      (if (null? form) (list bindings) #f))
     ((pair? pattern)
-     (if (v2-macro-proper-list? pattern)
-         (let ((ellipsis (v2-macro-ellipsis-index pattern 0)))
+     (if (rsfrg-macro-proper-list? pattern)
+         (let ((ellipsis (rsfrg-macro-ellipsis-index pattern 0)))
            (if ellipsis
-               (v2-macro-match-ellipsis pattern form literals bindings ellipsis)
-               (v2-macro-match-fixed pattern form literals bindings)))
+               (rsfrg-macro-match-ellipsis pattern form literals bindings ellipsis)
+               (rsfrg-macro-match-fixed pattern form literals bindings)))
          (if (not (pair? form))
              #f
-             (let ((matched (v2-macro-match (car pattern) (car form)
+             (let ((matched (rsfrg-macro-match (car pattern) (car form)
                                             literals bindings)))
                (if (not matched)
                    #f
-                   (v2-macro-match (cdr pattern) (cdr form)
+                   (rsfrg-macro-match (cdr pattern) (cdr form)
                                    literals (nth 0 matched)))))))
     (else
      (if (equal? pattern form) (list bindings) #f))))
 
 ; ----------------------------------------------------------- template expansion
 
-(define (v2-macro-rename-find name renames)
+(define (rsfrg-macro-rename-find name renames)
   (cond
     ((null? renames) nil)
     ((equal? name (nth 0 (car renames))) (nth 1 (car renames)))
-    (else (v2-macro-rename-find name (cdr renames)))))
+    (else (rsfrg-macro-rename-find name (cdr renames)))))
 
-(define (v2-macro-repeat-vars-in template bindings acc)
+(define (rsfrg-macro-repeat-vars-in template bindings acc)
   (cond
     ((symbol? template)
-     (let ((entry (v2-macro-binding-find template bindings)))
+     (let ((entry (rsfrg-macro-binding-find template bindings)))
        (if (and (not (null? entry))
                 (nth 2 entry)
-                (not (v2-macro-member? template acc)))
+                (not (rsfrg-macro-member? template acc)))
            (cons template acc)
            acc)))
     ((pair? template)
-     (v2-macro-repeat-vars-in
+     (rsfrg-macro-repeat-vars-in
        (cdr template) bindings
-       (v2-macro-repeat-vars-in (car template) bindings acc)))
+       (rsfrg-macro-repeat-vars-in (car template) bindings acc)))
     (else acc)))
 
-(define (v2-macro-check-repeat-lengths vars bindings expected source file)
+(define (rsfrg-macro-check-repeat-lengths vars bindings expected source file)
   (cond
     ((null? vars) #t)
     (else
-     (let ((entry (v2-macro-binding-find (car vars) bindings)))
+     (let ((entry (rsfrg-macro-binding-find (car vars) bindings)))
        (if (or (null? entry)
                (not (nth 2 entry))
                (not (= (length (nth 1 entry)) expected)))
-           (v2-macro-fail
+           (rsfrg-macro-fail
              "syntax-rules repeated variables have different lengths"
              source file)
-           (v2-macro-check-repeat-lengths
+           (rsfrg-macro-check-repeat-lengths
              (cdr vars) bindings expected source file))))))
 
-(define (v2-macro-iteration-bindings bindings vars index)
+(define (rsfrg-macro-iteration-bindings bindings vars index)
   (cond
     ((null? bindings) nil)
     (else
      (let ((entry (car bindings)))
        (if (and (nth 2 entry)
-                (v2-macro-member? (nth 0 entry) vars))
+                (rsfrg-macro-member? (nth 0 entry) vars))
            (cons (list (nth 0 entry)
                        (nth index (nth 1 entry))
                        #f)
-                 (v2-macro-iteration-bindings
+                 (rsfrg-macro-iteration-bindings
                    (cdr bindings) vars index))
            (cons entry
-                 (v2-macro-iteration-bindings
+                 (rsfrg-macro-iteration-bindings
                    (cdr bindings) vars index)))))))
 
-(define (v2-macro-rename-binder name bindings renames source file)
+(define (rsfrg-macro-rename-binder name bindings renames source file)
   (if (not (symbol? name))
-      (v2-macro-fail "template binder must be a symbol" source file)
-      (let ((entry (v2-macro-binding-find name bindings)))
+      (rsfrg-macro-fail "template binder must be a symbol" source file)
+      (let ((entry (rsfrg-macro-binding-find name bindings)))
         (if (not (null? entry))
             (if (nth 2 entry)
-                (v2-macro-fail
+                (rsfrg-macro-fail
                   "repeated pattern variable in binder position" source file)
                 (list (nth 1 entry) renames))
-            (let ((fresh (gensym "v2_macro_")))
+            (let ((fresh (gensym "rsfrg_macro_")))
               (list fresh (cons (list name fresh) renames)))))))
 
-(define (v2-macro-instantiate-lambda template bindings renames source file)
+(define (rsfrg-macro-instantiate-lambda template bindings renames source file)
   (let ((params-template (nth 1 template))
         (body (cdr (cdr template))))
     (if (symbol? params-template)
-        (let ((params (v2-macro-instantiate
+        (let ((params (rsfrg-macro-instantiate
                         params-template bindings renames source file)))
-          (if (not (v2-macro-proper-list? params))
-              (v2-macro-fail "template lambda parameters must be a list"
+          (if (not (rsfrg-macro-proper-list? params))
+              (rsfrg-macro-fail "template lambda parameters must be a list"
                              source file)
               (cons 'lambda
                     (cons params
-                          (v2-macro-instantiate-list-items
+                          (rsfrg-macro-instantiate-list-items
                             body bindings renames source file)))))
-        (if (not (v2-macro-proper-list? params-template))
-            (v2-macro-fail "template lambda parameters must be a list"
+        (if (not (rsfrg-macro-proper-list? params-template))
+            (rsfrg-macro-fail "template lambda parameters must be a list"
                            source file)
-            (let ((renamed (v2-macro-rename-params
+            (let ((renamed (rsfrg-macro-rename-params
                              params-template bindings renames source file)))
               (cons 'lambda
                     (cons (nth 0 renamed)
-                          (v2-macro-instantiate-list-items
+                          (rsfrg-macro-instantiate-list-items
                             body bindings (nth 1 renamed) source file))))))))
 
-(define (v2-macro-rename-params params bindings renames source file)
-  (v2-macro-rename-params-loop params bindings renames nil source file))
+(define (rsfrg-macro-rename-params params bindings renames source file)
+  (rsfrg-macro-rename-params-loop params bindings renames nil source file))
 
-(define (v2-macro-rename-params-loop params bindings renames acc source file)
+(define (rsfrg-macro-rename-params-loop params bindings renames acc source file)
   (if (null? params)
       (list (reverse acc) renames)
-      (let ((renamed (v2-macro-rename-binder
+      (let ((renamed (rsfrg-macro-rename-binder
                        (car params) bindings renames source file)))
-        (v2-macro-rename-params-loop
+        (rsfrg-macro-rename-params-loop
           (cdr params) bindings (nth 1 renamed)
           (cons (nth 0 renamed) acc) source file))))
 
-(define (v2-macro-check-let-binding binding source file)
-  (if (not (v2-macro-proper-list? binding))
-      (v2-macro-fail "template let binding must be a list" source file)
+(define (rsfrg-macro-check-let-binding binding source file)
+  (if (not (rsfrg-macro-proper-list? binding))
+      (rsfrg-macro-fail "template let binding must be a list" source file)
       (if (not (= (length binding) 2))
-          (v2-macro-fail "template let binding must be (name value)" source file)
+          (rsfrg-macro-fail "template let binding must be (name value)" source file)
           binding)))
 
-(define (v2-macro-instantiate-let-bindings-loop
+(define (rsfrg-macro-instantiate-let-bindings-loop
          bindings env-bindings renames outer-renames acc source file kind)
   (if (null? bindings)
       (list (reverse acc) renames)
-      (let* ((binding (v2-macro-check-let-binding (car bindings) source file))
+      (let* ((binding (rsfrg-macro-check-let-binding (car bindings) source file))
              (name-template (car binding))
              (value-template (nth 1 binding))
              (value-renames (if (equal? kind 'let*) renames outer-renames))
-             (value (v2-macro-instantiate
+             (value (rsfrg-macro-instantiate
                       value-template env-bindings value-renames source file))
-             (renamed (v2-macro-rename-binder
+             (renamed (rsfrg-macro-rename-binder
                         name-template env-bindings renames source file)))
-        (v2-macro-instantiate-let-bindings-loop
+        (rsfrg-macro-instantiate-let-bindings-loop
           (cdr bindings) env-bindings (nth 1 renamed) outer-renames
           (cons (list (nth 0 renamed) value) acc) source file kind))))
 
-(define (v2-macro-instantiate-let template bindings renames source file kind)
+(define (rsfrg-macro-instantiate-let template bindings renames source file kind)
   (let ((binding-templates (nth 1 template))
         (body (cdr (cdr template))))
-    (if (not (v2-macro-proper-list? binding-templates))
-        (v2-macro-fail "template let bindings must be a list" source file)
+    (if (not (rsfrg-macro-proper-list? binding-templates))
+        (rsfrg-macro-fail "template let bindings must be a list" source file)
         (let ((built
-                (v2-macro-instantiate-let-bindings-loop
+                (rsfrg-macro-instantiate-let-bindings-loop
                   binding-templates bindings renames renames nil source file kind)))
           (cons kind
                 (cons (nth 0 built)
-                      (v2-macro-instantiate-list-items
+                      (rsfrg-macro-instantiate-list-items
                         body bindings (nth 1 built) source file)))))))
 
-(define (v2-macro-letrec-names-loop bindings env-bindings renames acc source file)
+(define (rsfrg-macro-letrec-names-loop bindings env-bindings renames acc source file)
   (if (null? bindings)
       (list (reverse acc) renames)
-      (let* ((binding (v2-macro-check-let-binding (car bindings) source file))
+      (let* ((binding (rsfrg-macro-check-let-binding (car bindings) source file))
              (name-template (car binding))
-             (renamed (v2-macro-rename-binder
+             (renamed (rsfrg-macro-rename-binder
                         name-template env-bindings renames source file)))
-        (v2-macro-letrec-names-loop
+        (rsfrg-macro-letrec-names-loop
           (cdr bindings) env-bindings (nth 1 renamed)
           (cons (nth 0 renamed) acc) source file))))
 
-(define (v2-macro-letrec-inits-loop bindings names env-bindings inner-renames
+(define (rsfrg-macro-letrec-inits-loop bindings names env-bindings inner-renames
                                     source file acc)
   (if (null? bindings)
       (reverse acc)
-      (let ((binding (v2-macro-check-let-binding (car bindings) source file))
+      (let ((binding (rsfrg-macro-check-let-binding (car bindings) source file))
             (name (car names)))
-        (v2-macro-letrec-inits-loop
+        (rsfrg-macro-letrec-inits-loop
           (cdr bindings) (cdr names) env-bindings inner-renames source file
           (cons (list name
-                      (v2-macro-instantiate
+                      (rsfrg-macro-instantiate
                         (nth 1 binding) env-bindings inner-renames source file))
                 acc)))))
 
-(define (v2-macro-instantiate-letrec template bindings renames source file)
+(define (rsfrg-macro-instantiate-letrec template bindings renames source file)
   (let ((binding-templates (nth 1 template))
         (body (cdr (cdr template))))
-    (if (not (v2-macro-proper-list? binding-templates))
-        (v2-macro-fail "template letrec bindings must be a list" source file)
-        (let* ((named (v2-macro-letrec-names-loop
+    (if (not (rsfrg-macro-proper-list? binding-templates))
+        (rsfrg-macro-fail "template letrec bindings must be a list" source file)
+        (let* ((named (rsfrg-macro-letrec-names-loop
                         binding-templates bindings renames nil source file))
                (inner-renames (nth 1 named))
-               (new-bindings (v2-macro-letrec-inits-loop
+               (new-bindings (rsfrg-macro-letrec-inits-loop
                                binding-templates (nth 0 named)
                                bindings inner-renames source file nil)))
           (cons 'letrec
                 (cons new-bindings
-                      (v2-macro-instantiate-list-items
+                      (rsfrg-macro-instantiate-list-items
                         body bindings inner-renames source file)))))))
 
-(define (v2-macro-instantiate template bindings renames source file)
+(define (rsfrg-macro-instantiate template bindings renames source file)
   (cond
     ((symbol? template)
-     (let ((entry (v2-macro-binding-find template bindings)))
+     (let ((entry (rsfrg-macro-binding-find template bindings)))
        (if (not (null? entry))
            (if (nth 2 entry)
-               (v2-macro-fail
+               (rsfrg-macro-fail
                  "syntax-rules repeated variable outside ellipsis"
                  source file)
                (nth 1 entry))
-           (let ((renamed (v2-macro-rename-find template renames)))
+           (let ((renamed (rsfrg-macro-rename-find template renames)))
              (if (not (null? renamed)) renamed template)))))
     ((pair? template)
-     (if (v2-macro-proper-list? template)
+     (if (rsfrg-macro-proper-list? template)
          (let ((head (car template)))
            (cond
              ((and (symbol? head) (equal? head 'lambda)
                    (>= (length template) 3))
-              (v2-macro-instantiate-lambda
+              (rsfrg-macro-instantiate-lambda
                 template bindings renames source file))
              ((and (symbol? head)
                    (or (equal? head 'let) (equal? head 'let*))
                    (>= (length template) 3))
-              (v2-macro-instantiate-let
+              (rsfrg-macro-instantiate-let
                 template bindings renames source file head))
              ((and (symbol? head) (equal? head 'letrec)
                    (>= (length template) 3))
-              (v2-macro-instantiate-letrec
+              (rsfrg-macro-instantiate-letrec
                 template bindings renames source file))
              (else
-              (v2-macro-instantiate-list-items
+              (rsfrg-macro-instantiate-list-items
                 template bindings renames source file))))
-         (cons (v2-macro-instantiate (car template) bindings renames source file)
-               (v2-macro-instantiate (cdr template) bindings renames source file))))
+         (cons (rsfrg-macro-instantiate (car template) bindings renames source file)
+               (rsfrg-macro-instantiate (cdr template) bindings renames source file))))
     (else template)))
 
-(define (v2-macro-instantiate-repeat-loop
+(define (rsfrg-macro-instantiate-repeat-loop
          item bindings vars renames count index source file)
   (if (>= index count)
       nil
-      (let ((b2 (v2-macro-iteration-bindings bindings vars index)))
-        (cons (v2-macro-instantiate item b2 renames source file)
-              (v2-macro-instantiate-repeat-loop
+      (let ((b2 (rsfrg-macro-iteration-bindings bindings vars index)))
+        (cons (rsfrg-macro-instantiate item b2 renames source file)
+              (rsfrg-macro-instantiate-repeat-loop
                 item bindings vars renames count (+ index 1) source file)))))
 
-(define (v2-macro-instantiate-list-items items bindings renames source file)
+(define (rsfrg-macro-instantiate-list-items items bindings renames source file)
   (cond
     ((null? items) nil)
     ((and (pair? (cdr items))
@@ -552,42 +552,42 @@
           (equal? (nth 1 items) '...))
      (let* ((item (car items))
             (rest (cdr (cdr items)))
-            (vars (v2-macro-repeat-vars-in item bindings nil)))
+            (vars (rsfrg-macro-repeat-vars-in item bindings nil)))
        (if (null? vars)
-           (v2-macro-fail
+           (rsfrg-macro-fail
              "syntax-rules ellipsis template has no repeated variable"
              source file)
-           (let* ((entry (v2-macro-binding-find (car vars) bindings))
+           (let* ((entry (rsfrg-macro-binding-find (car vars) bindings))
                   (count (length (nth 1 entry))))
-             (v2-macro-check-repeat-lengths
+             (rsfrg-macro-check-repeat-lengths
                (cdr vars) bindings count source file)
              (append
-               (v2-macro-instantiate-repeat-loop
+               (rsfrg-macro-instantiate-repeat-loop
                  item bindings vars renames count 0 source file)
-               (v2-macro-instantiate-list-items
+               (rsfrg-macro-instantiate-list-items
                  rest bindings renames source file))))))
     (else
-     (cons (v2-macro-instantiate (car items) bindings renames source file)
-           (v2-macro-instantiate-list-items
+     (cons (rsfrg-macro-instantiate (car items) bindings renames source file)
+           (rsfrg-macro-instantiate-list-items
              (cdr items) bindings renames source file)))))
 
 ; ------------------------------------------------------------------ entry
 
-(define (v2-macro-expand-datum name node items file)
-  (let ((macro (v2-macro-find name v2-expand-macros)))
+(define (rsfrg-macro-expand-datum name node items file)
+  (let ((macro (rsfrg-macro-find name rsfrg-expand-macros)))
     (if (null? macro)
-        (v2-macro-fail (string-append "unknown macro: "
+        (rsfrg-macro-fail (string-append "unknown macro: "
                                       (write-to-string name))
                        node file)
         (let ((literals (nth 2 macro))
               (rules (nth 3 macro))
-              (input (v2->datum node)))
+              (input (rsfrg->datum node)))
           (let ((args (if (pair? input) (cdr input) nil)))
-            (v2-macro-try-rules name rules literals args node file))))))
+            (rsfrg-macro-try-rules name rules literals args node file))))))
 
-(define (v2-macro-try-rules name rules literals args node file)
+(define (rsfrg-macro-try-rules name rules literals args node file)
   (if (null? rules)
-      (v2-macro-fail
+      (rsfrg-macro-fail
         (string-append "no syntax-rules pattern matched "
                        (write-to-string name))
         node file)
@@ -595,12 +595,12 @@
              (pattern (nth 0 rule))
              (template (nth 1 rule))
              (pattern-args
-               (if (v2-macro-proper-list? pattern) (cdr pattern) #f)))
+               (if (rsfrg-macro-proper-list? pattern) (cdr pattern) #f)))
         (if (not pattern-args)
-            (v2-macro-try-rules name (cdr rules) literals args node file)
-            (let ((matched (v2-macro-match
+            (rsfrg-macro-try-rules name (cdr rules) literals args node file)
+            (let ((matched (rsfrg-macro-match
                              pattern-args args literals nil)))
               (if (not matched)
-                  (v2-macro-try-rules name (cdr rules) literals args node file)
-                  (v2-macro-instantiate
+                  (rsfrg-macro-try-rules name (cdr rules) literals args node file)
+                  (rsfrg-macro-instantiate
                     template (nth 0 matched) nil node file)))))))

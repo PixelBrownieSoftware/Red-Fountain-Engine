@@ -1,98 +1,98 @@
-; REAL compiler v2 ANF lowering tests.
+; REAL compiler rsfrg ANF lowering tests.
 (load-file "compiler/redstoneforge/reader.real")
 (load-file "compiler/redstoneforge/expand.real")
 (load-file "compiler/redstoneforge/core.real")
 (load-file "compiler/redstoneforge/resolve.real")
 (load-file "compiler/redstoneforge/ir.real")
 
-(define (v2-anf-check condition message)
+(define (rsfrg-anf-check condition message)
   (if condition #t (error message)))
 
-(define (v2-anf-from-source text)
-  (let ((expanded (v2-expand-result text)))
-    (v2-anf-check (nth 0 expanded) "expand failed in ANF test")
-    (let ((core (v2-lower-syntax-list-result (nth 1 expanded) "")))
-      (v2-anf-check (nth 0 core) "core lowering failed in ANF test")
-      (let ((resolved (v2-resolve-program-result (nth 1 core) "")))
-        (v2-anf-check (nth 0 resolved) "resolver failed in ANF test")
-        (let ((anf (v2-anf-lower-result (nth 1 resolved) "")))
-          (v2-anf-check (nth 0 anf) (nth 1 anf))
+(define (rsfrg-anf-from-source text)
+  (let ((expanded (rsfrg-expand-result text)))
+    (rsfrg-anf-check (nth 0 expanded) "expand failed in ANF test")
+    (let ((core (rsfrg-lower-syntax-list-result (nth 1 expanded) "")))
+      (rsfrg-anf-check (nth 0 core) "core lowering failed in ANF test")
+      (let ((resolved (rsfrg-resolve-program-result (nth 1 core) "")))
+        (rsfrg-anf-check (nth 0 resolved) "resolver failed in ANF test")
+        (let ((anf (rsfrg-anf-lower-result (nth 1 resolved) "")))
+          (rsfrg-anf-check (nth 0 anf) (nth 1 anf))
           (nth 1 anf))))))
 
-(define (v2-anf-dump-text text)
-  (v2-anf-dump-list (v2-anf-from-source text)))
+(define (rsfrg-anf-dump-text text)
+  (rsfrg-anf-dump-list (rsfrg-anf-from-source text)))
 
 ; Basic top-level program: nested call result becomes an explicit temp.
 (define basic
-  (v2-anf-from-source
+  (rsfrg-anf-from-source
     "(define x 1)\n(define (add x y) (+ x y))\n(print (add x 2))"))
-(v2-anf-check
-  (equal? (v2-anf-dump-list basic)
+(rsfrg-anf-check
+  (equal? (rsfrg-anf-dump-list basic)
           '((define 0 x (literal 1))
             (define 1 add
               (lambda (x y)
                 (call (external +)
                       (local x 0 0)
                       (local y 0 1))))
-            (let v2_tmp_1
+            (let rsfrg_tmp_1
               (call (global add 1) (global x 0) (literal 2))
-              (call (external print) (temp v2_tmp_1)))))
+              (call (external print) (temp rsfrg_tmp_1)))))
   "basic ANF dump mismatch")
 
 ; Spans are copied from core AST into IR.
-(v2-anf-check (equal? (v2-ir-span (car basic))
-                      (v2-ast-span (car (nth 1 (v2-frontend-result "(define x 1)")))))
+(rsfrg-anf-check (equal? (rsfrg-ir-span (car basic))
+                      (rsfrg-ast-span (car (nth 1 (rsfrg-frontend-result "(define x 1)")))))
               "IR span did not match source AST span")
-(v2-anf-check (= (v2-ir-line (car basic)) 1)
+(rsfrg-anf-check (= (rsfrg-ir-line (car basic)) 1)
               "IR line metadata was wrong")
 
 ; If test atom stays inline; complex test is let-bound.
-(v2-anf-check
-  (equal? (v2-anf-dump-text "(define (f x) (if x 1 2))")
+(rsfrg-anf-check
+  (equal? (rsfrg-anf-dump-text "(define (f x) (if x 1 2))")
           '((define 0 f
               (lambda (x)
                 (if (local x 0 0) (literal 1) (literal 2))))))
   "atomic if test ANF mismatch")
 
-(v2-anf-check
-  (equal? (v2-anf-dump-text "(define (f x) (if (g x) 1 2))")
+(rsfrg-anf-check
+  (equal? (rsfrg-anf-dump-text "(define (f x) (if (g x) 1 2))")
           '((define 0 f
               (lambda (x)
-                (let v2_tmp_1
+                (let rsfrg_tmp_1
                   (call (external g) (local x 0 0))
-                  (if (temp v2_tmp_1)
+                  (if (temp rsfrg_tmp_1)
                       (literal 1)
                       (literal 2)))))))
   "complex if test ANF mismatch")
 
 ; Calls evaluate operator/arguments left-to-right via let bindings.
-(v2-anf-check
-  (equal? (v2-anf-dump-text "(define (f a b) (+ (g a) b))")
+(rsfrg-anf-check
+  (equal? (rsfrg-anf-dump-text "(define (f a b) (+ (g a) b))")
           '((define 0 f
               (lambda (a b)
-                (let v2_tmp_1
+                (let rsfrg_tmp_1
                   (call (external g) (local a 0 0))
                   (call (external +)
-                        (temp v2_tmp_1)
+                        (temp rsfrg_tmp_1)
                         (local b 0 1)))))))
   "call argument ANF mismatch")
 
 ; Begin/set!/if sequence.
-(v2-anf-check
-  (equal? (v2-anf-dump-text
+(rsfrg-anf-check
+  (equal? (rsfrg-anf-dump-text
             "(define (f x) (begin (set! x (+ x 1)) x))")
           '((define 0 f
               (lambda (x)
-                (let v2_tmp_2
-                  (let v2_tmp_1
+                (let rsfrg_tmp_2
+                  (let rsfrg_tmp_1
                     (call (external +) (local x 0 0) (literal 1))
-                    (set! (local x 0 0) (temp v2_tmp_1)))
+                    (set! (local x 0 0) (temp rsfrg_tmp_1)))
                   (local x 0 0))))))
   "begin/set! ANF mismatch")
 
 ; Nested lambda preserves lexical address info and normalizes its body.
-(v2-anf-check
-  (equal? (v2-anf-dump-text
+(rsfrg-anf-check
+  (equal? (rsfrg-anf-dump-text
             "(define (f x) (lambda (y) (+ x y)))")
           '((define 0 f
               (lambda (x)
@@ -103,37 +103,37 @@
   "nested lambda ANF mismatch")
 
 ; Expanded let with two effectful inits preserves evaluation order.
-(v2-anf-check
-  (equal? (v2-anf-dump-text
+(rsfrg-anf-check
+  (equal? (rsfrg-anf-dump-text
             "(define (f a b) (let ((x (g a)) (y (h b))) (+ x y)))")
           '((define 0 f
               (lambda (a b)
-                (let v2_tmp_1
+                (let rsfrg_tmp_1
                   (call (external g) (local a 0 0))
-                  (let v2_tmp_2
+                  (let rsfrg_tmp_2
                     (call (external h) (local b 0 1))
                     (call (lambda (x y)
                             (call (external +)
                                   (local x 0 0)
                                   (local y 0 1)))
-                          (temp v2_tmp_1)
-                          (temp v2_tmp_2))))))))
+                          (temp rsfrg_tmp_1)
+                          (temp rsfrg_tmp_2))))))))
   "let evaluation-order ANF mismatch")
 
-(v2-anf-check
-  (equal? (v2-anf-dump-text "(define-persistent state 7)")
+(rsfrg-anf-check
+  (equal? (rsfrg-anf-dump-text "(define-persistent state 7)")
           '((define-persistent 0 state (literal 7))))
   "define-persistent ANF mismatch")
 
 ; Temp counter resets for each program lowering.
-(define p1 (v2-anf-dump-text "(print (f 1))"))
-(define p2 (v2-anf-dump-text "(print (g 2))"))
-(v2-anf-check (equal? p1
-                      '((let v2_tmp_1
+(define p1 (rsfrg-anf-dump-text "(print (f 1))"))
+(define p2 (rsfrg-anf-dump-text "(print (g 2))"))
+(rsfrg-anf-check (equal? p1
+                      '((let rsfrg_tmp_1
                           (call (external f) (literal 1))
-                          (call (external print) (temp v2_tmp_1)))))
+                          (call (external print) (temp rsfrg_tmp_1)))))
               "first ANF temp lowering mismatch")
-(v2-anf-check (equal? (nth 1 (car p2)) 'v2_tmp_1)
+(rsfrg-anf-check (equal? (nth 1 (car p2)) 'rsfrg_tmp_1)
               "ANF temporary names were not reset between programs")
 
 (define (update) nil)

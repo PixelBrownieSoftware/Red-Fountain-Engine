@@ -1,5 +1,5 @@
-; Stage-1 verification helper: compile V2_SRC (.real) to V2_ASM (Intel asm)
-; using the compiler v2 pipeline.  The work runs in update so heavy global
+; Stage-1 verification helper: compile RSFRG_SRC (.real) to RSFRG_ASM (Intel asm)
+; using the compiler rsfrg pipeline.  The work runs in update so heavy global
 ; state does not accumulate in the reload transaction.
 (load-file "compiler/redstoneforge/reader.real")
 (load-file "compiler/redstoneforge/load.real")
@@ -12,30 +12,30 @@
 (load-file "compiler/redstoneforge/x86_64.real")
 
 (define (update)
-  (let* ((src-path (getenv "V2_SRC"))
-         (asm-path (getenv "V2_ASM"))
-         (loaded (v2-load-source-result src-path)))
+  (let* ((src-path (getenv "RSFRG_SRC"))
+         (asm-path (getenv "RSFRG_ASM"))
+         (loaded (rsfrg-load-source-result src-path)))
     (if (not (nth 0 loaded))
         (begin (print "ERR source" loaded) (error "source")))
-    (let ((expanded (v2-expand-syntax-list-result (nth 1 loaded) src-path)))
+    (let ((expanded (rsfrg-expand-syntax-list-result (nth 1 loaded) src-path)))
       (if (not (nth 0 expanded))
           (begin (print "ERR expand" expanded) (error "expand")))
-      (let ((core (v2-lower-syntax-list-result
+      (let ((core (rsfrg-lower-syntax-list-result
                     (nth 1 expanded) src-path)))
         (if (not (nth 0 core))
             (begin (print "ERR core" core) (error "core")))
-        (let ((resolved (v2-resolve-program-result
+        (let ((resolved (rsfrg-resolve-program-result
                           (nth 1 core) src-path)))
           (if (not (nth 0 resolved))
               (begin (print "ERR resolve" resolved) (error "resolve")))
-          (let ((anf (v2-anf-lower-result (nth 1 resolved) src-path)))
+          (let ((anf (rsfrg-anf-lower-result (nth 1 resolved) src-path)))
             (if (not (nth 0 anf))
                 (begin (print "ERR anf" anf) (error "anf")))
-            (let* ((optimized (v2-optimize (nth 1 anf)))
-                   (closure (v2-closure-convert-result optimized src-path)))
+            (let* ((optimized (rsfrg-optimize (nth 1 anf)))
+                   (closure (rsfrg-closure-convert-result optimized src-path)))
               (if (not (nth 0 closure))
                   (begin (print "ERR closure" closure) (error "closure")))
-              (let ((asm (v2-x86-compile-program-result
+              (let ((asm (rsfrg-x86-compile-program-result
                            (nth 1 closure) src-path)))
                 (if (not (nth 0 asm))
                     (begin (print "ERR x86" asm) (error "x86")))

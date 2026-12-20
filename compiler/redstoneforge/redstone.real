@@ -1,4 +1,4 @@
-; Red Stone Forge — REAL compiler v2 native CLI program.
+; Red Stone Forge — REAL compiler rsfrg native CLI program.
 ;
 ; This is the canonical source entry point for the standalone native compiler.
 ; The CMake `redstone` target bootstraps it into a Linux x86-64 ELF executable;

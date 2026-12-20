@@ -1,0 +1,724 @@
+; REAL compiler rsfrg x86-64 assembly backend tests.
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/expand.real")
+(load-file "compiler/redstoneforge/core.real")
+(load-file "compiler/redstoneforge/resolve.real")
+(load-file "compiler/redstoneforge/ir.real")
+(load-file "compiler/redstoneforge/optimize.real")
+(load-file "compiler/redstoneforge/closure.real")
+(load-file "compiler/redstoneforge/x86_64.real")
+
+(define (rsfrg-x86-test-check condition message)
+  (if condition #t (error message)))
+
+(define (rsfrg-x86-test-closure-ir text)
+  (let ((expanded (rsfrg-expand-result text)))
+    (rsfrg-x86-test-check (nth 0 expanded) "expand failed in x86 test")
+    (let ((core (rsfrg-lower-syntax-list-result (nth 1 expanded) "")))
+      (rsfrg-x86-test-check (nth 0 core) "core lowering failed in x86 test")
+      (let ((resolved (rsfrg-resolve-program-result (nth 1 core) "")))
+        (rsfrg-x86-test-check (nth 0 resolved) "resolver failed in x86 test")
+        (let ((anf (rsfrg-anf-lower-result (nth 1 resolved) "")))
+          (rsfrg-x86-test-check (nth 0 anf) (nth 1 anf))
+          (let* ((optimized (rsfrg-optimize (nth 1 anf)))
+                 (closure (rsfrg-closure-convert-result optimized "")))
+            (rsfrg-x86-test-check (nth 0 closure) (nth 1 closure))
+            (nth 1 closure)))))))
+
+(define (rsfrg-x86-test-compile text file)
+  (rsfrg-x86-compile-program-result (rsfrg-x86-test-closure-ir text) file))
+
+(define (rsfrg-x86-test-asm text)
+  (let ((result (rsfrg-x86-test-compile text "x86_test.real")))
+    (rsfrg-x86-test-check (nth 0 result)
+                       (string-append "x86 compile failed for " text))
+    (nth 1 result)))
+
+(define (rsfrg-x86-test-line? asm target)
+  (let ((lines (string-split-lines asm)))
+    (rsfrg-x86-test-line-list? lines target)))
+
+(define (rsfrg-x86-test-line-list? lines target)
+  (cond
+    ((null? lines) #f)
+    ((equal? (car lines) target) #t)
+    (else (rsfrg-x86-test-line-list? (cdr lines) target))))
+
+; Simple function: closure creation, global store, indirect call, runtime add/print.
+(define simple-asm
+  (rsfrg-x86-test-asm
+    "(define (add x y) (+ x y)) (print (add 20 22))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm ".intel_syntax noprefix")
+                   "missing intel syntax directive")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm ".globl _start")
+                   "missing _start export")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "_start:")
+                   "missing _start label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "rsfrg_fn_1:")
+                   "missing compiled function label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "mov rdi, 32")
+                   "closure allocation size mismatch")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "call rsfrg_rt_alloc")
+                   "missing closure allocator call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm
+                   "mov [rip + rsfrg_global_0], rax")
+                   "missing global definition store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm
+                   "mov rax, [rip + rsfrg_global_0]")
+                   "missing global reference load")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "call rsfrg_rt_add")
+                   "missing runtime add call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "call rsfrg_rt_print")
+                   "missing runtime print call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "call rcx")
+                   "missing indirect closure call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm
+                   "rsfrg_global_0: .quad 3")
+                   "missing static global slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "rsfrg_global_cells:")
+                   "missing stable global cell table")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "rsfrg_dispatch_entries:")
+                   "missing dispatch metadata table")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm ".quad rsfrg_dispatch_name_0")
+                   "missing dispatch name pointer relocation")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm ".byte 97, 100, 100, 0")
+                   "missing dispatch name bytes")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm
+                   "rsfrg_heap_base: .skip 8")
+                   "missing heap pointer slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm
+                   "rsfrg_heap_end: .skip 8")
+                   "missing heap end slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? simple-asm "mov rax, 9")
+                   "missing mmap heap allocation")
+(rsfrg-x86-test-check
+  (equal? (string-byte-code simple-asm (- (string-byte-length simple-asm) 1))
+          10)
+  "assembly output does not end with newline")
+
+; Enclosed closure captures a boxed parameter and loads it via env.
+(define capture-asm
+  (rsfrg-x86-test-asm "(define (f x) (lambda (y) (+ x y)))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? capture-asm "rsfrg_fn_1:")
+                   "missing outer function label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? capture-asm "rsfrg_fn_2:")
+                   "missing inner function label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? capture-asm "mov rdi, 40")
+                   "env closure allocation size mismatch")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? capture-asm
+                   "mov qword ptr [rcx + 0], 1")
+                   "missing closure type header store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? capture-asm
+                   "mov [rcx + 32], rax")
+                   "missing captured env slot store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? capture-asm
+                   "mov rax, [rcx + 32]")
+                   "missing env slot load")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? capture-asm
+                   "mov qword ptr [rax], 2")
+                   "missing box type header store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? capture-asm
+                   "mov [rax + 8], rcx")
+                   "missing box value store")
+
+; Boxed captured mutation emits box-set! path.
+(define counter-asm
+  (rsfrg-x86-test-asm
+    "(define (make-counter)
+       (let ((n 0))
+         (lambda () (set! n (+ n 1)) n)))
+     (define c (make-counter))
+     (print (c))
+     (print (c))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? counter-asm "mov qword ptr [rax], 2")
+                   "missing counter box allocation")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? counter-asm "sub rax, 4")
+                   "missing tagged box pointer untagging")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? counter-asm
+                   "mov [rax + 8], rcx")
+                   "missing box mutation store")
+
+; Condition truthiness: #f (1) and nil (3) are false.
+(define branch-asm
+  (rsfrg-x86-test-asm "(define (f x) (if x 1 2))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? branch-asm "cmp rax, 1")
+                   "missing #f truthiness check")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? branch-asm "cmp rax, 3")
+                   "missing nil truthiness check")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? branch-asm "je rsfrg_L_1")
+                   "missing false branch jump")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? branch-asm "jmp rsfrg_L_2")
+                   "missing branch end jump")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? branch-asm "rsfrg_L_1:")
+                   "missing false branch label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? branch-asm "rsfrg_L_2:")
+                   "missing branch end label")
+
+; Literal encoding: fixnum 42 -> 336; booleans and nil use ABI tags.
+(define literal-asm
+  (rsfrg-x86-test-asm "(print 42) (print #t) (print #f) (print nil)"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? literal-asm "mov rax, 336")
+                   "fixnum literal encoding mismatch")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? literal-asm "mov rax, 2")
+                   "true literal encoding mismatch")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? literal-asm "mov rax, 1")
+                   "false literal encoding mismatch")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? literal-asm "mov rax, 3")
+                   "nil literal encoding mismatch")
+
+; Top-level let temp gets a frame slot.
+(define temp-asm
+  (rsfrg-x86-test-asm "(+ (print 1) 2)"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? temp-asm "sub rsp, 8")
+                   "missing top-level frame slot allocation")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? temp-asm "mov [rbp - 8], rax")
+                   "missing temp/frame store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? temp-asm "mov rax, [rbp - 8]")
+                   "missing temp/frame load")
+
+; Native list/pair runtime helpers and quoted list construction.
+(define list-asm
+  (rsfrg-x86-test-asm "(print (length '(1 2 3)))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-asm "rsfrg_rt_cons:")
+                   "missing runtime cons label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-asm "rsfrg_rt_length:")
+                   "missing runtime length label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-asm "call rsfrg_rt_cons")
+                   "quoted list did not emit cons construction")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-asm "call rsfrg_rt_length")
+                   "missing runtime length call")
+(define list-prims-asm
+  (rsfrg-x86-test-asm
+    "(print (car (cdr (cons (list 1 2) 3))))
+     (print (pair? (list 1)))
+     (print (null? (list)))
+     (print (nth 1 (list 5 6)))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "rsfrg_rt_list:")
+                   "missing runtime list label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "rsfrg_rt_car:")
+                   "missing runtime car label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "rsfrg_rt_cdr:")
+                   "missing runtime cdr label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "rsfrg_rt_pairp:")
+                   "missing runtime pair? label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "rsfrg_rt_nullp:")
+                   "missing runtime null? label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "rsfrg_rt_nth:")
+                   "missing runtime nth label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "call rsfrg_rt_list")
+                   "missing runtime list call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "call rsfrg_rt_car")
+                   "missing runtime car call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "call rsfrg_rt_cdr")
+                   "missing runtime cdr call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "call rsfrg_rt_pairp")
+                   "missing runtime pair? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "call rsfrg_rt_nullp")
+                   "missing runtime null? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? list-prims-asm "call rsfrg_rt_nth")
+                   "missing runtime nth call")
+
+; Tail-call optimization: closure calls in tail position stage args, tear down
+; the frame, and tail-jump to the target closure entry.
+(define tail-asm
+  (rsfrg-x86-test-asm
+    "(define (loop n)
+       (if (= n 0) 42 (loop (- n 1))))
+     (print (loop 10))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? tail-asm "leave")
+                   "missing frame teardown in tail-call path")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? tail-asm "jmp rcx")
+                   "missing tail-call indirect jump")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? tail-asm
+                   "lea rsi, [rip + rsfrg_tail_args]")
+                   "missing tail-call argument buffer pointer")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? tail-asm
+                   "rsfrg_tail_args: .skip 8192")
+                   "missing static tail-call argument buffer")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? tail-asm
+                   "mov [rip + rsfrg_tail_args + 0], rax")
+                   "missing tail-call argument staging store")
+
+; Mutual tail recursion also emits the tail-jump path.
+(define mutual-tail-asm
+  (rsfrg-x86-test-asm
+    "(define (even-loop n) (if (= n 0) #t (odd-loop (- n 1))))
+     (define (odd-loop n) (if (= n 0) #f (even-loop (- n 1))))
+     (print (even-loop 10))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? mutual-tail-asm "jmp rcx")
+                   "missing mutual tail-call jump")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? mutual-tail-asm
+                   "rsfrg_err_heap: .byte 72, 101, 97, 112, 32, 101, 120, 104, 97, 117, 115, 116, 101, 100, 10")
+                   "missing heap exhaustion error string")
+
+; Parameter/global set! descriptor indexing contracts.
+(define set-param-asm
+  (rsfrg-x86-test-asm
+    "(define (mut0 x) (set! x 5) x)
+     (define (mut1 a b) (set! b 9) b)
+     (print (mut0 1))
+     (print (mut1 2 3))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? set-param-asm "mov rax, 40")
+                   "missing set! param0 literal value")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? set-param-asm "mov rax, 72")
+                   "missing set! param1 literal value")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? set-param-asm
+                   "mov [rbp - 16], rax")
+                   "missing set! param0 slot store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? set-param-asm
+                   "mov [rbp - 24], rax")
+                   "missing set! param1 slot store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? set-param-asm
+                   "mov rax, [rbp - 16]")
+                   "missing param0 readback")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? set-param-asm
+                   "mov rax, [rbp - 24]")
+                   "missing param1 readback")
+(define set-global-asm
+  (rsfrg-x86-test-asm
+    "(define g 1)
+     (define (set-g) (set! g 7))
+     (print (set-g))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? set-global-asm
+                   "mov [rip + rsfrg_global_0], rax")
+                   "missing global set! store")
+
+; Nested tail-call argument staging/reentrancy shape.
+(define tail-reentry-asm
+  (rsfrg-x86-test-asm
+    "(define (id x) x)
+     (define (tail-id x) (id x))
+     (define (loop n)
+       (if (= n 0) 0 (loop (tail-id (- n 1)))))
+     (print (loop 3))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? tail-reentry-asm "jmp rcx")
+                   "missing tail-call jump in reentrant tail test")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? tail-reentry-asm
+                   "lea rsi, [rip + rsfrg_tail_args]")
+                   "missing tail staging buffer pointer in reentrant test")
+
+; Native compiler-runtime builtins added for stage-1 self-host work.
+(define compiler-rt-asm
+  (rsfrg-x86-test-asm
+    "(print (equal? (append '(1) '(2)) '(1 2)))
+     (print (reverse '(1 2)))
+     (print (map (lambda (x) x) '(1)))
+     (print (write-to-string 1))
+     (print (string->number \"1\"))
+     (print (catch-result 'x (lambda () (throw 'x 1))))
+     (error \"x\")
+     (print (heap-used))
+     (print (symbol-count))
+     (print (file-write-bytes \"x\" '(1)))
+     (print (floor 1))
+     (print (string-split-lines \"a\"))
+     (print (gensym))
+     (print (apply (lambda (x) x) '(1)))
+     (print (filter (lambda (x) x) '(1)))
+     (print (callable? +))
+     (print (string-utf8-codepoints \"a\"))
+     (print (string-utf8-rest \"a\"))
+     (print (string-utf8-pop \"a\"))
+     (print (gc-collect))
+     (print (gc-count))
+     (print (heap-live))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_equalp")
+                   "missing equal? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_append")
+                   "missing append call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_reverse")
+                   "missing reverse call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_map")
+                   "missing map call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_write_to_string")
+                   "missing write-to-string call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_str_to_num")
+                   "missing string->number call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_catch_result")
+                   "missing catch-result call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_throw")
+                   "missing throw call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_error")
+                   "missing error call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_heap_used")
+                   "missing heap-used call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_symbol_count")
+                   "missing symbol-count call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "call rsfrg_rt_file_write_bytes")
+                   "missing file-write-bytes call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_floor")
+                   "missing floor call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "call rsfrg_rt_string_split_lines")
+                   "missing string-split-lines call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_gensym")
+                   "missing gensym call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_apply")
+                   "missing apply call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_filter")
+                   "missing filter call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_callablep")
+                   "missing callable? call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_utf8_codepoints")
+  "missing string-utf8-codepoints call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_utf8_rest")
+  "missing string-utf8-rest call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_utf8_pop")
+                   "missing string-utf8-pop call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_gc_collect")
+                   "missing gc-collect call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_gc_count")
+                   "missing gc-count call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_heap_live")
+                   "missing heap-live call")
+(rsfrg-x86-test-check
+  (rsfrg-x86-test-line? compiler-rt-asm "rsfrg_ext_entry_rsfrg_rt_add:")
+  "missing external callable wrapper entry")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "jmp rsfrg_rt_add")
+                   "external callable wrapper does not jump to helper")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "rsfrg_rt_symbol_full:")
+                   "missing symbol table overflow guard")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "rsfrg_rt_handler_full:")
+                   "missing handler stack overflow guard")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_handler_stack: .skip 8192")
+                   "missing expanded handler stack slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_file_buffer: .skip 4096")
+                   "missing file-write-bytes buffer slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_gensym_buf: .skip 512")
+                   "missing gensym buffer slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_free_list: .skip 8")
+                   "missing free-list head slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_gc_mark_stack: .skip 2097152")
+                   "missing GC mark worklist")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_gc_start_map: .skip 8388608")
+                   "missing GC start bitmap")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_rt_alloc_free_loop:")
+                   "missing free-list allocator path")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_gc_mark_drain:")
+                   "missing GC mark drain loop")
+(define heap-used-arity
+  (rsfrg-x86-test-compile "(print (heap-used 1))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 heap-used-arity))
+                   "heap-used with an argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 heap-used-arity)
+          "external heap-used requires 0 arguments in x86-64 backend")
+  "heap-used arity error mismatch")
+(define gc-collect-arity
+  (rsfrg-x86-test-compile "(print (gc-collect 1))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 gc-collect-arity))
+                   "gc-collect with an argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 gc-collect-arity)
+          "external gc-collect requires 0 arguments in x86-64 backend")
+  "gc-collect arity error mismatch")
+(define gc-count-arity
+  (rsfrg-x86-test-compile "(print (gc-count 1))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 gc-count-arity))
+                   "gc-count with an argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 gc-count-arity)
+          "external gc-count requires 0 arguments in x86-64 backend")
+  "gc-count arity error mismatch")
+(define heap-live-arity
+  (rsfrg-x86-test-compile "(print (heap-live 1))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 heap-live-arity))
+                   "heap-live with an argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 heap-live-arity)
+          "external heap-live requires 0 arguments in x86-64 backend")
+  "heap-live arity error mismatch")
+(define symbol-count-arity
+  (rsfrg-x86-test-compile "(print (symbol-count 1))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 symbol-count-arity))
+                   "symbol-count with an argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 symbol-count-arity)
+          "external symbol-count requires 0 arguments in x86-64 backend")
+  "symbol-count arity error mismatch")
+(define gensym-arity
+  (rsfrg-x86-test-compile "(print (gensym \"a\" \"b\"))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 gensym-arity))
+                   "gensym with two arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 gensym-arity)
+          "external gensym requires 0 or 1 arguments in x86-64 backend")
+  "gensym arity error mismatch")
+(define apply-arity
+  (rsfrg-x86-test-compile "(print (apply (lambda (x) x)))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 apply-arity))
+                   "apply with one argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 apply-arity)
+          "external apply requires 2 arguments in x86-64 backend")
+  "apply arity error mismatch")
+(define filter-arity
+  (rsfrg-x86-test-compile "(print (filter (lambda (x) x)))"
+                       "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 filter-arity))
+                   "filter with one argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 filter-arity)
+          "external filter requires 2 arguments in x86-64 backend")
+  "filter arity error mismatch")
+(define callable-arity
+  (rsfrg-x86-test-compile "(print (callable? 1 2))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 callable-arity))
+                   "callable? with two arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 callable-arity)
+          "external callable? requires 1 argument in x86-64 backend")
+  "callable? arity error mismatch")
+(define utf8-codepoints-arity
+  (rsfrg-x86-test-compile "(print (string-utf8-codepoints))"
+                       "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 utf8-codepoints-arity))
+                   "string-utf8-codepoints with no arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 utf8-codepoints-arity)
+          "external string-utf8-codepoints requires 1 argument in x86-64 backend")
+  "string-utf8-codepoints arity error mismatch")
+(define utf8-rest-arity
+  (rsfrg-x86-test-compile "(print (string-utf8-rest))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 utf8-rest-arity))
+                   "string-utf8-rest with no arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 utf8-rest-arity)
+          "external string-utf8-rest requires 1 argument in x86-64 backend")
+  "string-utf8-rest arity error mismatch")
+(define utf8-pop-arity
+  (rsfrg-x86-test-compile "(print (string-utf8-pop))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 utf8-pop-arity))
+                   "string-utf8-pop with no arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 utf8-pop-arity)
+          "external string-utf8-pop requires 1 argument in x86-64 backend")
+  "string-utf8-pop arity error mismatch")
+
+; Freestanding syscall externals and _start argc/argv capture wiring.
+(define syscall-asm
+  (rsfrg-x86-test-asm
+    "(file-write \"out\" (file-read \"in\"))
+     (print (file-exists? \"in\"))
+     (print (arg-count))
+     (print (args))
+     (exit 0)"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "mov rax, [rsp]")
+                   "missing _start argc capture")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "lea rcx, [rsp + 8]")
+                   "missing _start argv capture")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm
+                   "mov [rip + rsfrg_argc], rax")
+                   "missing argc .bss store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm
+                   "mov [rip + rsfrg_argv], rcx")
+                   "missing argv .bss store")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "rsfrg_argc: .skip 8")
+                   "missing argc .bss slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "rsfrg_argv: .skip 8")
+                   "missing argv .bss slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm
+                   "rsfrg_stat_buf: .skip 144")
+                   "missing stat scratch .bss slot")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "rsfrg_rt_file_read:")
+                   "missing runtime file-read helper")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "rsfrg_rt_file_write:")
+                   "missing runtime file-write helper")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "rsfrg_rt_file_exists:")
+                   "missing runtime file-exists? helper")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "rsfrg_rt_exit:")
+                   "missing runtime exit helper")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "rsfrg_rt_arg_count:")
+                   "missing runtime arg-count helper")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "rsfrg_rt_args:")
+                   "missing runtime args helper")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "call rsfrg_rt_file_read")
+                   "missing file-read call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "call rsfrg_rt_file_write")
+                   "missing file-write call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "call rsfrg_rt_file_exists")
+                   "missing file-exists? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "call rsfrg_rt_exit")
+                   "missing exit call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "call rsfrg_rt_arg_count")
+                   "missing arg-count call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? syscall-asm "call rsfrg_rt_args")
+                   "missing args call")
+
+; Zero-argument syscall accessor arity validation.
+(define arg-count-arity
+  (rsfrg-x86-test-compile "(print (arg-count 1))" "x86_syscalls.real"))
+(rsfrg-x86-test-check (not (nth 0 arg-count-arity))
+                   "arg-count with args was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 arg-count-arity)
+          "external arg-count requires 0 arguments in x86-64 backend")
+  "arg-count arity error mismatch")
+(define file-write-arity
+  (rsfrg-x86-test-compile "(file-write \"x\")" "x86_syscalls.real"))
+(rsfrg-x86-test-check (not (nth 0 file-write-arity))
+                   "file-write with one arg was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 file-write-arity)
+          "external file-write requires 2 arguments in x86-64 backend")
+  "file-write arity error mismatch")
+
+; Deterministic compilation names/contents.
+(define det1
+  (rsfrg-x86-test-asm
+    "(define (f x) (lambda (y) (+ x y))) (print ((f 1) 2))"))
+(define det2
+  (rsfrg-x86-test-asm
+    "(define (f x) (lambda (y) (+ x y))) (print ((f 1) 2))"))
+(rsfrg-x86-test-check (equal? det1 det2)
+                   "x86 output was not deterministic")
+
+; Unsupported external function yields a structured x86 error.
+(define unknown-result
+  (rsfrg-x86-test-compile
+    "(print (unknown-fn 1))" "x86_test.real"))
+(rsfrg-x86-test-check (not (nth 0 unknown-result))
+                   "unknown external was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 unknown-result)
+          "unsupported external function in x86-64 backend: unknown-fn")
+  "unknown external error message mismatch")
+(rsfrg-x86-test-check (equal? (nth 2 unknown-result) "x86")
+                   "x86 error kind mismatch")
+(rsfrg-x86-test-check (equal? (nth 3 unknown-result) "x86_test.real")
+                   "x86 error file mismatch")
+
+; Float literals emit boxed binary64 rodata constants and SSE arithmetic.
+(define float-result
+  (rsfrg-x86-test-compile "(print 1.5) (print (+ 1 2.5)) (print (sqrt 4))"
+                       "x86_float.real"))
+(rsfrg-x86-test-check (nth 0 float-result)
+                   "float literal/arithmetic was rejected")
+(define float-asm (nth 1 float-result))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? float-asm "rsfrg_const_flt_1:")
+                   "missing float constant label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? float-asm ".quad 6")
+                   "missing float object header")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? float-asm "addsd xmm1, xmm0")
+                   "missing SSE float addition")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? float-asm "sqrtsd xmm0, xmm0")
+                   "missing SSE sqrt")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? float-asm "call rsfrg_rt_float_to_string_bits")
+                   "missing float formatting helper call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? float-asm "call rsfrg_rt_sqrt")
+                   "missing sqrt runtime call")
+
+; Bad external arity is rejected at compile time.
+(define arity-result
+  (rsfrg-x86-test-compile "(print (/ 4))" "x86_arity.real"))
+(rsfrg-x86-test-check (not (nth 0 arity-result))
+                   "bad external arity was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 arity-result)
+          "external / requires 2 arguments in x86-64 backend")
+  "external arity error message mismatch")
+(define list-arity-result
+  (rsfrg-x86-test-compile "(print (car 1 2))" "x86_arity.real"))
+(rsfrg-x86-test-check (not (nth 0 list-arity-result))
+                   "bad list primitive arity was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 list-arity-result)
+          "external car requires 1 argument in x86-64 backend")
+  "list primitive arity error message mismatch")
+
+; String literals emit static string objects and print via the string path.
+(define string-literal-asm
+  (rsfrg-x86-test-asm "(print \"hello\")"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-literal-asm "rsfrg_const_str_1:")
+                   "missing static string constant label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-literal-asm ".quad 4")
+                   "missing string object type word")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-literal-asm ".quad 5")
+                   "missing string object length word")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-literal-asm
+                   ".byte 104, 101, 108, 108, 111")
+                   "string literal bytes mismatch")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-literal-asm
+                   "rsfrg_rt_print_string:")
+                   "missing runtime string print path")
+
+; Quoted symbols emit interned symbol constants and runtime intern calls.
+(define symbol-quote-asm
+  (rsfrg-x86-test-asm "(print 'hello) (print \"hello\")"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? symbol-quote-asm "rsfrg_const_sym_1:")
+                   "missing static symbol constant label")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? symbol-quote-asm
+                   ".byte 104, 101, 108, 108, 111")
+                   "symbol literal bytes mismatch")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? symbol-quote-asm "call rsfrg_rt_intern")
+                   "missing symbol intern call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? symbol-quote-asm "rsfrg_rt_intern:")
+                   "missing runtime intern helper")
+
+; String/symbol runtime primitive calls.
+(define string-prims-asm
+  (rsfrg-x86-test-asm
+    "(print (string-byte-length \"abc\"))
+     (print (string-byte-code \"A\" 0))
+     (print (string-byte-take \"abcdef\" 3))
+     (print (string-byte-drop \"abcdef\" 2))
+     (print (string-byte-slice \"abcdef\" 1 4))
+     (print (string-append \"foo\" \"bar\"))
+     (print (string->symbol \"world\"))
+     (print (string? \"x\"))
+     (print (symbol? 'x))
+     (print (number? 1))
+     (print (integer? 1))
+     (print (eq? 'x 'x))"))
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_strlen")
+                   "missing string-byte-length call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_strcode")
+                   "missing string-byte-code call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_strtake")
+                   "missing string-byte-take call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_strdrop")
+                   "missing string-byte-drop call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_strslice")
+                   "missing string-byte-slice call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_strappend")
+                   "missing string-append call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_str_to_sym")
+                   "missing string->symbol call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_stringp")
+                   "missing string? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_symbolp")
+                   "missing symbol? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_numberp")
+                   "missing number? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_integerp")
+                   "missing integer? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "call rsfrg_rt_eqp")
+                   "missing eq? call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "rsfrg_rt_strappend:")
+                   "missing runtime string-append helper")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? string-prims-asm "rsfrg_rt_type_error:")
+                   "missing runtime type error helper")
+
+; Bad string primitive arity is rejected at compile time.
+(define string-arity-result
+  (rsfrg-x86-test-compile "(print (string-byte-slice \"abc\" 0))"
+                       "x86_string_arity.real"))
+(rsfrg-x86-test-check (not (nth 0 string-arity-result))
+                   "bad string primitive arity was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 string-arity-result)
+          "external string-byte-slice requires 3 arguments in x86-64 backend")
+  "string primitive arity error message mismatch")
+
+(define (update) nil)

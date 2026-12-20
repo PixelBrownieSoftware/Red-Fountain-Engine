@@ -1,4 +1,4 @@
-; Red Stone Forge (REAL compiler v2) native command-line driver.
+; Red Stone Forge (REAL compiler rsfrg) native command-line driver.
 ;
 ; Modes:
 ;   redstone <source.real>
@@ -18,7 +18,7 @@
 (define argc (arg-count))
 
 (define (rsf-usage)
-  (print "Red Stone Forge (REAL compiler v2)")
+  (print "Red Stone Forge (REAL compiler rsfrg)")
   (print "Usage:")
   (print "  redstone <source.real>")
   (print "  redstone --asm <source.real> <out.s>")
@@ -32,48 +32,48 @@
   (exit code))
 
 (define (rsf-pipeline in-path)
-  (let ((loaded (v2-load-source-result in-path)))
+  (let ((loaded (rsfrg-load-source-result in-path)))
     (if (not (nth 0 loaded))
         (if (equal? (nth 2 loaded) "io")
             (begin (print "IOERR") (exit 2))
             (begin (print "READERR") (exit 3)))
-        (let ((expanded (v2-expand-syntax-list-result
+        (let ((expanded (rsfrg-expand-syntax-list-result
                           (nth 1 loaded) in-path)))
           (if (not (nth 0 expanded))
               (rsf-fail "EXPANDERR" expanded 7)
-              (let ((core-result (v2-lower-syntax-list-result
+              (let ((core-result (rsfrg-lower-syntax-list-result
                                    (nth 1 expanded) in-path)))
                 (if (not (nth 0 core-result))
                     (rsf-fail "COREERR" core-result 4)
-                    (let ((resolve-result (v2-resolve-program-result
+                    (let ((resolve-result (rsfrg-resolve-program-result
                                             (nth 1 core-result) in-path)))
                       (if (not (nth 0 resolve-result))
                           (rsf-fail "RESERR" resolve-result 5)
-                          (let ((anf-result (v2-anf-lower-result
+                          (let ((anf-result (rsfrg-anf-lower-result
                                              (nth 1 resolve-result) in-path)))
                             (if (not (nth 0 anf-result))
                                 (rsf-fail "ANFERR" anf-result 6)
-                                (list #t (v2-optimize
+                                (list #t (rsfrg-optimize
                                            (nth 1 anf-result))))))))))))))
 
 (define (rsf-compile-asm src)
   (let ((pipeline (rsf-pipeline src)))
-    (let ((closure (v2-closure-convert-result (nth 1 pipeline) src)))
+    (let ((closure (rsfrg-closure-convert-result (nth 1 pipeline) src)))
       (if (not (nth 0 closure))
           (rsf-fail "CLOSUREERR" closure 8)
-          (let ((asm (v2-x86-compile-program-result (nth 1 closure) src)))
+          (let ((asm (rsfrg-x86-compile-program-result (nth 1 closure) src)))
             (if (not (nth 0 asm))
                 (rsf-fail "X86ERR" asm 9)
                 asm))))))
 
 (define (rsf-asm-elf asm-text file out)
-  (let ((image (v2-asm-assemble-result asm-text file)))
+  (let ((image (rsfrg-asm-assemble-result asm-text file)))
     (if (not (nth 0 image))
         (rsf-fail "ASMERR" image 10)
-        (let ((elf (v2-elf64-emit-image-result (nth 1 image))))
+        (let ((elf (rsfrg-elf64-emit-image-result (nth 1 image))))
           (if (not (nth 0 elf))
               (rsf-fail "ELFERR" elf 11)
-              (if (not (v2-elf64-write-file out (nth 1 elf)))
+              (if (not (rsfrg-elf64-write-file out (nth 1 elf)))
                   (begin (print "WRITEERR") (exit 12))
                   elf))))))
 

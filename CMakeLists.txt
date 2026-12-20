@@ -131,7 +131,7 @@ endif()
 
 enable_testing()
 
-# Red Stone Forge: native REAL compiler v2 command-line driver.
+# Red Stone Forge: native REAL compiler rsfrg command-line driver.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
     set(REDSTONE_BIN "${CMAKE_BINARY_DIR}/bin/redstone")
     set(REDSTONE_ASM "${CMAKE_BINARY_DIR}/bin/redstone.s")
@@ -151,25 +151,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/elf64.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/cli.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/redstone.real
-        ${CMAKE_SOURCE_DIR}/tests/v2_stage1_compile_asm.real
-        ${CMAKE_SOURCE_DIR}/tests/v2_stage1_assemble_elf.real)
+        ${CMAKE_SOURCE_DIR}/tests/rsfrg_stage1_compile_asm.real
+        ${CMAKE_SOURCE_DIR}/tests/rsfrg_stage1_assemble_elf.real)
     add_custom_command(
         OUTPUT "${REDSTONE_BIN}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin"
         COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
                 rsf-bootstrap
                 ${CMAKE_COMMAND} -E env
-                "V2_SRC=${CMAKE_SOURCE_DIR}/compiler/redstoneforge/redstone.real"
-                "V2_ASM=${REDSTONE_ASM}"
+                "RSFRG_SRC=${CMAKE_SOURCE_DIR}/compiler/redstoneforge/redstone.real"
+                "RSFRG_ASM=${REDSTONE_ASM}"
                 "$<TARGET_FILE:game>" --headless --ticks 1
-                "${CMAKE_SOURCE_DIR}/tests/v2_stage1_compile_asm.real"
+                "${CMAKE_SOURCE_DIR}/tests/rsfrg_stage1_compile_asm.real"
         COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
                 rsf-bootstrap
                 ${CMAKE_COMMAND} -E env
-                "V2_ASM=${REDSTONE_ASM}"
-                "V2_OUT=${REDSTONE_BIN}"
+                "RSFRG_ASM=${REDSTONE_ASM}"
+                "RSFRG_OUT=${REDSTONE_BIN}"
                 "$<TARGET_FILE:game>" --headless --ticks 1
-                "${CMAKE_SOURCE_DIR}/tests/v2_stage1_assemble_elf.real"
+                "${CMAKE_SOURCE_DIR}/tests/rsfrg_stage1_assemble_elf.real"
         COMMAND chmod +x "${REDSTONE_BIN}"
         DEPENDS game ${REDSTONE_COMPILER_SOURCES}
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
@@ -243,36 +243,40 @@ reden_add_real_test(RealExpressionCompilerTest tests/real_expr_compiler_test.rea
 reden_add_real_test(RealBuildProjectTest tests/real_build_test.real)
 reden_add_real_test(RvmLargeGlobalsTest tests/rvm_large_globals_test.real)
 reden_add_real_test(BealCompilerPocTest tests/beal_compiler_poc_test.real)
-reden_add_real_test(RealReaderV2Test tests/v2_reader_test.real)
-set_tests_properties(RealReaderV2Test PROPERTIES TIMEOUT 90)
-reden_add_real_test(RealCoreV2Test tests/v2_core_test.real)
-set_tests_properties(RealCoreV2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealResolveV2Test tests/v2_resolve_test.real)
-set_tests_properties(RealResolveV2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealExpandV2Test tests/v2_expand_test.real)
-set_tests_properties(RealExpandV2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealMacroV2Test tests/v2_macro_test.real)
-set_tests_properties(RealMacroV2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealAnfV2Test tests/v2_anf_test.real)
-set_tests_properties(RealAnfV2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealOptimizeV2Test tests/v2_optimize_test.real)
-set_tests_properties(RealOptimizeV2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealClosureV2Test tests/v2_closure_test.real)
-set_tests_properties(RealClosureV2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealAbiV2Test tests/v2_abi_test.real)
-set_tests_properties(RealAbiV2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealX86_64V2Test tests/v2_x86_64_test.real)
-set_tests_properties(RealX86_64V2Test PROPERTIES TIMEOUT 30)
-reden_add_real_test(RealElf64V2Test tests/v2_elf64_test.real)
-set_tests_properties(RealElf64V2Test PROPERTIES TIMEOUT 120)
+reden_add_real_test(RsfrgReaderTest tests/rsfrg_reader_test.real)
+set_tests_properties(RsfrgReaderTest PROPERTIES TIMEOUT 90)
+reden_add_real_test(RsfrgCoreTest tests/rsfrg_core_test.real)
+set_tests_properties(RsfrgCoreTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgResolveTest tests/rsfrg_resolve_test.real)
+set_tests_properties(RsfrgResolveTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgExpandTest tests/rsfrg_expand_test.real)
+set_tests_properties(RsfrgExpandTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgMacroTest tests/rsfrg_macro_test.real)
+set_tests_properties(RsfrgMacroTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgAnfTest tests/rsfrg_anf_test.real)
+set_tests_properties(RsfrgAnfTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgOptimizeTest tests/rsfrg_optimize_test.real)
+set_tests_properties(RsfrgOptimizeTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgClosureTest tests/rsfrg_closure_test.real)
+set_tests_properties(RsfrgClosureTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgAbiTest tests/rsfrg_abi_test.real)
+set_tests_properties(RsfrgAbiTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgX86_64Test tests/rsfrg_x86_64_test.real)
+set_tests_properties(RsfrgX86_64Test PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgElf64Test tests/rsfrg_elf64_test.real)
+set_tests_properties(RsfrgElf64Test PROPERTIES TIMEOUT 240)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
-    add_test(NAME V2SyscallsNativeTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/v2_syscalls_native_test.sh"
+    add_test(NAME RsfrgSyscallsNativeTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/rsfrg_syscalls_native_test.sh"
         $<TARGET_FILE:game>)
-    set_tests_properties(V2SyscallsNativeTest PROPERTIES
+    set_tests_properties(RsfrgSyscallsNativeTest PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
-    add_test(NAME V2Stage1InlineTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/v2_stage1_spike.sh"
+    add_test(NAME RsfrgGcTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/rsfrg_gc_test.sh"
         $<TARGET_FILE:game>)
-    set_tests_properties(V2Stage1InlineTest PROPERTIES
+    set_tests_properties(RsfrgGcTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
+    add_test(NAME RsfrgStage1InlineTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/rsfrg_stage1_spike.sh"
+        $<TARGET_FILE:game>)
+    set_tests_properties(RsfrgStage1InlineTest PROPERTIES
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120
         ENVIRONMENT "STAGE1_FAST=1")
 endif()

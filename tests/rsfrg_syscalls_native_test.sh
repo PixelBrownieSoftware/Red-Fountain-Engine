@@ -1,6 +1,6 @@
 #!/bin/sh
-# Native v2 syscall/runtime verification:
-#   REAL source -> v2 x86-64 asm -> REAL-native assembler/ELF -> execute
+# Native rsfrg syscall/runtime verification:
+#   REAL source -> rsfrg x86-64 asm -> REAL-native assembler/ELF -> execute
 # Covers file/CLI syscalls, stage-2 runtime helpers, floats, filter/callable?,
 # UTF-8 helpers, unwind invariants, string->number edge cases, and symbol/
 # handler table guards without C/libc, without GNU as/ld, and without host C
@@ -13,11 +13,11 @@ game=${1:-"$root/build/linux-headless-release/game"}
 cd "$root"
 
 if [ ! -x "$game" ]; then
-    echo "v2 syscall test: game binary not executable: $game" >&2
+    echo "rsfrg syscall test: game binary not executable: $game" >&2
     exit 1
 fi
 
-dir=$(mktemp -d "${TMPDIR:-/tmp}/rfe-v2-syscalls.XXXXXX")
+dir=$(mktemp -d "${TMPDIR:-/tmp}/rfe-rsfrg-syscalls.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 
 printf 'alpha from fixture\nbeta line\n' >"$dir/input.txt"
@@ -26,12 +26,12 @@ printf 'stale output that must be truncated completely\n' >"$dir/output.txt"
 compile_program() {
     src=$1
     name=$2
-    V2_SRC="$src" V2_ASM="$dir/$name.s" \
-        "$game" --headless --ticks 1 tests/v2_stage1_compile_asm.real \
+    RSFRG_SRC="$src" RSFRG_ASM="$dir/$name.s" \
+        "$game" --headless --ticks 1 tests/rsfrg_stage1_compile_asm.real \
         >"$dir/$name.compile.log" 2>&1
     test -s "$dir/$name.s"
-    V2_ASM="$dir/$name.s" V2_OUT="$dir/$name" \
-        "$game" --headless --ticks 1 tests/v2_stage1_assemble_elf.real \
+    RSFRG_ASM="$dir/$name.s" RSFRG_OUT="$dir/$name" \
+        "$game" --headless --ticks 1 tests/rsfrg_stage1_assemble_elf.real \
         >"$dir/$name.assemble.log" 2>&1
     test -s "$dir/$name"
     chmod +x "$dir/$name"
@@ -286,34 +286,34 @@ printf '\000\001\002A\377' >"$dir/expected.bytes"
 cmp "$dir/expected.bytes" "$dir/input.txt.bytes"
 
 if "$dir/program" "$dir/missing.txt" "$dir/missing-out.txt"; then
-    echo "v2 syscall test: missing input unexpectedly succeeded" >&2
+    echo "rsfrg syscall test: missing input unexpectedly succeeded" >&2
     exit 1
 else
     status=$?
     if [ "$status" -ne 2 ]; then
-        echo "v2 syscall test: missing input exit status $status (expected 2)" >&2
+        echo "rsfrg syscall test: missing input exit status $status (expected 2)" >&2
         exit 1
     fi
 fi
 
 if "$dir/program" "$dir/input.txt" "$dir/no-such-dir/out.txt"; then
-    echo "v2 syscall test: bad output path unexpectedly succeeded" >&2
+    echo "rsfrg syscall test: bad output path unexpectedly succeeded" >&2
     exit 1
 else
     status=$?
     if [ "$status" -ne 4 ]; then
-        echo "v2 syscall test: bad output exit status $status (expected 4)" >&2
+        echo "rsfrg syscall test: bad output exit status $status (expected 4)" >&2
         exit 1
     fi
 fi
 
 if "$dir/program" "$dir/only-one-arg"; then
-    echo "v2 syscall test: wrong argc unexpectedly succeeded" >&2
+    echo "rsfrg syscall test: wrong argc unexpectedly succeeded" >&2
     exit 1
 else
     status=$?
     if [ "$status" -ne 5 ]; then
-        echo "v2 syscall test: wrong argc exit status $status (expected 5)" >&2
+        echo "rsfrg syscall test: wrong argc exit status $status (expected 5)" >&2
         exit 1
     fi
 fi
@@ -326,7 +326,7 @@ cat >"$dir/error_fixture.real" <<'EOF'
 EOF
 compile_program "$dir/error_fixture.real" error_fixture
 if "$dir/error_fixture" >"$dir/error.out" 2>"$dir/error.err"; then
-    echo "v2 syscall test: error unexpectedly succeeded" >&2
+    echo "rsfrg syscall test: error unexpectedly succeeded" >&2
     exit 1
 else
     status=$?
@@ -334,7 +334,7 @@ else
 fi
 grep -q "before-error" "$dir/error.out"
 if grep -q "after-error" "$dir/error.out"; then
-    echo "v2 syscall test: error was caught" >&2
+    echo "rsfrg syscall test: error was caught" >&2
     exit 1
 fi
 grep -q "boom-message" "$dir/error.err"
@@ -345,7 +345,7 @@ cat >"$dir/floor_fixture.real" <<'EOF'
 EOF
 compile_program "$dir/floor_fixture.real" floor_fixture
 if "$dir/floor_fixture" >"$dir/floor.out" 2>"$dir/floor.err"; then
-    echo "v2 syscall test: floor type error unexpectedly succeeded" >&2
+    echo "rsfrg syscall test: floor type error unexpectedly succeeded" >&2
     exit 1
 else
     status=$?
@@ -368,7 +368,7 @@ cat >"$dir/symbol_overflow.real" <<'EOF'
 EOF
 compile_program "$dir/symbol_overflow.real" symbol_overflow
 if "$dir/symbol_overflow" >"$dir/symbol.out" 2>"$dir/symbol.err"; then
-    echo "v2 syscall test: symbol overflow unexpectedly succeeded" >&2
+    echo "rsfrg syscall test: symbol overflow unexpectedly succeeded" >&2
     exit 1
 else
     status=$?
@@ -376,7 +376,7 @@ else
 fi
 grep -q "^16384$" "$dir/symbol.out"
 if grep -q "unexpected" "$dir/symbol.out"; then
-    echo "v2 syscall test: execution continued after symbol overflow" >&2
+    echo "rsfrg syscall test: execution continued after symbol overflow" >&2
     exit 1
 fi
 grep -q "Symbol table full" "$dir/symbol.err"
@@ -391,7 +391,7 @@ cat >"$dir/handler_overflow.real" <<'EOF'
 EOF
 compile_program "$dir/handler_overflow.real" handler_overflow
 if "$dir/handler_overflow" >"$dir/handler.out" 2>"$dir/handler.err"; then
-    echo "v2 syscall test: handler overflow unexpectedly succeeded" >&2
+    echo "rsfrg syscall test: handler overflow unexpectedly succeeded" >&2
     exit 1
 else
     status=$?
@@ -399,4 +399,4 @@ else
 fi
 grep -q "Handler stack overflow" "$dir/handler.err"
 
-echo "v2 syscall native test passed"
+echo "rsfrg syscall native test passed"

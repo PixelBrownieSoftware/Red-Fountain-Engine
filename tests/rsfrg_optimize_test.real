@@ -1,4 +1,4 @@
-; REAL compiler v2 ANF optimization tests.
+; REAL compiler rsfrg ANF optimization tests.
 (load-file "compiler/redstoneforge/reader.real")
 (load-file "compiler/redstoneforge/expand.real")
 (load-file "compiler/redstoneforge/core.real")
@@ -6,52 +6,52 @@
 (load-file "compiler/redstoneforge/ir.real")
 (load-file "compiler/redstoneforge/optimize.real")
 
-(define (v2-opt-check condition message)
+(define (rsfrg-opt-check condition message)
   (if condition #t (error message)))
 
-(define (v2-opt-from-source text)
-  (let ((expanded (v2-expand-result text)))
-    (v2-opt-check (nth 0 expanded) "expand failed in optimize test")
-    (let ((core (v2-lower-syntax-list-result (nth 1 expanded) "")))
-      (v2-opt-check (nth 0 core) "core lowering failed in optimize test")
-      (let ((resolved (v2-resolve-program-result (nth 1 core) "")))
-        (v2-opt-check (nth 0 resolved) "resolver failed in optimize test")
-        (let ((anf (v2-anf-lower-result (nth 1 resolved) "")))
-          (v2-opt-check (nth 0 anf) (nth 1 anf))
-          (v2-optimize (nth 1 anf)))))))
+(define (rsfrg-opt-from-source text)
+  (let ((expanded (rsfrg-expand-result text)))
+    (rsfrg-opt-check (nth 0 expanded) "expand failed in optimize test")
+    (let ((core (rsfrg-lower-syntax-list-result (nth 1 expanded) "")))
+      (rsfrg-opt-check (nth 0 core) "core lowering failed in optimize test")
+      (let ((resolved (rsfrg-resolve-program-result (nth 1 core) "")))
+        (rsfrg-opt-check (nth 0 resolved) "resolver failed in optimize test")
+        (let ((anf (rsfrg-anf-lower-result (nth 1 resolved) "")))
+          (rsfrg-opt-check (nth 0 anf) (nth 1 anf))
+          (rsfrg-optimize (nth 1 anf)))))))
 
-(define (v2-opt-dump-text text)
-  (v2-anf-dump-list (v2-opt-from-source text)))
+(define (rsfrg-opt-dump-text text)
+  (rsfrg-anf-dump-list (rsfrg-opt-from-source text)))
 
 ; Constant-if folding: true/#t, nil and #f branches.
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f) (if #t (g) (h)))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f) (if #t (g) (h)))")
           '((define 0 f (lambda nil (call (external g))))))
   "constant #t if folding mismatch")
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f) (if nil 1 2))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f) (if nil 1 2))")
           '((define 0 f (lambda nil (literal 2)))))
   "constant nil if folding mismatch")
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f) (if #f (g) (h)))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f) (if #f (g) (h)))")
           '((define 0 f (lambda nil (call (external h))))))
   "constant #f if folding mismatch")
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f) (if 0 1 2))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f) (if 0 1 2))")
           '((define 0 f (lambda nil (literal 1)))))
   "constant truthy if folding mismatch")
 
 ; Non-constant if is preserved.
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f x) (if x 1 2))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f x) (if x 1 2))")
           '((define 0 f
               (lambda (x)
                 (if (local x 0 0) (literal 1) (literal 2))))))
   "non-constant if was unexpectedly folded")
 
 ; Single-use pure temp substitution after folding.
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f x) (+ (if #t 1 2) x))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f x) (+ (if #t 1 2) x))")
           '((define 0 f
               (lambda (x)
                 (call (external +)
@@ -60,120 +60,120 @@
   "single-use pure temp substitution mismatch")
 
 ; Dead pure let elimination when the bound temp is unused after folding.
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f x) (begin (if #t 1 2) x))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f x) (begin (if #t 1 2) x))")
           '((define 0 f (lambda (x) (local x 0 0)))))
   "dead pure let elimination mismatch")
 
 ; Effectful let must not be eliminated or substituted.
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f) (if (g) 1 2))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f) (if (g) 1 2))")
           '((define 0 f
               (lambda nil
-                (let v2_tmp_1
+                (let rsfrg_tmp_1
                   (call (external g))
-                  (if (temp v2_tmp_1) (literal 1) (literal 2)))))))
+                  (if (temp rsfrg_tmp_1) (literal 1) (literal 2)))))))
   "effectful let was incorrectly optimized away")
 
 ; Lambda bodies are optimized recursively while spans are preserved.
 (define opt-prog
-  (v2-opt-from-source "(define (f) (if #t (g) (h)))"))
+  (rsfrg-opt-from-source "(define (f) (if #t (g) (h)))"))
 (define opt-def (car opt-prog))
-(define opt-lambda (nth 2 (v2-ir-data opt-def)))
-(v2-opt-check (equal? (v2-ir-kind opt-lambda) 'lambda)
+(define opt-lambda (nth 2 (rsfrg-ir-data opt-def)))
+(rsfrg-opt-check (equal? (rsfrg-ir-kind opt-lambda) 'lambda)
               "optimized definition body is not a lambda")
-(v2-opt-check
-  (equal? (v2-ir-line (nth 1 (v2-ir-data opt-lambda)))
-          (v2-ir-line opt-def))
+(rsfrg-opt-check
+  (equal? (rsfrg-ir-line (nth 1 (rsfrg-ir-data opt-lambda)))
+          (rsfrg-ir-line opt-def))
   "optimized body span line was not preserved")
-(v2-opt-check
-  (and (> (v2-ir-start (nth 1 (v2-ir-data opt-lambda)))
-          (v2-ir-start opt-def))
-       (< (v2-ir-start (nth 1 (v2-ir-data opt-lambda)))
-          (v2-ir-end (nth 1 (v2-ir-data opt-lambda)))))
+(rsfrg-opt-check
+  (and (> (rsfrg-ir-start (nth 1 (rsfrg-ir-data opt-lambda)))
+          (rsfrg-ir-start opt-def))
+       (< (rsfrg-ir-start (nth 1 (rsfrg-ir-data opt-lambda)))
+          (rsfrg-ir-end (nth 1 (rsfrg-ir-data opt-lambda)))))
   "optimized body span offset was not preserved")
 
 ; Optimizer is idempotent on already-optimized IR.
-(define once (v2-opt-from-source "(define (f x) (+ (if #t 1 2) x))"))
-(define twice (v2-optimize once))
-(v2-opt-check (equal? (v2-anf-dump-list once) (v2-anf-dump-list twice))
+(define once (rsfrg-opt-from-source "(define (f x) (+ (if #t 1 2) x))"))
+(define twice (rsfrg-optimize once))
+(rsfrg-opt-check (equal? (rsfrg-anf-dump-list once) (rsfrg-anf-dump-list twice))
               "optimizer was not idempotent")
 
 ; Optimizing an empty program yields an empty list.
-(v2-opt-check (null? (v2-optimize nil))
+(rsfrg-opt-check (null? (rsfrg-optimize nil))
               "optimizer did not handle empty program")
 
 ; Nested let shadowing the same temp name must not confuse use counting or
 ; substitute across the inner binding.
-(define shadow-source (list 'v2-ast 'literal 0 0 1 1 1 1 1))
+(define shadow-source (list 'rsfrg-ast 'literal 0 0 1 1 1 1 1))
 (define shadow-call
-  (v2-ir 'call
-         (cons (v2-ir 'external (list 'external 'g) shadow-source) nil)
+  (rsfrg-ir 'call
+         (cons (rsfrg-ir 'external (list 'external 'g) shadow-source) nil)
          shadow-source))
 (define shadow-inner
-  (v2-ir 'let
-         (list 'v2_tmp_1 shadow-call
-               (v2-ir 'temp 'v2_tmp_1 shadow-source))
+  (rsfrg-ir 'let
+         (list 'rsfrg_tmp_1 shadow-call
+               (rsfrg-ir 'temp 'rsfrg_tmp_1 shadow-source))
          shadow-source))
 (define shadow-outer
-  (v2-ir 'let
-         (list 'v2_tmp_1
-               (v2-ir 'literal 1 shadow-source)
+  (rsfrg-ir 'let
+         (list 'rsfrg_tmp_1
+               (rsfrg-ir 'literal 1 shadow-source)
                shadow-inner)
          shadow-source))
-(v2-opt-check
-  (equal? (v2-anf-dump-list (v2-optimize (list shadow-outer)))
-          '((let v2_tmp_1 (call (external g)) (temp v2_tmp_1))))
+(rsfrg-opt-check
+  (equal? (rsfrg-anf-dump-list (rsfrg-optimize (list shadow-outer)))
+          '((let rsfrg_tmp_1 (call (external g)) (temp rsfrg_tmp_1))))
   "optimizer substituted into a shadowed nested let binding")
 
 ; Outer temp used once outside a shadowing inner let; substitution must leave
 ; the shadowed inner binding untouched.
 (define shadow-use-call
-  (v2-ir 'call
-         (cons (v2-ir 'external (list 'external '+) shadow-source)
+  (rsfrg-ir 'call
+         (cons (rsfrg-ir 'external (list 'external '+) shadow-source)
                (list shadow-inner
-                     (v2-ir 'temp 'v2_tmp_1 shadow-source)))
+                     (rsfrg-ir 'temp 'rsfrg_tmp_1 shadow-source)))
          shadow-source))
 (define shadow-use-outer
-  (v2-ir 'let
-         (list 'v2_tmp_1
-               (v2-ir 'literal 1 shadow-source)
+  (rsfrg-ir 'let
+         (list 'rsfrg_tmp_1
+               (rsfrg-ir 'literal 1 shadow-source)
                shadow-use-call)
          shadow-source))
-(v2-opt-check
-  (equal? (v2-anf-dump-list (v2-optimize (list shadow-use-outer)))
+(rsfrg-opt-check
+  (equal? (rsfrg-anf-dump-list (rsfrg-optimize (list shadow-use-outer)))
           '((call (external +)
-                  (let v2_tmp_1 (call (external g)) (temp v2_tmp_1))
+                  (let rsfrg_tmp_1 (call (external g)) (temp rsfrg_tmp_1))
                   (literal 1))))
   "optimizer lost or mis-substituted outer temp through shadowing let")
 
 ; Safe immediate lambda call from let expansion is beta-inlined to a temp let
 ; (avoiding runtime closure allocation), while mutated/captured parameters stay
 ; as ordinary lambda calls.
-(v2-opt-check
-  (equal? (v2-opt-dump-text "(define (f x) (let ((y 1)) (+ x y)))")
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text "(define (f x) (let ((y 1)) (+ x y)))")
           '((define 0 f
               (lambda (x)
-                (let v2_tmp_1
+                (let rsfrg_tmp_1
                   (literal 1)
                   (call (external +)
                         (local x 0 0)
-                        (temp v2_tmp_1)))))))
+                        (temp rsfrg_tmp_1)))))))
   "safe let lambda was not beta-inlined")
-(v2-opt-check
-  (equal? (v2-opt-dump-text
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text
             "(define (f) (let ((x 1)) (set! x 2) x))")
           '((define 0 f
               (lambda nil
                 (call
                   (lambda (x)
-                    (let v2_tmp_1
+                    (let rsfrg_tmp_1
                       (set! (local x 0 0) (literal 2))
                       (local x 0 0)))
                   (literal 1))))))
   "mutated let lambda parameter was incorrectly inlined")
-(v2-opt-check
-  (equal? (v2-opt-dump-text
+(rsfrg-opt-check
+  (equal? (rsfrg-opt-dump-text
             "(define (f) (let ((x 1)) (lambda () x)))")
           '((define 0 f
               (lambda nil

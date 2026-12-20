@@ -1,4 +1,4 @@
-; REAL compiler v2 top-level multi-file source loader.
+; REAL compiler rsfrg top-level multi-file source loader.
 ;
 ; Resolves top-level (load-file "path") forms recursively before expansion.
 ; Loaded paths are de-duplicated to keep module load-file directives (for
@@ -6,60 +6,60 @@
 ; Only top-level load-file forms are consumed; a nested load-file remains an
 ; ordinary call and is rejected later by backends that do not support it.
 
-(define (v2-load-member? path paths)
+(define (rsfrg-load-member? path paths)
   (cond
     ((null? paths) #f)
     ((equal? path (car paths)) #t)
-    (else (v2-load-member? path (cdr paths)))))
+    (else (rsfrg-load-member? path (cdr paths)))))
 
-(define (v2-load-form-path form)
-  (if (v2-node-list? form)
-      (let* ((data (v2-node-data form))
+(define (rsfrg-load-form-path form)
+  (if (rsfrg-node-list? form)
+      (let* ((data (rsfrg-node-data form))
              (items (car data))
              (tail (cdr data)))
         (if (and (null? tail)
                  (pair? items)
                  (pair? (cdr items))
                  (null? (cdr (cdr items)))
-                 (v2-node-atom? (car items))
-                 (symbol? (v2-node-data (car items)))
-                 (equal? (v2-node-data (car items)) 'load-file)
-                 (v2-node-atom? (nth 1 items))
-                 (string? (v2-node-data (nth 1 items))))
-            (v2-node-data (nth 1 items))
+                 (rsfrg-node-atom? (car items))
+                 (symbol? (rsfrg-node-data (car items)))
+                 (equal? (rsfrg-node-data (car items)) 'load-file)
+                 (rsfrg-node-atom? (nth 1 items))
+                 (string? (rsfrg-node-data (nth 1 items))))
+            (rsfrg-node-data (nth 1 items))
             #f))
       #f))
 
-(define (v2-load-form-list forms file loaded acc)
+(define (rsfrg-load-form-list forms file loaded acc)
   (if (null? forms)
       (list #t (reverse acc) loaded)
-      (let ((included (v2-load-form-path (car forms))))
+      (let ((included (rsfrg-load-form-path (car forms))))
         (if included
-            (let ((sub (v2-load-file-into included loaded)))
+            (let ((sub (rsfrg-load-file-into included loaded)))
               (if (not (nth 0 sub))
                   (list #f (nth 1 sub) loaded)
-                  (v2-load-form-list
+                  (rsfrg-load-form-list
                     (cdr forms) file (nth 2 sub)
                     (append (reverse (nth 1 sub)) acc))))
-            (v2-load-form-list
+            (rsfrg-load-form-list
               (cdr forms) file loaded (cons (car forms) acc))))))
 
-(define (v2-load-file-into path loaded)
-  (if (v2-load-member? path loaded)
+(define (rsfrg-load-file-into path loaded)
+  (if (rsfrg-load-member? path loaded)
       (list #t nil loaded)
-      (let ((read (v2r-read-file-result path)))
+      (let ((read (rsfrg-r-read-file-result path)))
         (if (not (nth 0 read))
             (list #f read loaded)
-            (v2-load-form-list (nth 1 read) path (cons path loaded) nil)))))
+            (rsfrg-load-form-list (nth 1 read) path (cons path loaded) nil)))))
 
-(define (v2-load-source-result path)
-  (let ((res (v2-load-file-into path nil)))
+(define (rsfrg-load-source-result path)
+  (let ((res (rsfrg-load-file-into path nil)))
     (if (nth 0 res)
         (list #t (nth 1 res))
         (nth 1 res))))
 
-(define (v2-load-source path)
-  (let ((result (v2-load-source-result path)))
+(define (rsfrg-load-source path)
+  (let ((result (rsfrg-load-source-result path)))
     (if (nth 0 result)
         (nth 1 result)
         (error (nth 1 result)))))

@@ -558,7 +558,7 @@ resolution, prepends `<root>/beal/core.beal` and `<root>/beal/prelude.beal`
 instead of the REAL bootstrap, compiles `.beal` files or `manifest.beal`
 projects through `rxc-compile-source-paths-with-bootstrap`, assembles them
 with `rvasm.real`, and runs the resulting bytecode through the existing
-pre-v2 VM and host-call bridge. Entry points: `beal-compile-file`,
+legacy VM and host-call bridge. Entry points: `beal-compile-file`,
 `beal-compile-project`, `beal-build-file`, `beal-build-project`,
 `beal-write-bytecode`, `beal-run-file`, `beal-run-project` and
 `beal-run-bytecode` (plus `beal-compile-asm-*` for the intermediate assembly).

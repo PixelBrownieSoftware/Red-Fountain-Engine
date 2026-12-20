@@ -1,4 +1,4 @@
-; REAL compiler v2 closure conversion tests.
+; REAL compiler rsfrg closure conversion tests.
 (load-file "compiler/redstoneforge/reader.real")
 (load-file "compiler/redstoneforge/expand.real")
 (load-file "compiler/redstoneforge/core.real")
@@ -7,74 +7,74 @@
 (load-file "compiler/redstoneforge/optimize.real")
 (load-file "compiler/redstoneforge/closure.real")
 
-(define (v2-clo-check condition message)
+(define (rsfrg-clo-check condition message)
   (if condition #t (error message)))
 
-(define (v2-clo-optimized-from-source text)
-  (let ((expanded (v2-expand-result text)))
-    (v2-clo-check (nth 0 expanded) "expand failed in closure test")
-    (let ((core (v2-lower-syntax-list-result (nth 1 expanded) "")))
-      (v2-clo-check (nth 0 core) "core lowering failed in closure test")
-      (let ((resolved (v2-resolve-program-result (nth 1 core) "")))
-        (v2-clo-check (nth 0 resolved) "resolver failed in closure test")
-        (let ((anf (v2-anf-lower-result (nth 1 resolved) "")))
-          (v2-clo-check (nth 0 anf) (nth 1 anf))
-          (v2-optimize (nth 1 anf)))))))
+(define (rsfrg-clo-optimized-from-source text)
+  (let ((expanded (rsfrg-expand-result text)))
+    (rsfrg-clo-check (nth 0 expanded) "expand failed in closure test")
+    (let ((core (rsfrg-lower-syntax-list-result (nth 1 expanded) "")))
+      (rsfrg-clo-check (nth 0 core) "core lowering failed in closure test")
+      (let ((resolved (rsfrg-resolve-program-result (nth 1 core) "")))
+        (rsfrg-clo-check (nth 0 resolved) "resolver failed in closure test")
+        (let ((anf (rsfrg-anf-lower-result (nth 1 resolved) "")))
+          (rsfrg-clo-check (nth 0 anf) (nth 1 anf))
+          (rsfrg-optimize (nth 1 anf)))))))
 
-(define (v2-clo-converted text)
-  (let ((result (v2-closure-convert-result
-                  (v2-clo-optimized-from-source text) "")))
-    (v2-clo-check (nth 0 result)
+(define (rsfrg-clo-converted text)
+  (let ((result (rsfrg-closure-convert-result
+                  (rsfrg-clo-optimized-from-source text) "")))
+    (rsfrg-clo-check (nth 0 result)
                   (string-append "closure conversion failed for " text))
     (nth 1 result)))
 
-(define (v2-clo-dump-text text)
-  (v2-closure-dump-list (v2-clo-converted text)))
+(define (rsfrg-clo-dump-text text)
+  (rsfrg-closure-dump-list (rsfrg-clo-converted text)))
 
 ; Simple lambda, no captures, parameter references become param atoms.
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(define (f x) (+ x 1))")
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(define (f x) (+ x 1))")
           '((define 0 f
-              (lambda v2_fn_1 (x) nil
+              (lambda rsfrg_fn_1 (x) nil
                 (call (external +) (param 0 x) (literal 1))))))
   "simple closure conversion mismatch")
 
 ; Top-level lambda expression and zero-parameter closure.
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(define (f) 42)")
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(define (f) 42)")
           '((define 0 f
-              (lambda v2_fn_1 nil nil (literal 42)))))
+              (lambda rsfrg_fn_1 nil nil (literal 42)))))
   "zero-parameter closure mismatch")
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(lambda (x) x)")
-          '((lambda v2_fn_1 (x) nil (param 0 x))))
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(lambda (x) x)")
+          '((lambda rsfrg_fn_1 (x) nil (param 0 x))))
   "top-level lambda closure mismatch")
 
 ; Captured parameter is boxed; inner lambda captures the box and reads box-ref.
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(define (f x) (lambda (y) (+ x y)))")
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(define (f x) (lambda (y) (+ x y)))")
           '((define 0 f
-              (lambda v2_fn_1 (x) nil
-                (let v2_box_1
+              (lambda rsfrg_fn_1 (x) nil
+                (let rsfrg_box_1
                   (box (param 0 x))
-                  (lambda v2_fn_2 (y) ((temp v2_box_1))
+                  (lambda rsfrg_fn_2 (y) ((temp rsfrg_box_1))
                     (call (external +)
                           (box-ref (env 0 x))
                           (param 0 y))))))))
   "single free variable closure mismatch")
 
 ; Multi-level closure: captures propagate through an intermediate lambda.
-(v2-clo-check
-  (equal? (v2-clo-dump-text
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text
             "(define (f x) (lambda (y) (lambda (z) (+ x y z))))")
           '((define 0 f
-              (lambda v2_fn_1 (x) nil
-                (let v2_box_1
+              (lambda rsfrg_fn_1 (x) nil
+                (let rsfrg_box_1
                   (box (param 0 x))
-                  (lambda v2_fn_2 (y) ((temp v2_box_1))
-                    (let v2_box_2
+                  (lambda rsfrg_fn_2 (y) ((temp rsfrg_box_1))
+                    (let rsfrg_box_2
                       (box (param 0 y))
-                      (lambda v2_fn_3 (z) ((env 0 x) (temp v2_box_2))
+                      (lambda rsfrg_fn_3 (z) ((env 0 x) (temp rsfrg_box_2))
                         (call (external +)
                               (box-ref (env 0 x))
                               (box-ref (env 1 y))
@@ -82,150 +82,150 @@
   "multi-level closure capture mismatch")
 
 ; Multiple captured parameters get boxes and env slots in parameter order.
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(define (f x y) (lambda () (+ x y)))")
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(define (f x y) (lambda () (+ x y)))")
           '((define 0 f
-              (lambda v2_fn_1 (x y) nil
-                (let v2_box_1
+              (lambda rsfrg_fn_1 (x y) nil
+                (let rsfrg_box_1
                   (box (param 0 x))
-                  (let v2_box_2
+                  (let rsfrg_box_2
                     (box (param 1 y))
-                    (lambda v2_fn_2 nil ((temp v2_box_1) (temp v2_box_2))
+                    (lambda rsfrg_fn_2 nil ((temp rsfrg_box_1) (temp rsfrg_box_2))
                       (call (external +)
                             (box-ref (env 0 x))
                             (box-ref (env 1 y))))))))))
   "multiple captured parameters closure mismatch")
 
 ; Shadowed parameter is not captured and is not boxed.
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(define (f x) (lambda (x) x))")
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(define (f x) (lambda (x) x))")
           '((define 0 f
-              (lambda v2_fn_1 (x) nil
-                (lambda v2_fn_2 (x) nil (param 0 x))))))
+              (lambda rsfrg_fn_1 (x) nil
+                (lambda rsfrg_fn_2 (x) nil (param 0 x))))))
   "shadowed parameter was incorrectly captured")
 
 ; Closure created as a call argument captures the enclosing box.
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(define (f x) (g (lambda (y) (+ x y))))")
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(define (f x) (g (lambda (y) (+ x y))))")
           '((define 0 f
-              (lambda v2_fn_1 (x) nil
-                (let v2_box_1
+              (lambda rsfrg_fn_1 (x) nil
+                (let rsfrg_box_1
                   (box (param 0 x))
                   (call (external g)
-                        (lambda v2_fn_2 (y) ((temp v2_box_1))
+                        (lambda rsfrg_fn_2 (y) ((temp rsfrg_box_1))
                           (call (external +)
                                 (box-ref (env 0 x))
                                 (param 0 y)))))))))
   "closure in call argument mismatch")
 
 ; Non-captured mutable parameter uses direct param set! without boxing.
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(define (f x) (set! x 1))")
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(define (f x) (set! x 1))")
           '((define 0 f
-              (lambda v2_fn_1 (x) nil
+              (lambda rsfrg_fn_1 (x) nil
                 (set! (param 0 x) (literal 1))))))
   "non-captured mutable parameter mismatch")
 
 ; Let temp and global references are preserved without capture.
-(v2-clo-check
-  (equal? (v2-clo-dump-text "(define (f x) (+ (g x) 1))")
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text "(define (f x) (+ (g x) 1))")
           '((define 0 f
-              (lambda v2_fn_1 (x) nil
-                (let v2_tmp_1
+              (lambda rsfrg_fn_1 (x) nil
+                (let rsfrg_tmp_1
                   (call (external g) (param 0 x))
                   (call (external +)
-                        (temp v2_tmp_1)
+                        (temp rsfrg_tmp_1)
                         (literal 1)))))))
   "let temp closure conversion mismatch")
-(v2-clo-check
-  (equal? (v2-clo-dump-text
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text
             "(define (g y) y)
              (define (f x) (+ (g x) 1))")
           '((define 0 g
-              (lambda v2_fn_1 (y) nil (param 0 y)))
+              (lambda rsfrg_fn_1 (y) nil (param 0 y)))
             (define 1 f
-              (lambda v2_fn_2 (x) nil
-                (let v2_tmp_1
+              (lambda rsfrg_fn_2 (x) nil
+                (let rsfrg_tmp_1
                   (call (global g 0) (param 0 x))
                   (call (external +)
-                        (temp v2_tmp_1)
+                        (temp rsfrg_tmp_1)
                         (literal 1)))))))
   "global reference closure conversion mismatch")
 
 ; Mutable captured variable is shared through one box across both closures.
-(v2-clo-check
-  (equal? (v2-clo-dump-text
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text
             "(define (f)
                (let ((x 0))
                  (list (lambda () (set! x (+ x 1)) x)
                        (lambda () x))))")
           '((define 0 f
-              (lambda v2_fn_1 nil nil
+              (lambda rsfrg_fn_1 nil nil
                 (call
-                  (lambda v2_fn_2 (x) nil
-                    (let v2_box_1
+                  (lambda rsfrg_fn_2 (x) nil
+                    (let rsfrg_box_1
                       (box (param 0 x))
                       (call (external list)
-                            (lambda v2_fn_3 nil ((temp v2_box_1))
-                              (let v2_tmp_2
-                                (let v2_tmp_1
+                            (lambda rsfrg_fn_3 nil ((temp rsfrg_box_1))
+                              (let rsfrg_tmp_2
+                                (let rsfrg_tmp_1
                                   (call (external +)
                                         (box-ref (env 0 x))
                                         (literal 1))
-                                  (box-set! (env 0 x) (temp v2_tmp_1)))
+                                  (box-set! (env 0 x) (temp rsfrg_tmp_1)))
                                 (box-ref (env 0 x))))
-                            (lambda v2_fn_4 nil ((temp v2_box_1))
+                            (lambda rsfrg_fn_4 nil ((temp rsfrg_box_1))
                               (box-ref (env 0 x))))))
                   (literal 0))))))
   "mutable captured closure mismatch")
 
 ; Global set! stays a global descriptor through closure conversion.
-(v2-clo-check
-  (equal? (v2-clo-dump-text
+(rsfrg-clo-check
+  (equal? (rsfrg-clo-dump-text
             "(define g 1)
              (define (set-g) (set! g 7))")
           '((define 0 g (literal 1))
             (define 1 set-g
-              (lambda v2_fn_1 nil nil
+              (lambda rsfrg_fn_1 nil nil
                 (set! (global g 0) (literal 7))))))
   "global set! closure conversion mismatch")
 
 ; Converted atom spans preserve the original use-site location.
 (define span-converted
-  (v2-clo-converted "(define (f x)\n  (+ x 1))"))
+  (rsfrg-clo-converted "(define (f x)\n  (+ x 1))"))
 (define span-def (car span-converted))
-(define span-lambda (nth 2 (v2-ir-data span-def)))
-(define span-call (nth 3 (v2-ir-data span-lambda)))
-(define span-param (car (cdr (v2-ir-data span-call))))
-(v2-clo-check (= (v2-ir-line span-param) 2)
+(define span-lambda (nth 2 (rsfrg-ir-data span-def)))
+(define span-call (nth 3 (rsfrg-ir-data span-lambda)))
+(define span-param (car (cdr (rsfrg-ir-data span-call))))
+(rsfrg-clo-check (= (rsfrg-ir-line span-param) 2)
               "closure-converted param span line was not preserved")
-(v2-clo-check (equal? (v2-ir-kind span-param) 'param)
+(rsfrg-clo-check (equal? (rsfrg-ir-kind span-param) 'param)
               "closure-converted atom kind mismatch")
 
 ; Names reset between programs.
-(define c1 (v2-clo-dump-text "(define (f x) (lambda (y) (+ x y)))"))
-(define c2 (v2-clo-dump-text "(define (f x) (lambda (y) (+ x y)))"))
-(v2-clo-check (equal? c1 c2)
+(define c1 (rsfrg-clo-dump-text "(define (f x) (lambda (y) (+ x y)))"))
+(define c2 (rsfrg-clo-dump-text "(define (f x) (lambda (y) (+ x y)))"))
+(rsfrg-clo-check (equal? c1 c2)
               "closure conversion names were not deterministic")
 
 ; Structured error for an unresolved local reference.
 (define fake-source
-  (list 'v2-ast 'literal 0 0 1 1 1 1 1))
+  (list 'rsfrg-ast 'literal 0 0 1 1 1 1 1))
 (define bad-ir
-  (v2-ir 'local (list 'local 'x 1 0) fake-source))
+  (rsfrg-ir 'local (list 'local 'x 1 0) fake-source))
 (define bad-result
-  (v2-closure-convert-result (list bad-ir) "closure_test.real"))
-(v2-clo-check (not (nth 0 bad-result))
+  (rsfrg-closure-convert-result (list bad-ir) "closure_test.real"))
+(rsfrg-clo-check (not (nth 0 bad-result))
               "unresolved local was accepted by closure conversion")
-(v2-clo-check (equal? (nth 2 bad-result) "closure")
+(rsfrg-clo-check (equal? (nth 2 bad-result) "closure")
               "closure error kind mismatch")
-(v2-clo-check (equal? (nth 3 bad-result) "closure_test.real")
+(rsfrg-clo-check (equal? (nth 3 bad-result) "closure_test.real")
               "closure error file mismatch")
-(v2-clo-check (equal? (nth 4 bad-result) 1)
+(rsfrg-clo-check (equal? (nth 4 bad-result) 1)
               "closure error line mismatch")
-(v2-clo-check (equal? (nth 5 bad-result) 1)
+(rsfrg-clo-check (equal? (nth 5 bad-result) 1)
               "closure error column mismatch")
-(v2-clo-check (equal? (nth 6 bad-result) 0)
+(rsfrg-clo-check (equal? (nth 6 bad-result) 0)
               "closure error offset mismatch")
 
 (define (update) nil)

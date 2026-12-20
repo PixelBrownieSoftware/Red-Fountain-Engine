@@ -1,4 +1,4 @@
-; REAL compiler v2 native runtime ABI.
+; REAL compiler rsfrg native runtime ABI.
 ;
 ; Portable 64-bit value and object layout shared by native backends.  This is
 ; the first backend ABI (x86-64/Linux) and is intentionally small; it will be
@@ -39,18 +39,18 @@
 ; Generated function code keeps live values on the rbp stack frame and never
 ; relies on r12-r15 being preserved across calls. Runtime helpers may use
 ; r8-r15 as scratch/internal state; helpers that call another helper keep
-; state across it in r12-r15. v2_rt_alloc preserves rsi/rdx/r8-r15 and only
-; clobbers rax/rcx/rdi, so internal helpers may use it while holding live state
-; in those registers. No libc ABI is assumed; runtime helpers and syscalls are
+; state across it in r12-r15. rsfrg_rt_alloc clobbers rax/rcx (result in rax)
+; and preserves rsi/rdx/rdi/r8-r15, so internal helpers may use it while holding
+; live state in those registers. No libc ABI is assumed; syscalls are
 ; leaf/internal code.
 ;
 ; Linux x86-64 syscall ABI used directly by the native runtime:
 ;   rax = syscall number, args rdi/rsi/rdx/r10/r8/r9; result in rax (negative
 ;   errno on failure).  The x86-64 backend captures raw argc/argv from the
-;   process initial stack at _start into .bss globals (v2_argc/v2_argv).
+;   process initial stack at _start into .bss globals (rsfrg_argc/rsfrg_argv).
 ;   (args) returns a list of heap strings including argv[0], capped at
-;   v2-abi-max-argv entries; (arg-count) returns raw argc.  (file-read) reads
-;   at most v2-abi-max-file-size bytes and returns nil on errors/missing/
+;   rsfrg-abi-max-argv entries; (arg-count) returns raw argc.  (file-read) reads
+;   at most rsfrg-abi-max-file-size bytes and returns nil on errors/missing/
 ;   too-large files or insufficient heap; (file-write) returns #t/#f;
 ;   (file-exists?) uses access(F_OK).  (file-write-bytes path bytes)
 ;   streams a byte list 0..255 through a fixed 4096-byte .bss buffer.
@@ -58,120 +58,123 @@
 ;   empty leading/trailing segments.  (gensym)/(gensym prefix) use a monotonic
 ;   counter and a 512-byte .bss buffer (prefix <= 480 bytes).  The symbol intern
 ;   table holds 16384 entries and aborts cleanly when full; (symbol-count)
-;   reports current count (no GC, so this is also high-water).  (floor x)
+;   reports current count (intern entries are GC roots and are not reclaimed,
+;   so this is also high-water).  (floor x)
 ;   accepts fixnums only and returns identity; non-numbers are type errors.
 ;   (error msg) is NOT catchable by catch-result in the host semantics; native
 ;   prints the string message (or generic runtime error) to stderr and exits 1.
-;   The bump heap is mmap-backed (v2-abi-heap-size bytes) rather than static
-;   .bss, keeping virtual size bounded while allowing large Stage-1 builds
-;   without a full GC.
+;   The heap is mmap-backed (rsfrg-abi-heap-size bytes) rather than static
+;   .bss, using a bounds-checked bump allocator plus free-list reuse. Explicit
+;   (gc-collect) safe points run non-moving mark-sweep over validated object
+;   starts; heap-used is the bump high-water, heap-live is the last collected
+;   live-byte total, and gc-count is the completed collection count.
 
-(define v2-abi-tag-mask 7)
+(define rsfrg-abi-tag-mask 7)
 
-(define v2-abi-tag-fixnum 0)
-(define v2-abi-tag-false 1)
-(define v2-abi-tag-true 2)
-(define v2-abi-tag-nil 3)
-(define v2-abi-tag-heap 4)
+(define rsfrg-abi-tag-fixnum 0)
+(define rsfrg-abi-tag-false 1)
+(define rsfrg-abi-tag-true 2)
+(define rsfrg-abi-tag-nil 3)
+(define rsfrg-abi-tag-heap 4)
 
-(define v2-abi-false 1)
-(define v2-abi-true 2)
-(define v2-abi-nil 3)
+(define rsfrg-abi-false 1)
+(define rsfrg-abi-true 2)
+(define rsfrg-abi-nil 3)
 
-(define v2-abi-fixnum-scale 8)
+(define rsfrg-abi-fixnum-scale 8)
 
-(define v2-abi-obj-closure 1)
-(define v2-abi-obj-box 2)
-(define v2-abi-obj-pair 3)
-(define v2-abi-obj-string 4)
-(define v2-abi-obj-symbol 5)
-(define v2-abi-obj-float 6)
+(define rsfrg-abi-obj-closure 1)
+(define rsfrg-abi-obj-box 2)
+(define rsfrg-abi-obj-pair 3)
+(define rsfrg-abi-obj-string 4)
+(define rsfrg-abi-obj-symbol 5)
+(define rsfrg-abi-obj-float 6)
 
-(define v2-abi-closure-type-offset 0)
-(define v2-abi-closure-code-offset 8)
-(define v2-abi-closure-arity-offset 16)
-(define v2-abi-closure-env-count-offset 24)
-(define v2-abi-closure-env-base 32)
+(define rsfrg-abi-closure-type-offset 0)
+(define rsfrg-abi-closure-code-offset 8)
+(define rsfrg-abi-closure-arity-offset 16)
+(define rsfrg-abi-closure-env-count-offset 24)
+(define rsfrg-abi-closure-env-base 32)
 
-(define v2-abi-box-type-offset 0)
-(define v2-abi-box-value-offset 8)
+(define rsfrg-abi-box-type-offset 0)
+(define rsfrg-abi-box-value-offset 8)
 
-(define v2-abi-pair-type-offset 0)
-(define v2-abi-pair-car-offset 8)
-(define v2-abi-pair-cdr-offset 16)
+(define rsfrg-abi-pair-type-offset 0)
+(define rsfrg-abi-pair-car-offset 8)
+(define rsfrg-abi-pair-cdr-offset 16)
 
-(define v2-abi-string-type-offset 0)
-(define v2-abi-string-length-offset 8)
-(define v2-abi-string-bytes-offset 16)
+(define rsfrg-abi-string-type-offset 0)
+(define rsfrg-abi-string-length-offset 8)
+(define rsfrg-abi-string-bytes-offset 16)
 
-(define v2-abi-symbol-type-offset 0)
-(define v2-abi-symbol-length-offset 8)
-(define v2-abi-symbol-bytes-offset 16)
+(define rsfrg-abi-symbol-type-offset 0)
+(define rsfrg-abi-symbol-length-offset 8)
+(define rsfrg-abi-symbol-bytes-offset 16)
 
-(define v2-abi-float-type-offset 0)
-(define v2-abi-float-value-offset 8)
+(define rsfrg-abi-float-type-offset 0)
+(define rsfrg-abi-float-value-offset 8)
 
-(define (v2-abi-fixnum-encode value)
-  (* value v2-abi-fixnum-scale))
+(define (rsfrg-abi-fixnum-encode value)
+  (* value rsfrg-abi-fixnum-scale))
 
-(define (v2-abi-closure-size env-count)
-  (+ v2-abi-closure-env-base (* 8 env-count)))
+(define (rsfrg-abi-closure-size env-count)
+  (+ rsfrg-abi-closure-env-base (* 8 env-count)))
 
-(define (v2-abi-box-size) 16)
+(define (rsfrg-abi-box-size) 16)
 
-(define (v2-abi-pair-size) 24)
+(define (rsfrg-abi-pair-size) 24)
 
-(define (v2-abi-string-size byte-length)
-  (+ v2-abi-string-bytes-offset byte-length 1))
+(define (rsfrg-abi-string-size byte-length)
+  (+ rsfrg-abi-string-bytes-offset byte-length 1))
 
-(define (v2-abi-symbol-size byte-length)
-  (+ v2-abi-symbol-bytes-offset byte-length 1))
+(define (rsfrg-abi-symbol-size byte-length)
+  (+ rsfrg-abi-symbol-bytes-offset byte-length 1))
 
-(define (v2-abi-float-size) 16)
+(define (rsfrg-abi-float-size) 16)
 
 ; Native runtime limits / Linux x86-64 syscall constants.
-(define v2-abi-heap-size 1073741824) ; 1 GiB mmap-backed no-GC bump heap
-(define v2-abi-max-argv 256)
-(define v2-abi-max-file-size 1048576)
+(define rsfrg-abi-heap-size 1073741824) ; 1 GiB mmap-backed GC heap
+(define rsfrg-abi-max-argv 256)
+(define rsfrg-abi-max-file-size 1048576)
 
-(define v2-abi-sys-read 0)
-(define v2-abi-sys-mmap 9)
-(define v2-abi-sys-write 1)
-(define v2-abi-sys-close 3)
-(define v2-abi-sys-fstat 5)
-(define v2-abi-sys-access 21)
-(define v2-abi-sys-exit 60)
-(define v2-abi-sys-openat 257)
-(define v2-abi-prot-rw 3)
-(define v2-abi-map-private 2)
-(define v2-abi-map-anonymous 32)
+(define rsfrg-abi-sys-read 0)
+(define rsfrg-abi-sys-mmap 9)
+(define rsfrg-abi-sys-write 1)
+(define rsfrg-abi-sys-close 3)
+(define rsfrg-abi-sys-fstat 5)
+(define rsfrg-abi-sys-access 21)
+(define rsfrg-abi-sys-exit 60)
+(define rsfrg-abi-sys-openat 257)
+(define rsfrg-abi-prot-rw 3)
+(define rsfrg-abi-map-private 2)
+(define rsfrg-abi-map-anonymous 32)
 
-(define v2-abi-at-fdcwd -100)
-(define v2-abi-o-rdonly 0)
-(define v2-abi-o-wronly 1)
-(define v2-abi-o-creat 64)
-(define v2-abi-o-trunc 512)
-(define v2-abi-file-write-flags
-  (+ v2-abi-o-wronly v2-abi-o-creat v2-abi-o-trunc))
-(define v2-abi-file-mode 420) ; 0644 octal
-(define v2-abi-stat-size 144)
-(define v2-abi-stat-size-offset 48)
-(define v2-abi-file-buffer-size 4096)
-(define v2-abi-symbol-table-limit 16384)
-(define v2-abi-gensym-buffer-size 512)
-(define v2-abi-gensym-max-prefix 480)
-(define v2-abi-handler-capacity 256)
+(define rsfrg-abi-at-fdcwd -100)
+(define rsfrg-abi-o-rdonly 0)
+(define rsfrg-abi-o-wronly 1)
+(define rsfrg-abi-o-creat 64)
+(define rsfrg-abi-o-trunc 512)
+(define rsfrg-abi-file-write-flags
+  (+ rsfrg-abi-o-wronly rsfrg-abi-o-creat rsfrg-abi-o-trunc))
+(define rsfrg-abi-file-mode 420) ; 0644 octal
+(define rsfrg-abi-stat-size 144)
+(define rsfrg-abi-stat-size-offset 48)
+(define rsfrg-abi-file-buffer-size 4096)
+(define rsfrg-abi-symbol-table-limit 16384)
+(define rsfrg-abi-gensym-buffer-size 512)
+(define rsfrg-abi-gensym-max-prefix 480)
+(define rsfrg-abi-handler-capacity 256)
 
 ; Stable dispatch/global-cell table layout.
-; Top-level globals live in contiguous v2_global_cells (one 8-byte cell each).
-; v2_dispatch_entries is an array of 32-byte records:
+; Top-level globals live in contiguous rsfrg_global_cells (one 8-byte cell each).
+; rsfrg_dispatch_entries is an array of 32-byte records:
 ;   [0]  name pointer (NUL-terminated bytes in .rodata)
 ;   [8]  name byte length
 ;   [16] flags (bit 0 = define-persistent)
 ;   [24] global cell index
-(define v2-abi-dispatch-entry-name-offset 0)
-(define v2-abi-dispatch-entry-length-offset 8)
-(define v2-abi-dispatch-entry-flags-offset 16)
-(define v2-abi-dispatch-entry-index-offset 24)
-(define v2-abi-dispatch-entry-size 32)
-(define v2-abi-dispatch-flag-persistent 1)
+(define rsfrg-abi-dispatch-entry-name-offset 0)
+(define rsfrg-abi-dispatch-entry-length-offset 8)
+(define rsfrg-abi-dispatch-entry-flags-offset 16)
+(define rsfrg-abi-dispatch-entry-index-offset 24)
+(define rsfrg-abi-dispatch-entry-size 32)
+(define rsfrg-abi-dispatch-flag-persistent 1)

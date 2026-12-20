@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stage-1 native self-hosting spike verification.
-#   2a: compile/assemble/run tests/v2_stage1_inline_optimizer.real with the
+#   2a: compile/assemble/run tests/rsfrg_stage1_inline_optimizer.real with the
 #       REAL-native assembler + ELF writer.
 #   2b: load reader/macro/expand/core/resolve/ir/optimize/closure/x86_64/
 #       x86_asm/elf64 + stage1 driver via top-level load-file, compile and
@@ -16,27 +16,27 @@ cd "$root"
 # Host interpreter recursion depth for assembling the larger compiler image.
 ulimit -s 65536 2>/dev/null || true
 
-dir=$(mktemp -d "${TMPDIR:-/tmp}/rfe-v2-stage1.XXXXXX")
+dir=$(mktemp -d "${TMPDIR:-/tmp}/rfe-rsfrg-stage1.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 
 compile_asm() {
     src=$1
     asm=$2
-    V2_SRC="$src" V2_ASM="$asm" \
-        "$game" --headless --ticks 1 tests/v2_stage1_compile_asm.real \
+    RSFRG_SRC="$src" RSFRG_ASM="$asm" \
+        "$game" --headless --ticks 1 tests/rsfrg_stage1_compile_asm.real \
         >/dev/null
 }
 
 assemble_elf() {
     asm=$1
     elf=$2
-    V2_ASM="$asm" V2_OUT="$elf" \
-        "$game" --headless --ticks 1 tests/v2_stage1_assemble_elf.real \
+    RSFRG_ASM="$asm" RSFRG_OUT="$elf" \
+        "$game" --headless --ticks 1 tests/rsfrg_stage1_assemble_elf.real \
         >/dev/null
 }
 
 # --- 2a: inline optimizer/evaluator ---
-compile_asm tests/v2_stage1_inline_optimizer.real "$dir/stage1a.s"
+compile_asm tests/rsfrg_stage1_inline_optimizer.real "$dir/stage1a.s"
 assemble_elf "$dir/stage1a.s" "$dir/stage1a.elf"
 chmod +x "$dir/stage1a.elf"
 out_a=$("$dir/stage1a.elf")
@@ -51,7 +51,7 @@ if [ "${STAGE1_FAST:-0}" = "1" ]; then
 fi
 
 # --- 2b: native CLI driver over reader/expand/core/resolve/ir/optimize ---
-compile_asm tests/v2_stage1_program.real "$dir/stage1b.s"
+compile_asm tests/rsfrg_stage1_program.real "$dir/stage1b.s"
 assemble_elf "$dir/stage1b.s" "$dir/stage1b.elf"
 chmod +x "$dir/stage1b.elf"
 echo "2b PASS build: asm=$(wc -c < "$dir/stage1b.s") bytes elf=$(wc -c < "$dir/stage1b.elf") bytes"
@@ -106,7 +106,7 @@ test "$("$dir/tiny_native.elf")" = "42"
 echo "2c PASS: tiny ELF byte-identical"
 
 # --- 2d: full native compile + assemble + ELF run (stage1a workload) ---
-native_a_out=$("$dir/stage1b.elf" --elf tests/v2_stage1_inline_optimizer.real "$dir/stage1a_native.elf")
+native_a_out=$("$dir/stage1b.elf" --elf tests/rsfrg_stage1_inline_optimizer.real "$dir/stage1a_native.elf")
 printf '2d stage1a native --elf output:\n%s\n' "$native_a_out"
 case "$native_a_out" in
     ELF*) ;;
@@ -166,7 +166,7 @@ grep -q "integer literal out of range" "$dir/wide_bad.out"
 echo "2f PASS: native wide immediates byte-identical and overflow rejected"
 
 # --- 2g: Stage-1 -> Stage-2 -> Stage-3 fixed-point bootstrap check ---
-stage2_out=$("$dir/stage1b.elf" --elf tests/v2_stage1_program.real "$dir/stage2.elf")
+stage2_out=$("$dir/stage1b.elf" --elf tests/rsfrg_stage1_program.real "$dir/stage2.elf")
 printf '2g Stage-1 -> Stage-2 output:\n%s\n' "$stage2_out"
 case "$stage2_out" in
     ELF*) ;;
@@ -175,7 +175,7 @@ esac
 stage2_heap=$(printf '%s\n' "$stage2_out" | sed -n '3p')
 test "$stage2_heap" -gt 33554432
 chmod +x "$dir/stage2.elf"
-stage3_out=$("$dir/stage2.elf" --elf tests/v2_stage1_program.real "$dir/stage3.elf")
+stage3_out=$("$dir/stage2.elf" --elf tests/rsfrg_stage1_program.real "$dir/stage3.elf")
 printf '2g Stage-2 -> Stage-3 output:\n%s\n' "$stage3_out"
 case "$stage3_out" in
     ELF*) ;;

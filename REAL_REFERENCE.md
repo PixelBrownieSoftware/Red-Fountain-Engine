@@ -237,7 +237,7 @@ portable save data.
   `callable?`, `eq?` and `equal?`. `eq?` is object identity; `equal?` compares
   scalars and proper lists structurally, not entities. `callable?` is true for
   closures/functions and recognized native builtins/externals, false for other
-  values. The compiler v2 native runtime implements `filter` and `callable?`.
+  values. The rsfrg native runtime implements `filter` and `callable?`.
 - `string-append`, `string-byte-length`, `(string-byte-take text count)`,
   `(string-byte-drop text count)`, `(string-byte-slice text start end)`,
   `(string-byte-code text index)`, `(string->number text)`,
@@ -249,7 +249,7 @@ portable save data.
   returns the unsigned byte at `index` or `nil` past the end;
   `string-byte-slice` copies the byte range `[start, end)` (clamped to the
   text length); `string->number` parses a complete finite decimal number or
-  returns `nil` (the freestanding compiler v2 runtime parses integer fixnums
+  returns `nil` (the freestanding rsfrg runtime parses integer fixnums
   and decimal/exponent float values and returns `nil` for invalid or
   non-finite inputs); `string->symbol` creates a symbol named by the text.
   Byte slicing can split UTF-8; use UTF-8 helpers for character operations.
@@ -260,7 +260,7 @@ portable save data.
   `string-utf8-codepoints` returns numeric code points. Length, take and drop
   validate the whole string. Their slice counts must be nonnegative integers;
   counts beyond the length take the whole string or drop it entirely. The
-  compiler v2 native runtime implements `string-utf8-pop`,
+  rsfrg native runtime implements `string-utf8-pop`,
   `string-utf8-rest` and `string-utf8-codepoints`.
 - `(error "message")` reports an evaluation failure. Errors are not normal
   `nil` results; do not depend on unsupported exception handling.
@@ -341,7 +341,7 @@ interpreter-global functions.
   evaluation. Validate its shape. `(write-data value)` serializes supported
   data; `(write-to-string value)` is for display, not lossless persistence.
   Runtime entities/functions are not a portable data schema.
-- `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `floor` are host math functions. `floor` accepts one finite number (the compiler v2 native runtime supports fixnum and boxed binary64 float numbers and implements `floor`/`sqrt` for both).
+- `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `floor` are host math functions. `floor` accepts one finite number (the rsfrg native runtime supports fixnum and boxed binary64 float numbers and implements `floor`/`sqrt` for both).
   `random-u32` is seeded by the game host. Headless supports `--seed`,
   `--step-us`, `--duration-us`, `(simulation-time-us)` and
   `(simulation-step-us)`; a duration must be an exact number of fixed steps.

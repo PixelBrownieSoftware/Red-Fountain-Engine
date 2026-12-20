@@ -5,7 +5,7 @@
 ; macro libraries. The REAL front end already supports BEAL's procedural
 ; defmacro, &optional defaults, &rest/destructuring parameters, quasiquote,
 ; load-file/require, catch/throw and host-call bridge; this adapter makes source-root and
-; bootstrap selection explicit and targets the existing pre-v2 bytecode VM.
+; bootstrap selection explicit and targets the existing legacy bytecode VM.
 ;
 ; Root layout expected:
 ;   <root>/beal/core.beal

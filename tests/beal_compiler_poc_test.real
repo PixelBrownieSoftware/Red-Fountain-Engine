@@ -1,6 +1,6 @@
 ; Proof of concept: the REAL compiler front end compiles a BEAL dialect
 ; project (BEAL bootstrap + .beal sources + BEAL procedural macros) into the
-; pre-v2 VM bytecode format and runs it with host bindings.
+; legacy VM bytecode format and runs it with host bindings.
 (load-file "compiler/beal.real")
 
 (define (beal-poc-check condition message)

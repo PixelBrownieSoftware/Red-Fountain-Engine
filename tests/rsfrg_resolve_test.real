@@ -1,21 +1,21 @@
-; REAL compiler v2 resolver tests.
+; REAL compiler rsfrg resolver tests.
 (load-file "compiler/redstoneforge/reader.real")
 (load-file "compiler/redstoneforge/core.real")
 (load-file "compiler/redstoneforge/resolve.real")
 
-(define (v2-resolve-check condition message)
+(define (rsfrg-resolve-check condition message)
   (if condition #t (error message)))
 
 (define (resolve-source text)
-  (let ((front (v2-frontend-result text)))
-    (v2-resolve-check (nth 0 front) "core frontend failed in resolver test")
-    (v2-resolve-program-result (nth 1 front) "")))
+  (let ((front (rsfrg-frontend-result text)))
+    (rsfrg-resolve-check (nth 0 front) "core frontend failed in resolver test")
+    (rsfrg-resolve-program-result (nth 1 front) "")))
 
 (define basic (resolve-source
   "(define x 1)\n(define (add x y) (+ x y))\n(print (add x 2))"))
-(v2-resolve-check (nth 0 basic) "resolver rejected basic program")
-(v2-resolve-check
-  (equal? (v2-resolve-dump-list (nth 1 basic))
+(rsfrg-resolve-check (nth 0 basic) "resolver rejected basic program")
+(rsfrg-resolve-check
+  (equal? (rsfrg-resolve-dump-list (nth 1 basic))
           '((define 0 x (literal 1))
             (define 1 add
               (lambda (x y)
@@ -30,9 +30,9 @@
 
 (define nested (resolve-source
   "(define (outer x) (lambda (y) (+ x y)))"))
-(v2-resolve-check (nth 0 nested) "resolver rejected nested lambda")
-(v2-resolve-check
-  (equal? (v2-resolve-dump-list (nth 1 nested))
+(rsfrg-resolve-check (nth 0 nested) "resolver rejected nested lambda")
+(rsfrg-resolve-check
+  (equal? (rsfrg-resolve-dump-list (nth 1 nested))
           '((define 0 outer
               (lambda (x)
                 (lambda (y)
@@ -43,9 +43,9 @@
 
 (define mutated (resolve-source
   "(define count 0)\n(define (bump) (set! count (+ count 1)) count)"))
-(v2-resolve-check (nth 0 mutated) "resolver rejected global set!")
-(v2-resolve-check
-  (equal? (v2-resolve-dump-list (nth 1 mutated))
+(rsfrg-resolve-check (nth 0 mutated) "resolver rejected global set!")
+(rsfrg-resolve-check
+  (equal? (rsfrg-resolve-dump-list (nth 1 mutated))
           '((define 0 count (literal 0))
             (define 1 bump
               (lambda ()
@@ -59,9 +59,9 @@
 
 (define local-set (resolve-source
   "(define (f x) (set! x (+ x 1)) x)"))
-(v2-resolve-check (nth 0 local-set) "resolver rejected local set!")
-(v2-resolve-check
-  (equal? (v2-resolve-dump-list (nth 1 local-set))
+(rsfrg-resolve-check (nth 0 local-set) "resolver rejected local set!")
+(rsfrg-resolve-check
+  (equal? (rsfrg-resolve-dump-list (nth 1 local-set))
           '((define 0 f
               (lambda (x)
                 (begin
@@ -74,9 +74,9 @@
 
 (define shadow (resolve-source
   "(define (shadow x y) ((lambda (x) (+ x y)) x))"))
-(v2-resolve-check (nth 0 shadow) "resolver rejected shadowing test")
-(v2-resolve-check
-  (equal? (v2-resolve-dump-list (nth 1 shadow))
+(rsfrg-resolve-check (nth 0 shadow) "resolver rejected shadowing test")
+(rsfrg-resolve-check
+  (equal? (rsfrg-resolve-dump-list (nth 1 shadow))
           '((define 0 shadow
               (lambda (x y)
                 (call
@@ -89,43 +89,43 @@
 
 (define forward (resolve-source
   "(define (f) x)\n(define x 7)"))
-(v2-resolve-check (nth 0 forward) "resolver failed forward global reference")
-(v2-resolve-check
-  (equal? (v2-resolve-dump-list (nth 1 forward))
+(rsfrg-resolve-check (nth 0 forward) "resolver failed forward global reference")
+(rsfrg-resolve-check
+  (equal? (rsfrg-resolve-dump-list (nth 1 forward))
           '((define 0 f (lambda () (var (global x 1))))
             (define 1 x (literal 7))))
   "forward global resolution mismatch")
 
 (define persistent (resolve-source
   "(define-persistent state 3)"))
-(v2-resolve-check (nth 0 persistent)
+(rsfrg-resolve-check (nth 0 persistent)
                   "resolver rejected define-persistent")
-(v2-resolve-check
-  (equal? (v2-resolve-dump-list (nth 1 persistent))
+(rsfrg-resolve-check
+  (equal? (rsfrg-resolve-dump-list (nth 1 persistent))
           '((define-persistent 0 state (literal 3))))
   "define-persistent resolution mismatch")
 
 ; Resolver errors preserve source file/kind/line metadata.
 (define duplicate
-  (v2-resolve-program-result
-    (nth 1 (v2-frontend-result "(define x 1)\n(define x 2)"))
+  (rsfrg-resolve-program-result
+    (nth 1 (rsfrg-frontend-result "(define x 1)\n(define x 2)"))
     "dup.real"))
-(v2-resolve-check (not (nth 0 duplicate))
+(rsfrg-resolve-check (not (nth 0 duplicate))
                   "duplicate global was accepted")
-(v2-resolve-check (equal? (nth 2 duplicate) "resolve")
+(rsfrg-resolve-check (equal? (nth 2 duplicate) "resolve")
                   "duplicate global error kind was wrong")
-(v2-resolve-check (equal? (nth 3 duplicate) "dup.real")
+(rsfrg-resolve-check (equal? (nth 3 duplicate) "dup.real")
                   "resolver error file was wrong")
-(v2-resolve-check (= (nth 4 duplicate) 2)
+(rsfrg-resolve-check (= (nth 4 duplicate) 2)
                   "duplicate global error line was wrong")
 
 (define unbound-set
-  (v2-resolve-program-result
-    (nth 1 (v2-frontend-result "(set! missing 1)"))
+  (rsfrg-resolve-program-result
+    (nth 1 (rsfrg-frontend-result "(set! missing 1)"))
     ""))
-(v2-resolve-check (not (nth 0 unbound-set))
+(rsfrg-resolve-check (not (nth 0 unbound-set))
                   "set! on unbound variable was accepted")
-(v2-resolve-check (equal? (nth 2 unbound-set) "resolve")
+(rsfrg-resolve-check (equal? (nth 2 unbound-set) "resolve")
                   "unbound set! error kind was wrong")
 
 (define (update) nil)

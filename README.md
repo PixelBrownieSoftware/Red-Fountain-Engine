@@ -75,39 +75,40 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/real_expr_compiler.real` — the REAL compiler (written in REAL)
 - `compiler/rvasm.real` — the REAL assembler (written in REAL), producing
   `rvm-code` bytecode from textual VM assembly
-- `compiler/redstoneforge/reader.real` — the REAL-native compiler v2 reader/lexer,
-  producing spanned syntax nodes (`v2-node`) plus plain-datum compatibility
-  helpers (`v2->datum`) for the clean native-compiler effort
+- `compiler/redstoneforge/reader.real` — the REAL-native compiler rsfrg reader/lexer,
+  producing spanned syntax nodes (`rsfrg-node`) plus plain-datum compatibility
+  helpers (`rsfrg->datum`) for the clean native-compiler effort
 - `compiler/redstoneforge/load.real` — top-level multi-file `load-file` source loader:
   recursively splices `(load-file "path")` top-level forms with path
   de-duplication before expansion, so the native driver needs no external
   source concatenation
-- `compiler/redstoneforge/core.real` — spans-preserving core AST lowering for v2
+- `compiler/redstoneforge/core.real` — spans-preserving core AST lowering for rsfrg
   (`literal`, `quote`, `var`, `define`, `define-persistent`, `lambda`, `if`,
   `begin`, `set!`, `call`) with structured reader/core errors
-- `compiler/redstoneforge/resolve.real` — v2 binding resolver mapping variables/set! to
+- `compiler/redstoneforge/resolve.real` — rsfrg binding resolver mapping variables/set! to
   lexical `(depth index)` addresses, global slots or external runtime names
-- `compiler/redstoneforge/expand.real` — v2 syntax expander for derived forms (`cond`,
+- `compiler/redstoneforge/expand.real` — rsfrg syntax expander for derived forms (`cond`,
   `and`, `or`, `when`, `unless`, `let`, `let*`, `letrec`), quasiquote, and
   top-level `syntax-rules` macro expansion at syntax-node level
-- `compiler/redstoneforge/macro.real` — v2 `syntax-rules` pattern matcher/template
+- `compiler/redstoneforge/macro.real` — rsfrg `syntax-rules` pattern matcher/template
   expander with flat ellipsis, literals, multiple rules and basic binder
   hygiene for template-introduced lambda/let binders
-- `compiler/redstoneforge/ir.real` — v2 ANF IR lowering: explicit temp `let` bindings for
+- `compiler/redstoneforge/ir.real` — rsfrg ANF IR lowering: explicit temp `let` bindings for
   non-atomic subexpressions, left-to-right operand evaluation, tail calls,
   spans and structured ANF errors
-- `compiler/redstoneforge/optimize.real` — v2 ANF optimizer: constant-if folding,
+- `compiler/redstoneforge/optimize.real` — rsfrg ANF optimizer: constant-if folding,
   dead pure `let` elimination and single-use pure temp substitution while
   preserving spans and semantics
-- `compiler/redstoneforge/closure.real` — v2 closure conversion: free-variable analysis,
+- `compiler/redstoneforge/closure.real` — rsfrg closure conversion: free-variable analysis,
   closure labels/environments, captured-parameter boxing for shared mutation,
   `param`/`env`/`box-ref`/`box`/`box-set!` IR kinds and deterministic names
-- `compiler/redstoneforge/abi.real` — v2 native runtime ABI: tagged 64-bit values
+- `compiler/redstoneforge/abi.real` — rsfrg native runtime ABI: tagged 64-bit values
   (fixnums, booleans, nil, heap pointers), closure/box/pair/string/symbol object
   layouts and closure/runtime calling conventions
-- `compiler/redstoneforge/x86_64.real` — v2 x86-64/Linux backend (assembly-text stage):
+- `compiler/redstoneforge/x86_64.real` — rsfrg x86-64/Linux backend (assembly-text stage):
   lowers closure-converted IR to freestanding GNU as Intel-syntax assembly with
-  static runtime helpers (1 GiB mmap-backed no-GC bump allocator with bounds check,
+  static runtime helpers (1 GiB mmap-backed heap with bounds-checked bump/free-list
+  allocation and explicit non-moving mark-sweep `(gc-collect)` safepoints,
   arithmetic/comparison/print, Linux syscalls, argv/argc capture,
   `args`/`arg-count`/`exit`/`file-read`/`file-write`/`file-exists?`,
   pair/list/string/symbol primitives, interned symbols, runtime type checks,
@@ -118,9 +119,10 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `callable?`/`string-utf8-codepoints`/`string-utf8-rest`/`string-utf8-pop`/
   `symbol-count`,
   `catch-result`/`throw`/`error` with a 256-record handler stack, a guarded
-  16384-entry symbol intern table and `heap-used`) and constant-stack
+  16384-entry symbol intern table, stable dispatch cells, and `heap-used`/
+  `gc-collect`/`gc-count`/`heap-live` GC builtins) and constant-stack
   tail-call optimization for closure calls in tail position
-- `compiler/redstoneforge/x86_asm.real` — v2 internal x86-64 machine-code assembler:
+- `compiler/redstoneforge/x86_asm.real` — rsfrg internal x86-64 machine-code assembler:
   encodes the backend/runtime instruction subset, section directives, labels,
   rel32/rip32 fixups, `.byte`/`.quad`/`.align`/`.skip` into section byte images
   without a host assembler; buffers section bytes directly in reverse byte
@@ -129,19 +131,19 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   2^60-1 fixnum range, and encodes the SSE2 scalar-double/register subset used
   by the float runtime (`movq`, `movsd`, `addsd`/`subsd`/`mulsd`/`divsd`,
   `sqrtsd`, `ucomisd`, `cvtsi2sd`/`cvttsd2si`, variable shifts)
-- `compiler/redstoneforge/elf64.real` — v2 ELF64 executable writer: lays out text/data/
+- `compiler/redstoneforge/elf64.real` — rsfrg ELF64 executable writer: lays out text/data/
   rodata/bss into a freestanding static x86-64 ET_EXEC with one PT_LOAD,
   resolves fixups through a sorted label tree and emits raw executable bytes
   (plus optional hex/file-write)
 - `compiler/redstoneforge/redstone.real` — Red Stone Forge native CLI program entry:
-  loads the full v2 compiler and command-line driver
+  loads the full rsfrg compiler and command-line driver
 - `compiler/redstoneforge/cli.real` — Red Stone Forge command-line driver: pipeline
   summary, `--asm`, `--elf`, `--assemble`, `--help` and `--version`
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger
 
-Native v2 runtime policy: numbers are fixnums or boxed IEEE-754 binary64 float
+Native rsfrg runtime policy: numbers are fixnums or boxed IEEE-754 binary64 float
 objects (type 6); mixed arithmetic/comparisons work, `floor` returns an
 integral number, `sqrt` maps to SSE `sqrtsd`, and `string->number` parses
 fixnum integers or decimal/exponent floats (invalid/non-finite forms return
@@ -156,23 +158,29 @@ stderr and exits 1
 immediately (not catchable
 by `catch-result`); `symbol-count` reports intern-table high-water and the
 table aborts cleanly at 16384 entries; handler unwind aborts cleanly beyond
-256 nested `catch-result` frames; the 1 GiB mmap-backed no-GC bump heap
-high-water is reported by `heap-used`. The stage-1 native driver performs
+256 nested `catch-result` frames; the 1 GiB mmap-backed heap allocates through
+a bump/free-list allocator and collects explicitly at `(gc-collect)` safe
+points with non-moving mark-sweep, conservative validated roots (stack/register
+candidates checked against an object-start bitmap plus globals, closures/boxes,
+symbols and handler state). `gc-count` returns completed collection count,
+`heap-live` returns the last collected live-byte total, and `heap-used` stays
+the bump high-water extent. The stage-1 native driver performs
 top-level `load-file` multi-file loading, `reader -> expander/macro -> core ->
 resolve -> ir -> optimize`, and supports `--asm`, `--elf`, `--assemble`,
 `--help` and `--version` modes. `closure.real`, `x86_64.real`, `x86_asm.real`
 and `elf64.real` compile through the native pipeline (library modules carry
 declared `load-file` dependency chains), and the full compiler reaches a
 **Stage-1 == Stage-2 == Stage-3 byte-identical fixed point** through native
-compile + assemble + ELF. Remaining limits: no native GC/streaming for future
-heap growth beyond the 1 GiB cap; `file-read` caps raw `--assemble` input at
+compile + assemble + ELF. Remaining limits: GC is explicit at safe points
+rather than allocation-triggered, and the heap still has a 1 GiB cap with no
+streaming for future growth beyond it; `file-read` caps raw `--assemble` input at
 1 MiB; full engine/world programs also need native host-api bindings
 (entities, renderer, input, UI and project/engine services), and exact host
 `%.17g` float display parity is not implemented yet.
 
 ### Red Stone Forge CLI
 
-Red Stone Forge is the native REAL compiler v2 command-line interface. On
+Red Stone Forge is the native REAL compiler rsfrg command-line interface. On
 Linux x86-64, CMake can bootstrap it into a standalone native executable:
 
 ```sh
@@ -202,11 +210,11 @@ chmod +x program
 `--elf` means **Executable and Linkable Format**: the output is a native Linux
 x86-64 executable that runs headlessly from the command line using Linux
 syscalls directly. Such programs have `(args)`/`(arg-count)`, `(exit ...)`,
-`file-read`/`file-write`/`file-exists?`/`file-write-bytes`, and the v2 native
+`file-read`/`file-write`/`file-exists?`/`file-write-bytes`, and the rsfrg native
 runtime builtins. Set `-DREDEN_BUILD_REDSTONE=ON` to include `redstone` in
 normal builds, or run `--target redstone-test` to verify the CLI. The target
 requires Linux x86-64; other platforms currently skip it. The legacy
-`tests/v2_stage1_program.real` bootstrap entry now uses the same canonical
+`tests/rsfrg_stage1_program.real` bootstrap entry now uses the same canonical
 `compiler/redstoneforge/redstone.real` program.
 
 ### Stable dispatch/global cells
@@ -214,9 +222,9 @@ requires Linux x86-64; other platforms currently skip it. The legacy
 Native Red Stone Forge programs emit a stable global cell table and named
 dispatch metadata for hot reload and future dynamically loaded modules:
 
-- `v2_global_cells` — contiguous 8-byte global cells (`v2_global_0`, ...),
+- `rsfrg_global_cells` — contiguous 8-byte global cells (`rsfrg_global_0`, ...),
   still the storage used by compiled top-level variable/function references.
-- `v2_dispatch_entries` — 32-byte metadata records in `.rodata`
+- `rsfrg_dispatch_entries` — 32-byte metadata records in `.rodata`
   (`name pointer`, `name length`, `flags`, `cell index`); bit 0 of `flags`
   marks `define-persistent` globals.
 - `.quad <label>` absolute 64-bit data relocations are supported by the
@@ -237,10 +245,30 @@ Compiled code reads top-level globals through the stable cells, so hot-swapping
 a cell updates subsequent calls without rewriting old code. Persistent cells
 are identified in metadata so reload transactions can leave them untouched.
 
+### Native GC safepoints
+
+Native rsfrg programs allocate from the mmap-backed heap with a bounds-checked
+bump/free-list allocator (all chunks are 16-byte aligned and at least 32 bytes)
+and collect only at explicit `(gc-collect)` safe points:
+
+```lisp
+(gc-collect) ; run non-moving mark-sweep, return last live bytes
+(gc-count)   ; completed collections
+(heap-live)  ; live object bytes from the last collection
+(heap-used)  ; bump high-water bytes (unchanged meaning)
+```
+
+The collector marks globals, symbol-intern entries, active closure/handler
+state, and conservative stack/register candidates that lie on the heap, are
+16-byte aligned, and are present in an object-start bitmap. Dead chunks are
+zero-headed, coalesced, and linked into a sorted free list for reuse. The mark
+worklist holds 262,144 object pointers (2 MiB); symbol intern entries remain
+permanent roots. Collection is not automatic or allocation-triggered yet.
+
 ### Red Stone Forge parity harness
 
-The v2 compiler source lives under `compiler/redstoneforge/` (formerly
-`compiler/v2/`). Because Red Stone Forge is written in REAL and emits its own
+The rsfrg compiler source lives under `compiler/redstoneforge/`. Because Red
+Stone Forge is written in REAL and emits its own
 native ELF, the long-term goal is a fully REAL-owned interpreter/compiler path
 that can read and compile REAL code headlessly without C runtime dependencies.
 

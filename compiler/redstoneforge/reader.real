@@ -1,11 +1,11 @@
-; REAL compiler v2 reader/lexer.
+; REAL compiler rsfrg reader/lexer.
 ;
 ; REAL reads REAL. This module owns byte-level tokenization and S-expression
 ; parsing, producing syntax nodes that retain exact source offsets and
 ; line/column spans for every form and subform.
 ;
 ; Syntax node shape:
-;   (v2-node kind data start-offset end-offset
+;   (rsfrg-node kind data start-offset end-offset
 ;            start-line start-column end-line end-column)
 ;
 ; Kinds:
@@ -19,121 +19,121 @@
 ;
 ; The parser is intentionally dependency-light: it uses only basic REAL list,
 ; string, byte-code and condition operations. The C reader remains the
-; differential oracle while v2 takes over.
+; differential oracle while rsfrg takes over.
 
 ; ---------------------------------------------------------------- syntax nodes
 
-(define (v2-node kind data start end start-line start-column end-line end-column)
-  (list 'v2-node kind data start end
+(define (rsfrg-node kind data start end start-line start-column end-line end-column)
+  (list 'rsfrg-node kind data start end
         start-line start-column end-line end-column))
 
-(define (v2-node? value)
-  (and (pair? value) (equal? (car value) 'v2-node)))
+(define (rsfrg-node? value)
+  (and (pair? value) (equal? (car value) 'rsfrg-node)))
 
-(define (v2-node-kind node) (nth 1 node))
-(define (v2-node-data node) (nth 2 node))
-(define (v2-node-start node) (nth 3 node))
-(define (v2-node-end node) (nth 4 node))
-(define (v2-node-line node) (nth 5 node))
-(define (v2-node-column node) (nth 6 node))
-(define (v2-node-end-line node) (nth 7 node))
-(define (v2-node-end-column node) (nth 8 node))
+(define (rsfrg-node-kind node) (nth 1 node))
+(define (rsfrg-node-data node) (nth 2 node))
+(define (rsfrg-node-start node) (nth 3 node))
+(define (rsfrg-node-end node) (nth 4 node))
+(define (rsfrg-node-line node) (nth 5 node))
+(define (rsfrg-node-column node) (nth 6 node))
+(define (rsfrg-node-end-line node) (nth 7 node))
+(define (rsfrg-node-end-column node) (nth 8 node))
 
-(define (v2-node-span node)
-  (list (v2-node-start node) (v2-node-end node)
-        (v2-node-line node) (v2-node-column node)
-        (v2-node-end-line node) (v2-node-end-column node)))
+(define (rsfrg-node-span node)
+  (list (rsfrg-node-start node) (rsfrg-node-end node)
+        (rsfrg-node-line node) (rsfrg-node-column node)
+        (rsfrg-node-end-line node) (rsfrg-node-end-column node)))
 
-(define (v2-node-location node)
-  (list (v2-node-line node) (v2-node-column node)))
+(define (rsfrg-node-location node)
+  (list (rsfrg-node-line node) (rsfrg-node-column node)))
 
-(define (v2-node-atom? node)
-  (and (v2-node? node) (equal? (v2-node-kind node) 'atom)))
+(define (rsfrg-node-atom? node)
+  (and (rsfrg-node? node) (equal? (rsfrg-node-kind node) 'atom)))
 
-(define (v2-node-list? node)
-  (and (v2-node? node) (equal? (v2-node-kind node) 'list)))
+(define (rsfrg-node-list? node)
+  (and (rsfrg-node? node) (equal? (rsfrg-node-kind node) 'list)))
 
-(define (v2-datum-items items tail)
+(define (rsfrg-datum-items items tail)
   (if (null? items)
       (if (null? tail)
           nil
-          (v2->datum tail))
-      (cons (v2->datum (car items))
-            (v2-datum-items (cdr items) tail))))
+          (rsfrg->datum tail))
+      (cons (rsfrg->datum (car items))
+            (rsfrg-datum-items (cdr items) tail))))
 
-(define (v2->datum node)
-  (if (not (v2-node? node))
+(define (rsfrg->datum node)
+  (if (not (rsfrg-node? node))
       node
-      (let ((kind (v2-node-kind node))
-            (data (v2-node-data node)))
+      (let ((kind (rsfrg-node-kind node))
+            (data (rsfrg-node-data node)))
         (cond
           ((equal? kind 'atom) data)
           ((equal? kind 'list)
-           (v2-datum-items (car data) (cdr data)))
+           (rsfrg-datum-items (car data) (cdr data)))
           ((equal? kind 'quote)
-           (list 'quote (v2->datum data)))
+           (list 'quote (rsfrg->datum data)))
           ((equal? kind 'quasiquote)
-           (list 'quasiquote (v2->datum data)))
+           (list 'quasiquote (rsfrg->datum data)))
           ((equal? kind 'unquote)
-           (list 'unquote (v2->datum data)))
+           (list 'unquote (rsfrg->datum data)))
           ((equal? kind 'unquote-splicing)
-           (list 'unquote-splicing (v2->datum data)))
+           (list 'unquote-splicing (rsfrg->datum data)))
           (else
-           (error (string-append "v2->datum: unknown syntax kind "
+           (error (string-append "rsfrg->datum: unknown syntax kind "
                                  (write-to-string kind))))))))
 
 ; --------------------------------------------------------------- parser state
 
-(define v2r-text "")
-(define v2r-len 0)
-(define v2r-pos 0)
-(define v2r-line 1)
-(define v2r-col 1)
-(define v2r-file "")
+(define rsfrg-r-text "")
+(define rsfrg-r-len 0)
+(define rsfrg-r-pos 0)
+(define rsfrg-r-line 1)
+(define rsfrg-r-col 1)
+(define rsfrg-r-file "")
 
-(define (v2r-reset text file)
-  (set! v2r-text text)
-  (set! v2r-len (string-byte-length text))
-  (set! v2r-pos 0)
-  (set! v2r-line 1)
-  (set! v2r-col 1)
-  (set! v2r-file file))
+(define (rsfrg-r-reset text file)
+  (set! rsfrg-r-text text)
+  (set! rsfrg-r-len (string-byte-length text))
+  (set! rsfrg-r-pos 0)
+  (set! rsfrg-r-line 1)
+  (set! rsfrg-r-col 1)
+  (set! rsfrg-r-file file))
 
-(define (v2r-at offset)
-  (if (and (>= offset 0) (< offset v2r-len))
-      (string-byte-code v2r-text offset)
+(define (rsfrg-r-at offset)
+  (if (and (>= offset 0) (< offset rsfrg-r-len))
+      (string-byte-code rsfrg-r-text offset)
       nil))
 
-(define (v2r-peek)
-  (v2r-at v2r-pos))
+(define (rsfrg-r-peek)
+  (rsfrg-r-at rsfrg-r-pos))
 
-(define (v2r-advance)
-  (if (< v2r-pos v2r-len)
-      (let ((code (v2r-at v2r-pos)))
-        (set! v2r-pos (+ v2r-pos 1))
+(define (rsfrg-r-advance)
+  (if (< rsfrg-r-pos rsfrg-r-len)
+      (let ((code (rsfrg-r-at rsfrg-r-pos)))
+        (set! rsfrg-r-pos (+ rsfrg-r-pos 1))
         (if (= code 10)
             (begin
-              (set! v2r-line (+ v2r-line 1))
-              (set! v2r-col 1))
-            (set! v2r-col (+ v2r-col 1)))
+              (set! rsfrg-r-line (+ rsfrg-r-line 1))
+              (set! rsfrg-r-col 1))
+            (set! rsfrg-r-col (+ rsfrg-r-col 1)))
         code)
       nil))
 
-(define (v2r-fail message)
+(define (rsfrg-r-fail message)
   (throw 'read-error
-         (list message v2r-pos v2r-line v2r-col v2r-file)))
+         (list message rsfrg-r-pos rsfrg-r-line rsfrg-r-col rsfrg-r-file)))
 
-(define (v2r-whitespace-code? code)
+(define (rsfrg-r-whitespace-code? code)
   (and (not (null? code))
        (or (= code 32) (= code 9) (= code 10)
            (= code 11) (= code 12) (= code 13))))
 
-(define (v2r-digit-code? code)
+(define (rsfrg-r-digit-code? code)
   (and (not (null? code)) (>= code 48) (<= code 57)))
 
-(define (v2r-symbol-delimiter? code)
+(define (rsfrg-r-symbol-delimiter? code)
   (or (null? code)
-      (v2r-whitespace-code? code)
+      (rsfrg-r-whitespace-code? code)
       (= code 40)  ; (
       (= code 41)  ; )
       (= code 39)  ; '
@@ -143,56 +143,56 @@
 
 ; ------------------------------------------------------------------ comments
 
-(define (v2r-skip-line-comment)
-  (let ((code (v2r-peek)))
+(define (rsfrg-r-skip-line-comment)
+  (let ((code (rsfrg-r-peek)))
     (if (null? code)
         nil
         (if (= code 10)
             nil
             (begin
-              (v2r-advance)
-              (v2r-skip-line-comment))))))
+              (rsfrg-r-advance)
+              (rsfrg-r-skip-line-comment))))))
 
-(define (v2r-skip-block-comment depth)
-  (let ((code (v2r-peek)))
+(define (rsfrg-r-skip-block-comment depth)
+  (let ((code (rsfrg-r-peek)))
     (cond
       ((null? code)
-       (v2r-fail "Invalid REAL syntax"))
-      ((and (= code 35) (equal? (v2r-at (+ v2r-pos 1)) 124))
-       (v2r-advance)
-       (v2r-advance)
-       (v2r-skip-block-comment (+ depth 1)))
-      ((and (= code 124) (equal? (v2r-at (+ v2r-pos 1)) 35))
-       (v2r-advance)
-       (v2r-advance)
+       (rsfrg-r-fail "Invalid REAL syntax"))
+      ((and (= code 35) (equal? (rsfrg-r-at (+ rsfrg-r-pos 1)) 124))
+       (rsfrg-r-advance)
+       (rsfrg-r-advance)
+       (rsfrg-r-skip-block-comment (+ depth 1)))
+      ((and (= code 124) (equal? (rsfrg-r-at (+ rsfrg-r-pos 1)) 35))
+       (rsfrg-r-advance)
+       (rsfrg-r-advance)
        (if (= depth 1)
            nil
-           (v2r-skip-block-comment (- depth 1))))
+           (rsfrg-r-skip-block-comment (- depth 1))))
       (else
-       (v2r-advance)
-       (v2r-skip-block-comment depth)))))
+       (rsfrg-r-advance)
+       (rsfrg-r-skip-block-comment depth)))))
 
-(define (v2r-skip-ws)
-  (let ((code (v2r-peek)))
+(define (rsfrg-r-skip-ws)
+  (let ((code (rsfrg-r-peek)))
     (cond
       ((null? code) nil)
-      ((v2r-whitespace-code? code)
-       (v2r-advance)
-       (v2r-skip-ws))
+      ((rsfrg-r-whitespace-code? code)
+       (rsfrg-r-advance)
+       (rsfrg-r-skip-ws))
       ((= code 59) ; ;
-       (v2r-advance)
-       (v2r-skip-line-comment)
-       (v2r-skip-ws))
-      ((and (= code 35) (equal? (v2r-at (+ v2r-pos 1)) 124)) ; #|
-       (v2r-advance)
-       (v2r-advance)
-       (v2r-skip-block-comment 1)
-       (v2r-skip-ws))
+       (rsfrg-r-advance)
+       (rsfrg-r-skip-line-comment)
+       (rsfrg-r-skip-ws))
+      ((and (= code 35) (equal? (rsfrg-r-at (+ rsfrg-r-pos 1)) 124)) ; #|
+       (rsfrg-r-advance)
+       (rsfrg-r-advance)
+       (rsfrg-r-skip-block-comment 1)
+       (rsfrg-r-skip-ws))
       (else nil))))
 
 ; -------------------------------------------------------------------- strings
 
-(define (v2r-escape-string code raw)
+(define (rsfrg-r-escape-string code raw)
   (cond
     ((= code 110) "\n")
     ((= code 116) "\t")
@@ -201,230 +201,230 @@
     ((= code 92) "\\")
     (else raw)))
 
-(define (v2r-join-chunks-loop chunks acc)
+(define (rsfrg-r-join-chunks-loop chunks acc)
   (cond
     ((null? chunks) acc)
     ((null? (cdr chunks)) (string-append acc (car chunks)))
     (else
-     (v2r-join-chunks-loop (cdr chunks)
+     (rsfrg-r-join-chunks-loop (cdr chunks)
                            (string-append acc (car chunks))))))
 
-(define (v2r-join-chunks chunks)
-  (v2r-join-chunks-loop chunks ""))
+(define (rsfrg-r-join-chunks chunks)
+  (rsfrg-r-join-chunks-loop chunks ""))
 
-(define (v2r-read-string-loop start start-line start-column
+(define (rsfrg-r-read-string-loop start start-line start-column
                              chunk-start chunks count)
-  (let ((code (v2r-peek)))
+  (let ((code (rsfrg-r-peek)))
     (cond
       ((null? code)
-       (v2r-fail "Invalid REAL syntax"))
+       (rsfrg-r-fail "Invalid REAL syntax"))
       ((= code 34)
        (let ((chunks
-               (if (> v2r-pos chunk-start)
-                   (cons (string-byte-slice v2r-text chunk-start v2r-pos)
+               (if (> rsfrg-r-pos chunk-start)
+                   (cons (string-byte-slice rsfrg-r-text chunk-start rsfrg-r-pos)
                          chunks)
                    chunks)))
-         (v2r-advance)
-         (v2-node 'atom (v2r-join-chunks (reverse chunks))
-                  start v2r-pos
-                  start-line start-column v2r-line v2r-col)))
+         (rsfrg-r-advance)
+         (rsfrg-node 'atom (rsfrg-r-join-chunks (reverse chunks))
+                  start rsfrg-r-pos
+                  start-line start-column rsfrg-r-line rsfrg-r-col)))
       ((>= count 4095)
-       (v2r-fail "Invalid REAL syntax"))
+       (rsfrg-r-fail "Invalid REAL syntax"))
       ((= code 92)
            (let ((chunks
-                   (if (> v2r-pos chunk-start)
-                       (cons (string-byte-slice v2r-text chunk-start v2r-pos)
+                   (if (> rsfrg-r-pos chunk-start)
+                       (cons (string-byte-slice rsfrg-r-text chunk-start rsfrg-r-pos)
                              chunks)
                        chunks)))
-             (v2r-advance)
-             (if (null? (v2r-peek))
-                 (v2r-fail "Invalid REAL syntax")
-                 (let ((escaped-code (v2r-peek))
-                       (raw (string-byte-slice v2r-text v2r-pos (+ v2r-pos 1))))
-                   (v2r-advance)
-                   (v2r-read-string-loop
+             (rsfrg-r-advance)
+             (if (null? (rsfrg-r-peek))
+                 (rsfrg-r-fail "Invalid REAL syntax")
+                 (let ((escaped-code (rsfrg-r-peek))
+                       (raw (string-byte-slice rsfrg-r-text rsfrg-r-pos (+ rsfrg-r-pos 1))))
+                   (rsfrg-r-advance)
+                   (rsfrg-r-read-string-loop
                      start start-line start-column
-                     v2r-pos
-                     (cons (v2r-escape-string escaped-code raw) chunks)
+                     rsfrg-r-pos
+                     (cons (rsfrg-r-escape-string escaped-code raw) chunks)
                      (+ count 1))))))
           (else
-           (v2r-advance)
-           (v2r-read-string-loop
+           (rsfrg-r-advance)
+           (rsfrg-r-read-string-loop
              start start-line start-column
              chunk-start chunks (+ count 1))))))
 
-(define (v2r-read-string start start-line start-column)
-  (v2r-advance) ; opening quote
-  (v2r-read-string-loop start start-line start-column v2r-pos nil 0))
+(define (rsfrg-r-read-string start start-line start-column)
+  (rsfrg-r-advance) ; opening quote
+  (rsfrg-r-read-string-loop start start-line start-column rsfrg-r-pos nil 0))
 
 ; -------------------------------------------------------------------- symbols
 
-(define (v2r-symbol-value token)
+(define (rsfrg-r-symbol-value token)
   (cond
     ((equal? token "nil") nil)
     ((or (equal? token "#t") (equal? token "#true")) #t)
     ((or (equal? token "#f") (equal? token "#false")) #f)
     (else (string->symbol token))))
 
-(define (v2r-read-symbol-loop start start-line start-column count)
-  (let ((code (v2r-peek)))
-    (if (v2r-symbol-delimiter? code)
+(define (rsfrg-r-read-symbol-loop start start-line start-column count)
+  (let ((code (rsfrg-r-peek)))
+    (if (rsfrg-r-symbol-delimiter? code)
         (if (= count 0)
-            (v2r-fail "Invalid REAL syntax")
-            (let ((token (string-byte-slice v2r-text start (+ start count))))
-              (v2-node 'atom (v2r-symbol-value token)
-                       start v2r-pos start-line start-column
-                       v2r-line v2r-col)))
+            (rsfrg-r-fail "Invalid REAL syntax")
+            (let ((token (string-byte-slice rsfrg-r-text start (+ start count))))
+              (rsfrg-node 'atom (rsfrg-r-symbol-value token)
+                       start rsfrg-r-pos start-line start-column
+                       rsfrg-r-line rsfrg-r-col)))
         (if (>= count 255)
-            (v2r-fail "Invalid REAL syntax")
+            (rsfrg-r-fail "Invalid REAL syntax")
             (begin
-              (v2r-advance)
-              (v2r-read-symbol-loop start start-line start-column
+              (rsfrg-r-advance)
+              (rsfrg-r-read-symbol-loop start start-line start-column
                                     (+ count 1)))))))
 
-(define (v2r-read-symbol start start-line start-column)
-  (v2r-read-symbol-loop start start-line start-column 0))
+(define (rsfrg-r-read-symbol start start-line start-column)
+  (rsfrg-r-read-symbol-loop start start-line start-column 0))
 
 ; -------------------------------------------------------------------- numbers
 
-(define (v2r-read-number-digits start start-line start-column)
-  (let ((code (v2r-peek)))
+(define (rsfrg-r-read-number-digits start start-line start-column)
+  (let ((code (rsfrg-r-peek)))
     (if (and (not (null? code))
-             (or (v2r-digit-code? code) (= code 46))) ; .
+             (or (rsfrg-r-digit-code? code) (= code 46))) ; .
         (begin
-          (v2r-advance)
-          (v2r-read-number-digits start start-line start-column))
-        (v2r-finish-number start start-line start-column))))
+          (rsfrg-r-advance)
+          (rsfrg-r-read-number-digits start start-line start-column))
+        (rsfrg-r-finish-number start start-line start-column))))
 
-(define (v2r-number-trailing-ok? code)
+(define (rsfrg-r-number-trailing-ok? code)
   (or (null? code)
-      (v2r-whitespace-code? code)
+      (rsfrg-r-whitespace-code? code)
       (= code 41) ; )
       (= code 59))) ; ;
 
-(define (v2r-finish-number start start-line start-column)
-  (let ((token (string-byte-slice v2r-text start v2r-pos))
-        (next (v2r-peek)))
-    (if (not (v2r-number-trailing-ok? next))
-        (v2r-fail "Invalid REAL syntax")
+(define (rsfrg-r-finish-number start start-line start-column)
+  (let ((token (string-byte-slice rsfrg-r-text start rsfrg-r-pos))
+        (next (rsfrg-r-peek)))
+    (if (not (rsfrg-r-number-trailing-ok? next))
+        (rsfrg-r-fail "Invalid REAL syntax")
         (let ((number (string->number token)))
           (if (null? number)
-              (v2r-fail "Invalid REAL syntax")
-              (v2-node 'atom number start v2r-pos
-                       start-line start-column v2r-line v2r-col))))))
+              (rsfrg-r-fail "Invalid REAL syntax")
+              (rsfrg-node 'atom number start rsfrg-r-pos
+                       start-line start-column rsfrg-r-line rsfrg-r-col))))))
 
-(define (v2r-read-number start start-line start-column)
-  (if (= (v2r-peek) 45) ; -
-      (v2r-advance)
+(define (rsfrg-r-read-number start start-line start-column)
+  (if (= (rsfrg-r-peek) 45) ; -
+      (rsfrg-r-advance)
       nil)
-  (v2r-read-number-digits start start-line start-column))
+  (rsfrg-r-read-number-digits start start-line start-column))
 
 ; --------------------------------------------------------------------- lists
 
-(define (v2r-dot-node? node)
-  (and (v2-node-atom? node)
-       (symbol? (v2-node-data node))
-       (equal? (v2-node-data node) '.)))
+(define (rsfrg-r-dot-node? node)
+  (and (rsfrg-node-atom? node)
+       (symbol? (rsfrg-node-data node))
+       (equal? (rsfrg-node-data node) '.)))
 
-(define (v2r-read-dotted-tail start start-line start-column items)
+(define (rsfrg-r-read-dotted-tail start start-line start-column items)
   (if (null? items)
-      (v2r-fail "Invalid REAL syntax")
+      (rsfrg-r-fail "Invalid REAL syntax")
       (begin
-        (v2r-skip-ws)
-        (if (or (null? (v2r-peek)) (= (v2r-peek) 41))
-            (v2r-fail "Invalid REAL syntax")
-            (let ((tail (v2r-read-one)))
-              (v2r-skip-ws)
-              (if (and (not (null? (v2r-peek))) (= (v2r-peek) 41))
+        (rsfrg-r-skip-ws)
+        (if (or (null? (rsfrg-r-peek)) (= (rsfrg-r-peek) 41))
+            (rsfrg-r-fail "Invalid REAL syntax")
+            (let ((tail (rsfrg-r-read-one)))
+              (rsfrg-r-skip-ws)
+              (if (and (not (null? (rsfrg-r-peek))) (= (rsfrg-r-peek) 41))
                   (begin
-                    (v2r-advance)
-                    (v2-node 'list
+                    (rsfrg-r-advance)
+                    (rsfrg-node 'list
                              (cons (reverse items) tail)
-                             start v2r-pos
+                             start rsfrg-r-pos
                              start-line start-column
-                             v2r-line v2r-col))
-                  (v2r-fail "Invalid REAL syntax")))))))
+                             rsfrg-r-line rsfrg-r-col))
+                  (rsfrg-r-fail "Invalid REAL syntax")))))))
 
-(define (v2r-read-list-items start start-line start-column items)
-  (v2r-skip-ws)
-  (let ((code (v2r-peek)))
+(define (rsfrg-r-read-list-items start start-line start-column items)
+  (rsfrg-r-skip-ws)
+  (let ((code (rsfrg-r-peek)))
     (cond
       ((null? code)
-       (v2r-fail "Invalid REAL syntax"))
+       (rsfrg-r-fail "Invalid REAL syntax"))
       ((= code 41)
-       (v2r-advance)
-       (v2-node 'list
+       (rsfrg-r-advance)
+       (rsfrg-node 'list
                 (cons (reverse items) nil)
-                start v2r-pos
+                start rsfrg-r-pos
                 start-line start-column
-                v2r-line v2r-col))
+                rsfrg-r-line rsfrg-r-col))
       (else
-       (let ((item (v2r-read-one)))
-         (if (v2r-dot-node? item)
-             (v2r-read-dotted-tail start start-line start-column items)
-             (v2r-read-list-items start start-line start-column
+       (let ((item (rsfrg-r-read-one)))
+         (if (rsfrg-r-dot-node? item)
+             (rsfrg-r-read-dotted-tail start start-line start-column items)
+             (rsfrg-r-read-list-items start start-line start-column
                                   (cons item items))))))))
 
-(define (v2r-read-list start start-line start-column)
-  (v2r-advance) ; (
-  (v2r-read-list-items start start-line start-column nil))
+(define (rsfrg-r-read-list start start-line start-column)
+  (rsfrg-r-advance) ; (
+  (rsfrg-r-read-list-items start start-line start-column nil))
 
 ; -------------------------------------------------------------------- quotes
 
-(define (v2r-finish-quote kind start start-line start-column)
-  (let ((child (v2r-read-one)))
-    (v2-node kind child start v2r-pos
-             start-line start-column v2r-line v2r-col)))
+(define (rsfrg-r-finish-quote kind start start-line start-column)
+  (let ((child (rsfrg-r-read-one)))
+    (rsfrg-node kind child start rsfrg-r-pos
+             start-line start-column rsfrg-r-line rsfrg-r-col)))
 
 ; ---------------------------------------------------------------- entry points
 
-(define (v2r-read-one)
-  (v2r-skip-ws)
-  (if (>= v2r-pos v2r-len)
-      (v2r-fail "Invalid REAL syntax")
-      (let ((start v2r-pos)
-            (start-line v2r-line)
-            (start-column v2r-col)
-            (code (v2r-peek)))
+(define (rsfrg-r-read-one)
+  (rsfrg-r-skip-ws)
+  (if (>= rsfrg-r-pos rsfrg-r-len)
+      (rsfrg-r-fail "Invalid REAL syntax")
+      (let ((start rsfrg-r-pos)
+            (start-line rsfrg-r-line)
+            (start-column rsfrg-r-col)
+            (code (rsfrg-r-peek)))
         (cond
-          ((= code 40) (v2r-read-list start start-line start-column))
+          ((= code 40) (rsfrg-r-read-list start start-line start-column))
           ((= code 41)
-           (v2r-advance)
-           (v2r-fail "Invalid REAL syntax"))
+           (rsfrg-r-advance)
+           (rsfrg-r-fail "Invalid REAL syntax"))
           ((= code 39)
-           (v2r-advance)
-           (v2r-finish-quote 'quote start start-line start-column))
+           (rsfrg-r-advance)
+           (rsfrg-r-finish-quote 'quote start start-line start-column))
           ((= code 96)
-           (v2r-advance)
-           (v2r-finish-quote 'quasiquote start start-line start-column))
+           (rsfrg-r-advance)
+           (rsfrg-r-finish-quote 'quasiquote start start-line start-column))
           ((= code 44)
-           (v2r-advance)
-           (if (equal? (v2r-peek) 64)
+           (rsfrg-r-advance)
+           (if (equal? (rsfrg-r-peek) 64)
                (begin
-                 (v2r-advance)
-                 (v2r-finish-quote 'unquote-splicing
+                 (rsfrg-r-advance)
+                 (rsfrg-r-finish-quote 'unquote-splicing
                                    start start-line start-column))
-               (v2r-finish-quote 'unquote start start-line start-column)))
-          ((= code 34) (v2r-read-string start start-line start-column))
-          ((or (v2r-digit-code? code)
+               (rsfrg-r-finish-quote 'unquote start start-line start-column)))
+          ((= code 34) (rsfrg-r-read-string start start-line start-column))
+          ((or (rsfrg-r-digit-code? code)
                (and (= code 45)
-                    (v2r-digit-code? (v2r-at (+ v2r-pos 1)))))
-           (v2r-read-number start start-line start-column))
-          (else (v2r-read-symbol start start-line start-column))))))
+                    (rsfrg-r-digit-code? (rsfrg-r-at (+ rsfrg-r-pos 1)))))
+           (rsfrg-r-read-number start start-line start-column))
+          (else (rsfrg-r-read-symbol start start-line start-column))))))
 
-(define (v2r-read-forms acc)
-  (v2r-skip-ws)
-  (if (>= v2r-pos v2r-len)
+(define (rsfrg-r-read-forms acc)
+  (rsfrg-r-skip-ws)
+  (if (>= rsfrg-r-pos rsfrg-r-len)
       (reverse acc)
-      (let ((form (v2r-read-one)))
-        (v2r-read-forms (cons form acc)))))
+      (let ((form (rsfrg-r-read-one)))
+        (rsfrg-r-read-forms (cons form acc)))))
 
-(define (v2r-read-all-result-named text file)
-  (v2r-reset text file)
+(define (rsfrg-r-read-all-result-named text file)
+  (rsfrg-r-reset text file)
   (let ((caught
           (catch-result 'read-error
             (lambda ()
-              (v2r-read-forms nil)))))
+              (rsfrg-r-read-forms nil)))))
     (if (nth 0 caught)
         (list #t (nth 1 caught))
         (let ((info (nth 1 caught)))
@@ -436,18 +436,18 @@
                 (nth 3 info)
                 (nth 1 info))))))
 
-(define (v2r-read-one-result-named text file)
-  (v2r-reset text file)
+(define (rsfrg-r-read-one-result-named text file)
+  (rsfrg-r-reset text file)
   (let ((caught
           (catch-result 'read-error
             (lambda ()
-              (v2r-skip-ws)
-              (if (>= v2r-pos v2r-len)
-                  (v2r-fail "Expected exactly one valid REAL expression")
-                  (let ((node (v2r-read-one)))
-                    (v2r-skip-ws)
-                    (if (< v2r-pos v2r-len)
-                        (v2r-fail "Expected exactly one valid REAL expression")
+              (rsfrg-r-skip-ws)
+              (if (>= rsfrg-r-pos rsfrg-r-len)
+                  (rsfrg-r-fail "Expected exactly one valid REAL expression")
+                  (let ((node (rsfrg-r-read-one)))
+                    (rsfrg-r-skip-ws)
+                    (if (< rsfrg-r-pos rsfrg-r-len)
+                        (rsfrg-r-fail "Expected exactly one valid REAL expression")
                         node)))))))
     (if (nth 0 caught)
         (list #t (nth 1 caught))
@@ -460,38 +460,38 @@
                 (nth 3 info)
                 (nth 1 info))))))
 
-(define (v2r-read-one-result text)
-  (v2r-read-one-result-named text ""))
+(define (rsfrg-r-read-one-result text)
+  (rsfrg-r-read-one-result-named text ""))
 
-(define (v2r-read-one-data text)
-  (let ((result (v2r-read-one-result text)))
+(define (rsfrg-r-read-one-data text)
+  (let ((result (rsfrg-r-read-one-result text)))
     (if (nth 0 result)
-        (v2->datum (nth 1 result))
+        (rsfrg->datum (nth 1 result))
         (error (nth 1 result)))))
 
-(define (v2r-read-all-result text)
-  (v2r-read-all-result-named text ""))
+(define (rsfrg-r-read-all-result text)
+  (rsfrg-r-read-all-result-named text ""))
 
-(define (v2r-read-all text)
-  (let ((result (v2r-read-all-result text)))
+(define (rsfrg-r-read-all text)
+  (let ((result (rsfrg-r-read-all-result text)))
     (if (nth 0 result)
         (nth 1 result)
         (error (nth 1 result)))))
 
-(define (v2r-read-file-result path)
+(define (rsfrg-r-read-file-result path)
   (let ((text (file-read path)))
     (if (null? text)
         (list #f "Could not read source file" "io" path 0 0 0)
-        (v2r-read-all-result-named text path))))
+        (rsfrg-r-read-all-result-named text path))))
 
-(define (v2r-read-file path)
-  (let ((result (v2r-read-file-result path)))
+(define (rsfrg-r-read-file path)
+  (let ((result (rsfrg-r-read-file-result path)))
     (if (nth 0 result)
         (nth 1 result)
         (error (nth 1 result)))))
 
-(define (v2r-read-all-data text)
-  (map v2->datum (v2r-read-all text)))
+(define (rsfrg-r-read-all-data text)
+  (map rsfrg->datum (rsfrg-r-read-all text)))
 
-(define (v2r-read-file-data path)
-  (map v2->datum (v2r-read-file path)))
+(define (rsfrg-r-read-file-data path)
+  (map rsfrg->datum (rsfrg-r-read-file path)))

@@ -1,11 +1,11 @@
-; REAL compiler v2 ANF intermediate representation.
+; REAL compiler rsfrg ANF intermediate representation.
 ;
 ; Converts resolved core AST into A-normal form: every operator/operand/test/
 ; assignment value is atomic, and non-atomic intermediates are explicitly bound
 ; with let. Tail calls, if branches and lambda bodies remain in tail positions.
 ;
 ; IR nodes:
-;   (v2-ir kind data start end start-line start-column end-line end-column)
+;   (rsfrg-ir kind data start end start-line start-column end-line end-column)
 ;
 ; Atom kinds:
 ;   literal / quote      data = constant datum
@@ -22,182 +22,182 @@
 
 (load-file "compiler/redstoneforge/core.real")
 
-(define (v2-ir? value)
-  (and (pair? value) (equal? (car value) 'v2-ir)))
+(define (rsfrg-ir? value)
+  (and (pair? value) (equal? (car value) 'rsfrg-ir)))
 
-(define (v2-ir-kind ir) (nth 1 ir))
-(define (v2-ir-data ir) (nth 2 ir))
-(define (v2-ir-start ir) (nth 3 ir))
-(define (v2-ir-end ir) (nth 4 ir))
-(define (v2-ir-line ir) (nth 5 ir))
-(define (v2-ir-column ir) (nth 6 ir))
-(define (v2-ir-end-line ir) (nth 7 ir))
-(define (v2-ir-end-column ir) (nth 8 ir))
+(define (rsfrg-ir-kind ir) (nth 1 ir))
+(define (rsfrg-ir-data ir) (nth 2 ir))
+(define (rsfrg-ir-start ir) (nth 3 ir))
+(define (rsfrg-ir-end ir) (nth 4 ir))
+(define (rsfrg-ir-line ir) (nth 5 ir))
+(define (rsfrg-ir-column ir) (nth 6 ir))
+(define (rsfrg-ir-end-line ir) (nth 7 ir))
+(define (rsfrg-ir-end-column ir) (nth 8 ir))
 
-(define (v2-ir-span ir)
-  (list (v2-ir-start ir) (v2-ir-end ir)
-        (v2-ir-line ir) (v2-ir-column ir)
-        (v2-ir-end-line ir) (v2-ir-end-column ir)))
+(define (rsfrg-ir-span ir)
+  (list (rsfrg-ir-start ir) (rsfrg-ir-end ir)
+        (rsfrg-ir-line ir) (rsfrg-ir-column ir)
+        (rsfrg-ir-end-line ir) (rsfrg-ir-end-column ir)))
 
-(define (v2-ir kind data source)
-  (list 'v2-ir kind data
-        (v2-ast-start source)
-        (v2-ast-end source)
-        (v2-ast-line source)
-        (v2-ast-column source)
-        (v2-ast-end-line source)
-        (v2-ast-end-column source)))
+(define (rsfrg-ir kind data source)
+  (list 'rsfrg-ir kind data
+        (rsfrg-ast-start source)
+        (rsfrg-ast-end source)
+        (rsfrg-ast-line source)
+        (rsfrg-ast-column source)
+        (rsfrg-ast-end-line source)
+        (rsfrg-ast-end-column source)))
 
-(define (v2-ir-atom? ir)
-  (and (v2-ir? ir)
-       (let ((kind (v2-ir-kind ir)))
+(define (rsfrg-ir-atom? ir)
+  (and (rsfrg-ir? ir)
+       (let ((kind (rsfrg-ir-kind ir)))
          (or (equal? kind 'literal) (equal? kind 'quote)
              (equal? kind 'local) (equal? kind 'global)
              (equal? kind 'external) (equal? kind 'temp)
              (equal? kind 'lambda)))))
 
-(define (v2-anf-fail message source file)
-  (throw 'v2-anf-error
+(define (rsfrg-anf-fail message source file)
+  (throw 'rsfrg-anf-error
          (list message
-               (v2-ast-line source)
-               (v2-ast-column source)
-               (v2-ast-start source)
+               (rsfrg-ast-line source)
+               (rsfrg-ast-column source)
+               (rsfrg-ast-start source)
                file)))
 
-(define v2-anf-temp-counter 0)
+(define rsfrg-anf-temp-counter 0)
 
-(define (v2-anf-reset-temps)
-  (set! v2-anf-temp-counter 0))
+(define (rsfrg-anf-reset-temps)
+  (set! rsfrg-anf-temp-counter 0))
 
-(define (v2-anf-fresh-temp)
-  (set! v2-anf-temp-counter (+ v2-anf-temp-counter 1))
+(define (rsfrg-anf-fresh-temp)
+  (set! rsfrg-anf-temp-counter (+ rsfrg-anf-temp-counter 1))
   (string->symbol
-    (string-append "v2_tmp_"
-                   (write-to-string v2-anf-temp-counter))))
+    (string-append "rsfrg_tmp_"
+                   (write-to-string rsfrg-anf-temp-counter))))
 
-(define (v2-anf-is-atomic? ast)
-  (let ((kind (v2-ast-kind ast)))
+(define (rsfrg-anf-is-atomic? ast)
+  (let ((kind (rsfrg-ast-kind ast)))
     (or (equal? kind 'literal) (equal? kind 'quote)
         (equal? kind 'var) (equal? kind 'lambda))))
 
 ; file is threaded separately by the public lowering entry point via a tiny
 ; dynamic parameter to keep the recursive helpers compact.
-(define v2-anf-current-file "")
+(define rsfrg-anf-current-file "")
 
-(define (v2-anf-fail-current message source)
-  (v2-anf-fail message source v2-anf-current-file))
+(define (rsfrg-anf-fail-current message source)
+  (rsfrg-anf-fail message source rsfrg-anf-current-file))
 
-(define (v2-anf-atomic-expr-current ast)
-  (let ((kind (v2-ast-kind ast))
-        (data (v2-ast-data ast)))
+(define (rsfrg-anf-atomic-expr-current ast)
+  (let ((kind (rsfrg-ast-kind ast))
+        (data (rsfrg-ast-data ast)))
     (cond
       ((or (equal? kind 'literal) (equal? kind 'quote))
-       (v2-ir kind data ast))
+       (rsfrg-ir kind data ast))
       ((equal? kind 'var)
        (if (not (pair? data))
-           (v2-anf-fail-current "malformed resolved variable" ast)
-           (v2-ir (car data) data ast)))
+           (rsfrg-anf-fail-current "malformed resolved variable" ast)
+           (rsfrg-ir (car data) data ast)))
       ((equal? kind 'lambda)
-       (v2-ir 'lambda
-              (list (nth 0 data) (v2-anf-tail (nth 1 data)))
+       (rsfrg-ir 'lambda
+              (list (nth 0 data) (rsfrg-anf-tail (nth 1 data)))
               ast))
       (else
-       (v2-anf-fail-current "expected atomic expression" ast)))))
+       (rsfrg-anf-fail-current "expected atomic expression" ast)))))
 
 ; --------------------------------------------------------------- normalization
 
-(define (v2-anf-atom ast continuation)
-  (if (v2-anf-is-atomic? ast)
-      (continuation (v2-anf-atomic-expr-current ast))
-      (let* ((rhs (v2-anf-tail ast))
-             (tmp (v2-anf-fresh-temp))
-             (atom (v2-ir 'temp tmp ast)))
-        (v2-ir 'let (list tmp rhs (continuation atom)) ast))))
+(define (rsfrg-anf-atom ast continuation)
+  (if (rsfrg-anf-is-atomic? ast)
+      (continuation (rsfrg-anf-atomic-expr-current ast))
+      (let* ((rhs (rsfrg-anf-tail ast))
+             (tmp (rsfrg-anf-fresh-temp))
+             (atom (rsfrg-ir 'temp tmp ast)))
+        (rsfrg-ir 'let (list tmp rhs (continuation atom)) ast))))
 
-(define (v2-anf-args-loop args reversed continuation)
+(define (rsfrg-anf-args-loop args reversed continuation)
   (if (null? args)
       (continuation (reverse reversed))
-      (v2-anf-atom (car args)
+      (rsfrg-anf-atom (car args)
         (lambda (atom)
-          (v2-anf-args-loop (cdr args) (cons atom reversed)
+          (rsfrg-anf-args-loop (cdr args) (cons atom reversed)
                             continuation)))))
 
-(define (v2-anf-call ast data)
-  (v2-anf-atom (car data)
+(define (rsfrg-anf-call ast data)
+  (rsfrg-anf-atom (car data)
     (lambda (operator-atom)
-      (v2-anf-args-loop (cdr data) nil
+      (rsfrg-anf-args-loop (cdr data) nil
         (lambda (arg-atoms)
-          (v2-ir 'call (cons operator-atom arg-atoms) ast))))))
+          (rsfrg-ir 'call (cons operator-atom arg-atoms) ast))))))
 
-(define (v2-anf-set! ast data)
+(define (rsfrg-anf-set! ast data)
   (let ((binding (nth 0 data))
         (value (nth 1 data)))
-    (v2-anf-atom value
+    (rsfrg-anf-atom value
       (lambda (value-atom)
-        (v2-ir 'set! (list binding value-atom) ast)))))
+        (rsfrg-ir 'set! (list binding value-atom) ast)))))
 
-(define (v2-anf-begin asts parent)
+(define (rsfrg-anf-begin asts parent)
   (cond
-    ((null? asts) (v2-ir 'literal nil parent))
-    ((null? (cdr asts)) (v2-anf-tail (car asts)))
+    ((null? asts) (rsfrg-ir 'literal nil parent))
+    ((null? (cdr asts)) (rsfrg-anf-tail (car asts)))
     (else
-     (v2-anf-atom (car asts)
+     (rsfrg-anf-atom (car asts)
        (lambda (ignored)
-         (v2-anf-begin (cdr asts) parent))))))
+         (rsfrg-anf-begin (cdr asts) parent))))))
 
-(define (v2-anf-tail ast)
-  (let ((kind (v2-ast-kind ast))
-        (data (v2-ast-data ast)))
+(define (rsfrg-anf-tail ast)
+  (let ((kind (rsfrg-ast-kind ast))
+        (data (rsfrg-ast-data ast)))
     (cond
-      ((v2-anf-is-atomic? ast)
-       (v2-anf-atomic-expr-current ast))
+      ((rsfrg-anf-is-atomic? ast)
+       (rsfrg-anf-atomic-expr-current ast))
       ((equal? kind 'if)
-       (v2-anf-atom (nth 0 data)
+       (rsfrg-anf-atom (nth 0 data)
          (lambda (test-atom)
-           (v2-ir 'if
+           (rsfrg-ir 'if
                   (list test-atom
-                        (v2-anf-tail (nth 1 data))
-                        (v2-anf-tail (nth 2 data)))
+                        (rsfrg-anf-tail (nth 1 data))
+                        (rsfrg-anf-tail (nth 2 data)))
                   ast))))
       ((equal? kind 'begin)
-       (v2-anf-begin data ast))
+       (rsfrg-anf-begin data ast))
       ((equal? kind 'set!)
-       (v2-anf-set! ast data))
+       (rsfrg-anf-set! ast data))
       ((equal? kind 'call)
-       (v2-anf-call ast data))
+       (rsfrg-anf-call ast data))
       ((or (equal? kind 'define) (equal? kind 'define-persistent))
-       (v2-anf-fail-current "define is only allowed at top level" ast))
+       (rsfrg-anf-fail-current "define is only allowed at top level" ast))
       (else
-       (v2-anf-fail-current "unknown resolved core AST kind" ast)))))
+       (rsfrg-anf-fail-current "unknown resolved core AST kind" ast)))))
 
-(define (v2-anf-lower-top ast)
-  (let ((kind (v2-ast-kind ast))
-        (data (v2-ast-data ast)))
+(define (rsfrg-anf-lower-top ast)
+  (let ((kind (rsfrg-ast-kind ast))
+        (data (rsfrg-ast-data ast)))
     (if (or (equal? kind 'define) (equal? kind 'define-persistent))
-        (v2-ir kind
+        (rsfrg-ir kind
                (list (nth 0 data)
                      (nth 1 data)
-                     (v2-anf-tail (nth 2 data)))
+                     (rsfrg-anf-tail (nth 2 data)))
                ast)
-        (v2-anf-tail ast))))
+        (rsfrg-anf-tail ast))))
 
-(define (v2-anf-program-loop asts reversed)
+(define (rsfrg-anf-program-loop asts reversed)
   (if (null? asts)
       (reverse reversed)
-      (v2-anf-program-loop
+      (rsfrg-anf-program-loop
         (cdr asts)
-        (cons (v2-anf-lower-top (car asts)) reversed))))
+        (cons (rsfrg-anf-lower-top (car asts)) reversed))))
 
-(define (v2-anf-lower-program asts file)
-  (set! v2-anf-current-file (if (string? file) file ""))
-  (v2-anf-reset-temps)
-  (v2-anf-program-loop asts nil))
+(define (rsfrg-anf-lower-program asts file)
+  (set! rsfrg-anf-current-file (if (string? file) file ""))
+  (rsfrg-anf-reset-temps)
+  (rsfrg-anf-program-loop asts nil))
 
-(define (v2-anf-lower-result asts file)
+(define (rsfrg-anf-lower-result asts file)
   (let ((caught
-          (catch-result 'v2-anf-error
+          (catch-result 'rsfrg-anf-error
             (lambda ()
-              (v2-anf-lower-program asts file)))))
+              (rsfrg-anf-lower-program asts file)))))
     (if (nth 0 caught)
         (list #t (nth 1 caught))
         (let ((info (nth 1 caught)))
@@ -209,23 +209,23 @@
                 (nth 2 info)
                 (nth 3 info))))))
 
-(define (v2-anf-lower asts file)
-  (let ((result (v2-anf-lower-result asts file)))
+(define (rsfrg-anf-lower asts file)
+  (let ((result (rsfrg-anf-lower-result asts file)))
     (if (nth 0 result)
         (nth 1 result)
         (error (nth 1 result)))))
 
 ; ------------------------------------------------------------------ dumping
 
-(define (v2-anf-dump-list items)
+(define (rsfrg-anf-dump-list items)
   (if (null? items)
       nil
-      (cons (v2-anf-dump (car items))
-            (v2-anf-dump-list (cdr items)))))
+      (cons (rsfrg-anf-dump (car items))
+            (rsfrg-anf-dump-list (cdr items)))))
 
-(define (v2-anf-dump ir)
-  (let ((kind (v2-ir-kind ir))
-        (data (v2-ir-data ir)))
+(define (rsfrg-anf-dump ir)
+  (let ((kind (rsfrg-ir-kind ir))
+        (data (rsfrg-ir-data ir)))
     (cond
       ((or (equal? kind 'literal) (equal? kind 'quote))
        (list kind data))
@@ -234,23 +234,23 @@
        data)
       ((equal? kind 'temp) (list 'temp data))
       ((equal? kind 'lambda)
-       (list 'lambda (nth 0 data) (v2-anf-dump (nth 1 data))))
+       (list 'lambda (nth 0 data) (rsfrg-anf-dump (nth 1 data))))
       ((equal? kind 'let)
        (list 'let (nth 0 data)
-             (v2-anf-dump (nth 1 data))
-             (v2-anf-dump (nth 2 data))))
+             (rsfrg-anf-dump (nth 1 data))
+             (rsfrg-anf-dump (nth 2 data))))
       ((equal? kind 'if)
        (list 'if
-             (v2-anf-dump (nth 0 data))
-             (v2-anf-dump (nth 1 data))
-             (v2-anf-dump (nth 2 data))))
+             (rsfrg-anf-dump (nth 0 data))
+             (rsfrg-anf-dump (nth 1 data))
+             (rsfrg-anf-dump (nth 2 data))))
       ((equal? kind 'call)
        (cons 'call
-             (cons (v2-anf-dump (car data))
-                   (v2-anf-dump-list (cdr data)))))
+             (cons (rsfrg-anf-dump (car data))
+                   (rsfrg-anf-dump-list (cdr data)))))
       ((equal? kind 'set!)
-       (list 'set! (nth 0 data) (v2-anf-dump (nth 1 data))))
+       (list 'set! (nth 0 data) (rsfrg-anf-dump (nth 1 data))))
       ((or (equal? kind 'define) (equal? kind 'define-persistent))
        (list kind (nth 0 data) (nth 1 data)
-             (v2-anf-dump (nth 2 data))))
+             (rsfrg-anf-dump (nth 2 data))))
       (else (list 'unknown kind)))))

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Verify the native Red Stone Forge (REAL compiler v2) command-line interface.
+# Verify the native Red Stone Forge (REAL compiler rsfrg) command-line interface.
 set -eu
 
 redstone=$1
@@ -72,9 +72,9 @@ cat >"$dir/dispatch.real" <<'EOF'
 (print (dispatch-find "missing"))
 EOF
 "$redstone" --asm "$dir/dispatch.real" "$dir/dispatch.s" >"$dir/dispatch-asm.out"
-grep -q '^v2_dispatch_entries:$' "$dir/dispatch.s"
-grep -q '^v2_dispatch_name_0:$' "$dir/dispatch.s"
-grep -q '^\.quad v2_dispatch_name_0$' "$dir/dispatch.s"
+grep -q '^rsfrg_dispatch_entries:$' "$dir/dispatch.s"
+grep -q '^rsfrg_dispatch_name_0:$' "$dir/dispatch.s"
+grep -q '^\.quad rsfrg_dispatch_name_0$' "$dir/dispatch.s"
 "$redstone" --elf "$dir/dispatch.real" "$dir/dispatch" >"$dir/dispatch-elf.out"
 chmod +x "$dir/dispatch"
 "$dir/dispatch" >"$dir/dispatch-run.out"
