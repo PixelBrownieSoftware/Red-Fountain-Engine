@@ -330,6 +330,13 @@
     (v2-asm-emit-bytes (list 0 0 0 0))
     (v2-asm-add-fixup "rip32" section patch (+ patch 4) label addend)))
 
+; Absolute 64-bit data pointer relocation used by .quad <label>.
+(define (v2-asm-emit-abs64 label addend)
+  (let* ((section v2-asm-section)
+         (patch (v2-asm-current-length)))
+    (v2-asm-emit-bytes (v2-asm-int-bytes64 0))
+    (v2-asm-add-fixup "abs64" section patch (+ patch 8) label addend)))
+
 (define (v2-asm-align amount)
   (let* ((offset (v2-asm-current-length))
          (remainder (v2-asm-mod offset amount))
@@ -789,10 +796,14 @@
            (v2-asm-fail "bad .skip value" v2-asm-current-line)
            (v2-asm-skip value))))
     ((equal? head ".quad")
-     (let ((value (v2-asm-parse-int (v2-asm-trim text))))
-       (if (not value)
-           (v2-asm-fail "bad .quad value" v2-asm-current-line)
-           (v2-asm-emit-u64 value))))
+     (let* ((operand (v2-asm-trim text))
+            (value (v2-asm-parse-int operand)))
+       (cond
+         (value (v2-asm-emit-u64 value))
+         ((or (= (string-byte-length operand) 0)
+              (v2-asm-numeric-start? operand))
+          (v2-asm-fail "bad .quad value" v2-asm-current-line))
+         (else (v2-asm-emit-abs64 operand 0)))))
     ((equal? head ".byte")
      (v2-asm-emit-byte-list (v2-asm-split-commas text)))
     (else

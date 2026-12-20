@@ -209,6 +209,34 @@ requires Linux x86-64; other platforms currently skip it. The legacy
 `tests/v2_stage1_program.real` bootstrap entry now uses the same canonical
 `compiler/redstoneforge/redstone.real` program.
 
+### Stable dispatch/global cells
+
+Native Red Stone Forge programs emit a stable global cell table and named
+dispatch metadata for hot reload and future dynamically loaded modules:
+
+- `v2_global_cells` — contiguous 8-byte global cells (`v2_global_0`, ...),
+  still the storage used by compiled top-level variable/function references.
+- `v2_dispatch_entries` — 32-byte metadata records in `.rodata`
+  (`name pointer`, `name length`, `flags`, `cell index`); bit 0 of `flags`
+  marks `define-persistent` globals.
+- `.quad <label>` absolute 64-bit data relocations are supported by the
+  internal assembler/ELF writer for tables such as dispatch metadata.
+
+Native runtime helpers for the latch/REPL:
+
+```lisp
+(dispatch-count)        ; number of top-level dispatch cells
+(dispatch-name i)       ; string name for cell index i
+(dispatch-flags i)      ; flags fixnum (1 = persistent)
+(dispatch-ref i)        ; current tagged value in cell i
+(dispatch-set! i value) ; atomically store value (aligned 64-bit cell), returns value
+(dispatch-find "name")  ; cell index or nil
+```
+
+Compiled code reads top-level globals through the stable cells, so hot-swapping
+a cell updates subsequent calls without rewriting old code. Persistent cells
+are identified in metadata so reload transactions can leave them untouched.
+
 ### Red Stone Forge parity harness
 
 The v2 compiler source lives under `compiler/redstoneforge/` (formerly
@@ -233,7 +261,8 @@ procedural macros, modules, multiple values, full `catch`, nested quasiquote,
 `eval`/`load-data`, UTF-8 helpers, and `write-data`. The first parity batch
 fixed native `print` display via `write-to-string` formatting (strings/lists/
 symbols/booleans), `letrec*` expansion, and explicit `(quasiquote ...)` /
-`(unquote ...)` forms.
+`(unquote ...)` forms. The stable dispatch/global-cell metadata above is the
+first prerequisite for the two-stage Red Energy Regeneration Latch.
 
 The compiler supports a growing subset of REAL: functions, recursion,
 `&optional` defaults, destructuring/`&rest` parameters, `let`/`let*`/`letrec`/

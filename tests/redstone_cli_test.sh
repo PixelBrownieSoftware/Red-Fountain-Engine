@@ -57,4 +57,38 @@ cmp "$dir/expected" "$dir/assembled-run.out"
 "$dir/args-direct" alpha beta >"$dir/direct-run.out"
 cmp "$dir/expected" "$dir/direct-run.out"
 
+cat >"$dir/dispatch.real" <<'EOF'
+(define x 10)
+(define (bump) (set! x (+ x 1)) x)
+(define-persistent saved 5)
+(print (dispatch-count))
+(print (dispatch-name (dispatch-find "x")))
+(print (dispatch-flags (dispatch-find "x")))
+(print (dispatch-flags (dispatch-find "saved")))
+(print (dispatch-ref (dispatch-find "x")))
+(print (dispatch-set! (dispatch-find "x") 42))
+(print x)
+(print (dispatch-find "bump"))
+(print (dispatch-find "missing"))
+EOF
+"$redstone" --asm "$dir/dispatch.real" "$dir/dispatch.s" >"$dir/dispatch-asm.out"
+grep -q '^v2_dispatch_entries:$' "$dir/dispatch.s"
+grep -q '^v2_dispatch_name_0:$' "$dir/dispatch.s"
+grep -q '^\.quad v2_dispatch_name_0$' "$dir/dispatch.s"
+"$redstone" --elf "$dir/dispatch.real" "$dir/dispatch" >"$dir/dispatch-elf.out"
+chmod +x "$dir/dispatch"
+"$dir/dispatch" >"$dir/dispatch-run.out"
+cat >"$dir/dispatch.expected" <<'EOF'
+3
+"x"
+0
+1
+10
+42
+42
+1
+nil
+EOF
+cmp "$dir/dispatch.expected" "$dir/dispatch-run.out"
+
 echo "Red Stone Forge CLI tests passed"

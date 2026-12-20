@@ -161,3 +161,17 @@
 (define v2-abi-gensym-buffer-size 512)
 (define v2-abi-gensym-max-prefix 480)
 (define v2-abi-handler-capacity 256)
+
+; Stable dispatch/global-cell table layout.
+; Top-level globals live in contiguous v2_global_cells (one 8-byte cell each).
+; v2_dispatch_entries is an array of 32-byte records:
+;   [0]  name pointer (NUL-terminated bytes in .rodata)
+;   [8]  name byte length
+;   [16] flags (bit 0 = define-persistent)
+;   [24] global cell index
+(define v2-abi-dispatch-entry-name-offset 0)
+(define v2-abi-dispatch-entry-length-offset 8)
+(define v2-abi-dispatch-entry-flags-offset 16)
+(define v2-abi-dispatch-entry-index-offset 24)
+(define v2-abi-dispatch-entry-size 32)
+(define v2-abi-dispatch-flag-persistent 1)

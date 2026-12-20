@@ -75,6 +75,14 @@
 (v2-x86-test-check (v2-x86-test-line? simple-asm
                    "v2_global_0: .quad 3")
                    "missing static global slot")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "v2_global_cells:")
+                   "missing stable global cell table")
+(v2-x86-test-check (v2-x86-test-line? simple-asm "v2_dispatch_entries:")
+                   "missing dispatch metadata table")
+(v2-x86-test-check (v2-x86-test-line? simple-asm ".quad v2_dispatch_name_0")
+                   "missing dispatch name pointer relocation")
+(v2-x86-test-check (v2-x86-test-line? simple-asm ".byte 97, 100, 100, 0")
+                   "missing dispatch name bytes")
 (v2-x86-test-check (v2-x86-test-line? simple-asm
                    "v2_heap_base: .skip 8")
                    "missing heap pointer slot")

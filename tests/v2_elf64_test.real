@@ -199,6 +199,22 @@
           (list 7 0 0 0))
   "rip-relative data label address mismatch")
 
+; Absolute .quad label relocation (used by dispatch metadata pointers).
+(define abs64-image-result
+  (v2-asm-assemble-result
+    ".text\n_start:\n ret\n.data\nptr: .quad target\n.section .rodata\ntarget: .byte 1\n"
+    "abs64_fixup.s"))
+(v2-elf-test-check (nth 0 abs64-image-result)
+                   "absolute .quad label assembly failed")
+(define abs64-image (nth 1 abs64-image-result))
+(v2-elf-test-check (and (= (length (nth 2 abs64-image)) 1)
+                        (equal? (car (car (nth 2 abs64-image))) "abs64"))
+                   "absolute .quad label did not emit abs64 fixup")
+(define abs64-elf-result
+  (v2-elf64-emit-image-result abs64-image))
+(v2-elf-test-check (nth 0 abs64-elf-result)
+                   "absolute .quad label ELF emit failed")
+
 ; End-to-end REAL source -> closure IR -> x86 asm -> ELF64 bytes.
 (define (v2-elf-test-closure-ir text)
   (let ((expanded (v2-expand-result text)))

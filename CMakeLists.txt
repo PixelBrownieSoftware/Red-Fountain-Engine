@@ -264,7 +264,7 @@ set_tests_properties(RealAbiV2Test PROPERTIES TIMEOUT 30)
 reden_add_real_test(RealX86_64V2Test tests/v2_x86_64_test.real)
 set_tests_properties(RealX86_64V2Test PROPERTIES TIMEOUT 30)
 reden_add_real_test(RealElf64V2Test tests/v2_elf64_test.real)
-set_tests_properties(RealElf64V2Test PROPERTIES TIMEOUT 90)
+set_tests_properties(RealElf64V2Test PROPERTIES TIMEOUT 120)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
     add_test(NAME V2SyscallsNativeTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/v2_syscalls_native_test.sh"
         $<TARGET_FILE:game>)

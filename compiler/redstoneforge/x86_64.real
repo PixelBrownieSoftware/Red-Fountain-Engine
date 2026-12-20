@@ -500,6 +500,12 @@
     ((equal? name 'error) "v2_rt_error")
     ((equal? name 'heap-used) "v2_rt_heap_used")
     ((equal? name 'symbol-count) "v2_rt_symbol_count")
+    ((equal? name 'dispatch-count) "v2_rt_dispatch_count")
+    ((equal? name 'dispatch-name) "v2_rt_dispatch_name")
+    ((equal? name 'dispatch-flags) "v2_rt_dispatch_flags")
+    ((equal? name 'dispatch-ref) "v2_rt_dispatch_ref")
+    ((equal? name 'dispatch-set!) "v2_rt_dispatch_set")
+    ((equal? name 'dispatch-find) "v2_rt_dispatch_find")
     ((equal? name 'file-write-bytes) "v2_rt_file_write_bytes")
     ((equal? name 'floor) "v2_rt_floor")
     ((equal? name 'sqrt) "v2_rt_sqrt")
@@ -540,6 +546,8 @@
          (equal? name 'string-utf8-codepoints)
          (equal? name 'string-utf8-rest)
          (equal? name 'string-utf8-pop)
+         (equal? name 'dispatch-name) (equal? name 'dispatch-flags)
+         (equal? name 'dispatch-ref) (equal? name 'dispatch-find)
          (equal? name 'string-split-lines))
      (if (not (= argc 1))
          (v2-x86-fail
@@ -555,7 +563,7 @@
          (equal? name 'equal?) (equal? name 'map)
          (equal? name 'catch-result) (equal? name 'throw)
          (equal? name 'file-write-bytes) (equal? name 'apply)
-         (equal? name 'filter))
+         (equal? name 'dispatch-set!) (equal? name 'filter))
      (if (not (= argc 2))
          (v2-x86-fail
            (string-append "external " (v2-x86-symbol-name name)
@@ -569,7 +577,8 @@
     ((or (equal? name 'list) (equal? name 'string-append)
          (equal? name 'append)) #t)
     ((or (equal? name 'arg-count) (equal? name 'args)
-         (equal? name 'heap-used) (equal? name 'symbol-count))
+         (equal? name 'heap-used) (equal? name 'symbol-count)
+         (equal? name 'dispatch-count))
      (if (not (= argc 0))
          (v2-x86-fail
            (string-append "external " (v2-x86-symbol-name name)
@@ -3943,6 +3952,111 @@
     "mov rdi, 1"
     "syscall"
 
+    "v2_rt_dispatch_count:"
+    "mov rax, [rip + v2_dispatch_count]"
+    "shl rax, 3"
+    "ret"
+
+    "v2_rt_dispatch_arg_index:"
+    "mov rax, [rsi]"
+    "test rax, 7"
+    "jne v2_rt_type_error"
+    "sar rax, 3"
+    "cmp rax, 0"
+    "jl v2_rt_type_error"
+    "cmp rax, [rip + v2_dispatch_count]"
+    "jge v2_rt_type_error"
+    "ret"
+
+    "v2_rt_dispatch_name:"
+    "call v2_rt_dispatch_arg_index"
+    "shl rax, 5"
+    "lea r8, [rip + v2_dispatch_entries]"
+    "add r8, rax"
+    "mov rdi, [r8]"
+    "mov rsi, [r8 + 8]"
+    "call v2_rt_string_from_bytes"
+    "ret"
+
+    "v2_rt_dispatch_flags:"
+    "call v2_rt_dispatch_arg_index"
+    "shl rax, 5"
+    "lea r8, [rip + v2_dispatch_entries]"
+    "add r8, rax"
+    "mov rax, [r8 + 16]"
+    "shl rax, 3"
+    "ret"
+
+    "v2_rt_dispatch_ref:"
+    "call v2_rt_dispatch_arg_index"
+    "lea r8, [rip + v2_global_cells]"
+    "mov rax, [r8 + rax*8]"
+    "ret"
+
+    "v2_rt_dispatch_set:"
+    "call v2_rt_dispatch_arg_index"
+    "mov rdx, [rsi + 8]"
+    "lea r8, [rip + v2_global_cells]"
+    "mov [r8 + rax*8], rdx"
+    "mov rax, rdx"
+    "ret"
+
+    "v2_rt_dispatch_find:"
+    "push r12"
+    "push r13"
+    "push r14"
+    "push r15"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne v2_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne v2_rt_type_error"
+    "mov r12, rax"
+    "mov r13, [r12 + 8]"
+    "xor r14d, r14d"
+    "mov r15, [rip + v2_dispatch_count]"
+    "v2_rt_dispatch_find_loop:"
+    "cmp r14, r15"
+    "jge v2_rt_dispatch_find_missing"
+    "lea r8, [rip + v2_dispatch_entries]"
+    "mov rax, r14"
+    "shl rax, 5"
+    "add r8, rax"
+    "mov r9, [r8 + 8]"
+    "cmp r9, r13"
+    "jne v2_rt_dispatch_find_next"
+    "mov r10, [r8]"
+    "xor rcx, rcx"
+    "v2_rt_dispatch_find_cmp:"
+    "cmp rcx, r13"
+    "jge v2_rt_dispatch_find_found"
+    "mov dl, [r10 + rcx]"
+    "cmp dl, [r12 + rcx + 16]"
+    "jne v2_rt_dispatch_find_next"
+    "inc rcx"
+    "jmp v2_rt_dispatch_find_cmp"
+    "v2_rt_dispatch_find_next:"
+    "inc r14"
+    "jmp v2_rt_dispatch_find_loop"
+    "v2_rt_dispatch_find_found:"
+    "mov rax, [r8 + 24]"
+    "shl rax, 3"
+    "pop r15"
+    "pop r14"
+    "pop r13"
+    "pop r12"
+    "ret"
+    "v2_rt_dispatch_find_missing:"
+    "mov rax, 3"
+    "pop r15"
+    "pop r14"
+    "pop r13"
+    "pop r12"
+    "ret"
+
     "v2_rt_print:"
     "mov rdi, [rsi]"
     "call v2_rt_wts_value"
@@ -3968,7 +4082,8 @@
 
 (define (v2-x86-global-lines count)
   (append
-    (list ".data" ".align 8" "v2_heap_ptr: .quad 0")
+    (list ".data" ".align 8" "v2_heap_ptr: .quad 0" ".align 8"
+          "v2_global_cells:")
     (v2-x86-global-lines-loop count 0)))
 
 (define (v2-x86-global-lines-loop count index)
@@ -3977,6 +4092,71 @@
       (cons
         (string-append (v2-x86-global-label index) ": .quad 3")
         (v2-x86-global-lines-loop count (+ index 1)))))
+
+; Stable dispatch/global-cell metadata for hot reload and native modules.
+; Each top-level define/define-persistent gets an entry naming its stable cell.
+(define (v2-x86-collect-dispatch-entries irs acc)
+  (if (null? irs)
+      (reverse acc)
+      (let ((ir (car irs)))
+        (if (and (v2-ir? ir)
+                 (or (equal? (v2-ir-kind ir) 'define)
+                     (equal? (v2-ir-kind ir) 'define-persistent)))
+            (let* ((kind (v2-ir-kind ir))
+                   (data (v2-ir-data ir))
+                   (index (nth 0 data))
+                   (name (nth 1 data))
+                   (flags
+                     (if (equal? kind 'define-persistent)
+                         v2-abi-dispatch-flag-persistent
+                         0)))
+              (v2-x86-collect-dispatch-entries
+                (cdr irs) (cons (list index name flags) acc)))
+            (v2-x86-collect-dispatch-entries (cdr irs) acc)))))
+
+(define (v2-x86-dispatch-name-label index)
+  (string-append "v2_dispatch_name_" (write-to-string index)))
+
+(define (v2-x86-dispatch-name-lines entries)
+  (if (null? entries)
+      nil
+      (let* ((entry (car entries))
+             (index (nth 0 entry))
+             (text (v2-x86-symbol-name (nth 1 entry)))
+             (length (string-byte-length text)))
+        (append
+          (list ".align 8"
+                (string-append (v2-x86-dispatch-name-label index) ":")
+                (if (= length 0)
+                    ".byte 0"
+                    (string-append ".byte " (v2-x86-byte-list text) ", 0")))
+          (v2-x86-dispatch-name-lines (cdr entries))))))
+
+(define (v2-x86-dispatch-entry-lines entries)
+  (if (null? entries)
+      nil
+      (let* ((entry (car entries))
+             (index (nth 0 entry))
+             (text (v2-x86-symbol-name (nth 1 entry)))
+             (flags (nth 2 entry)))
+        (append
+          (list
+            (string-append ".quad " (v2-x86-dispatch-name-label index))
+            (string-append ".quad " (write-to-string (string-byte-length text)))
+            (string-append ".quad " (write-to-string flags))
+            (string-append ".quad " (write-to-string index)))
+          (v2-x86-dispatch-entry-lines (cdr entries))))))
+
+(define (v2-x86-dispatch-lines entries)
+  (append
+    (list ".section .rodata"
+          ".align 8"
+          (string-append "v2_dispatch_count: .quad "
+                         (write-to-string (length entries)))
+          ".align 8"
+          "v2_dispatch_entries:")
+    (v2-x86-dispatch-entry-lines entries)
+    (v2-x86-dispatch-name-lines entries)))
 
 (define (v2-x86-rodata-lines)
   (list
@@ -4104,6 +4284,7 @@
 (define (v2-x86-compile-program irs file)
   (v2-x86-reset file)
   (let* ((global-count (v2-x86-count-globals irs))
+         (dispatch-entries (v2-x86-collect-dispatch-entries irs nil))
          (frame (v2-x86-make-frame nil #f irs))
          (top-lines
            (append
@@ -4144,6 +4325,7 @@
              function-lines
              (v2-x86-runtime-with-entries)
              (v2-x86-global-lines global-count)
+             (v2-x86-dispatch-lines dispatch-entries)
              (v2-x86-rodata-lines)
              (v2-x86-constant-lines)
              (v2-x86-bss-lines))))

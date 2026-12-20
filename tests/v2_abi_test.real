@@ -100,4 +100,17 @@
 (v2-abi-check (equal? v2-abi-handler-capacity 256)
               "handler capacity constant mismatch")
 
+(v2-abi-check (equal? v2-abi-dispatch-entry-name-offset 0)
+              "dispatch name offset mismatch")
+(v2-abi-check (equal? v2-abi-dispatch-entry-length-offset 8)
+              "dispatch length offset mismatch")
+(v2-abi-check (equal? v2-abi-dispatch-entry-flags-offset 16)
+              "dispatch flags offset mismatch")
+(v2-abi-check (equal? v2-abi-dispatch-entry-index-offset 24)
+              "dispatch index offset mismatch")
+(v2-abi-check (equal? v2-abi-dispatch-entry-size 32)
+              "dispatch entry size mismatch")
+(v2-abi-check (equal? v2-abi-dispatch-flag-persistent 1)
+              "dispatch persistent flag mismatch")
+
 (define (update) nil)

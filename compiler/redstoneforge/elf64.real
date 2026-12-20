@@ -163,24 +163,31 @@
       acc
       (let ((fixup (car fixups)))
         (if (equal? section (nth 1 fixup))
-            (let* ((patch-offset (nth 2 fixup))
+            (let* ((kind (nth 0 fixup))
+                   (patch-offset (nth 2 fixup))
                    (next-offset (nth 3 fixup))
                    (label (nth 4 fixup))
                    (addend (nth 5 fixup))
                    (target (v2-elf64-label-vaddr tree layout label))
-                   (next (+ v2-elf64-base-address
-                            (v2-elf64-section-offset layout section)
-                            next-offset))
-                   (disp (- (+ target addend) next))
-                   (bytes (v2-asm-le-bytes disp 4))
-                   (record (list patch-offset
-                                 (nth 0 bytes) (nth 1 bytes)
-                                 (nth 2 bytes) (nth 3 bytes))))
+                   (bytes
+                     (if (equal? kind "abs64")
+                         (v2-asm-le-bytes (+ target addend) 8)
+                         (let* ((next (+ v2-elf64-base-address
+                                         (v2-elf64-section-offset layout section)
+                                         next-offset))
+                                (disp (- (+ target addend) next)))
+                           (v2-asm-le-bytes disp 4))))
+                   (record (cons patch-offset bytes)))
               (v2-elf64-collect-patches
                 (cdr fixups) section layout tree
                 (cons record acc)))
             (v2-elf64-collect-patches
               (cdr fixups) section layout tree acc)))))
+
+(define (v2-elf64-prepend-bytes bytes acc)
+  (if (null? bytes)
+      acc
+      (v2-elf64-prepend-bytes (cdr bytes) (cons (car bytes) acc))))
 
 (define (v2-elf64-build-patched bytes index patches acc)
   (cond
@@ -188,14 +195,12 @@
     ((not (null? patches))
      (let ((patch (car patches)))
        (if (= index (nth 0 patch))
-           (v2-elf64-build-patched
-             (v2-elf64-list-drop bytes 4)
-             (+ index 4)
-             (cdr patches)
-             (cons (nth 4 patch)
-                   (cons (nth 3 patch)
-                         (cons (nth 2 patch)
-                               (cons (nth 1 patch) acc)))))
+           (let ((patch-bytes (cdr patch)))
+             (v2-elf64-build-patched
+               (v2-elf64-list-drop bytes (length patch-bytes))
+               (+ index (length patch-bytes))
+               (cdr patches)
+               (v2-elf64-prepend-bytes patch-bytes acc)))
            (v2-elf64-build-patched
              (cdr bytes) (+ index 1) patches
              (cons (car bytes) acc)))))
