@@ -229,8 +229,15 @@ is a folder containing `manifest.real`:
   `(project-file "areas.real")`, `(project-file "assets/hero.png")`.
 - Launch a world from the launcher after setting `REDEN_WORLDS_DIR`, or run
   `./build/linux-debug/game --project /path/to/world` (a directory or
-  `manifest.real` path).
-- For world checks, pass both the project context and the test file:
+  `manifest.real` path). The default launcher lists discovered RFW worlds
+  (`World Workbench`), with declarative inverse-parser actions to Open/Launch
+  the selected world, run a headless test (with inline pass/fail and error
+  source-node/span reporting), or open a passive `.real` data editor for
+  sections such as themes/links/zones. Press F2 to switch to built-in engine
+  examples; F1 keeps the global command overlay.
+- Tests discovered under a world's `tests/*.real` are selectable in the
+  launcher and run through the same project/test semantics as the CLI. The
+  CLI remains the automation interface:
   `./build/linux-debug/game --headless --ticks 1 --project /path/to/world /path/to/world/tests/test.real`.
 
 The engine watches the manifest and its listed files and reloads the whole
@@ -321,8 +328,13 @@ and the structural source tree; `arbiter/real/reality.real` provides a REAL
 document model (open, save, validate, select, replace/insert/delete, undo/redo,
 reload, evaluate) and scratch REPL; `arbiter/real/syntax.real` and
 `examples/lib/syntax_rules.real` provide syntax metadata, macros and modules;
-`examples/lib/format_migrate.real` handles versioned data migrations. Inline C
-is retired: C supplies platform primitives; REAL owns application behavior.
+`examples/lib/format_migrate.real` handles versioned data migrations.
+`examples/lib/data_editor.real` implements the passive `.real` data editor
+(themes/links/zones and generic sections) with validator-backed edits and
+source-span writes, and `examples/lib/world_workbench.real` defines RFW
+discovery, declarative `(id label predicate handler)` actions, headless-test
+execution and error-node reporting. Inline C is retired: C supplies platform
+primitives; REAL owns application behavior.
 
 ## Interactive fiction controller
 

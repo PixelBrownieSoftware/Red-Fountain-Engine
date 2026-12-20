@@ -400,6 +400,173 @@ static lisp_value *builtin_project_file(lisp_env *env, lisp_value *args) {
     return lisp_string(resolved);
 }
 
+static lisp_value *project_test_result(bool ok, const char *kind,
+                                       const char *message, const char *file,
+                                       int line, int column) {
+    lisp_value *flag = lisp_bool(ok);
+    lisp_value *payload = lisp_string(message && *message ? message :
+                                      (ok ? "passed" : "REAL error"));
+    lisp_value *kind_value = lisp_string(kind && *kind ? kind :
+                                         (ok ? "test" : "runtime"));
+    lisp_value *file_value = lisp_string(file ? file : "");
+    lisp_value *line_value = lisp_number((double)line);
+    lisp_value *column_value = lisp_number((double)column);
+    lisp_value *tail = lisp_cons(column_value, lisp_nil());
+    lisp_value *line_tail = lisp_cons(line_value, tail);
+    lisp_value *file_tail = lisp_cons(file_value, line_tail);
+    lisp_value *kind_tail = lisp_cons(kind_value, file_tail);
+    lisp_value *payload_tail = lisp_cons(payload, kind_tail);
+    lisp_value *result = lisp_cons(flag, payload_tail);
+    lisp_release(&payload_tail);
+    lisp_release(&kind_tail);
+    lisp_release(&file_tail);
+    lisp_release(&line_tail);
+    lisp_release(&tail);
+    lisp_release(&flag);
+    lisp_release(&payload);
+    lisp_release(&kind_value);
+    lisp_release(&file_value);
+    lisp_release(&line_value);
+    lisp_release(&column_value);
+    return result;
+}
+
+/* Run a project test file in a child environment with the world's project
+ * context active. The test file is loaded without evaluation-time file access
+ * restrictions, then its local (update) hook is invoked once if present.
+ * Returns (ok payload kind file line column), matching try-eval's shape. */
+static lisp_value *builtin_run_project_test(lisp_env *env, lisp_value *args) {
+    GameContext *ctx = lisp_env_host_data(env);
+    if (!ctx || args->type != LISP_CONS ||
+        args->data.cons.car->type != LISP_STRING ||
+        args->data.cons.cdr->type != LISP_CONS ||
+        args->data.cons.cdr->data.cons.car->type != LISP_STRING ||
+        args->data.cons.cdr->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("engine-run-project-test expects manifest and test path");
+        return lisp_nil();
+    }
+    const char *spec = args->data.cons.car->data.string;
+    const char *test_arg = args->data.cons.cdr->data.cons.car->data.string;
+    char manifest_path[PROJECT_PATH_MAX];
+    if (!project_spec_to_manifest(spec, manifest_path, sizeof(manifest_path))) {
+        return project_test_result(false, "project", "Invalid project manifest path",
+                                   spec, 0, 0);
+    }
+    ProjectManifest manifest;
+    char root[PROJECT_PATH_MAX];
+    if (!project_read_manifest(manifest_path, &manifest)) {
+        lisp_value *result = project_test_result(
+            false, "project", "Could not read project manifest",
+            manifest_path, 0, 0);
+        lisp_clear_error();
+        lisp_error_clear_context();
+        return result;
+    }
+    if (!project_manifest_root(manifest_path, root, sizeof(root))) {
+        return project_test_result(false, "project", "Could not resolve project root",
+                                   manifest_path, 0, 0);
+    }
+    char test_path[PROJECT_PATH_MAX];
+    if (!project_join_path(root, test_arg, test_path, sizeof(test_path))) {
+        return project_test_result(false, "io", "Test path is too long",
+                                   test_arg, 0, 0);
+    }
+    char *source = lisp_read_file(test_path);
+    if (!source) {
+        return project_test_result(false, "io", "Could not read test file",
+                                   test_path, 0, 0);
+    }
+    lisp_value *forms = lisp_read_all(source);
+    if (!forms) {
+        lisp_error_info parse_info;
+        memset(&parse_info, 0, sizeof(parse_info));
+        lisp_error_get_info(&parse_info);
+        lisp_value *result = project_test_result(
+            false, parse_info.kind[0] ? parse_info.kind : "syntax",
+            parse_info.message[0] ? parse_info.message : "Invalid REAL syntax",
+            test_path, parse_info.line, parse_info.column);
+        lisp_clear_error();
+        lisp_error_clear_context();
+        free(source);
+        return result;
+    }
+
+    char previous_root[sizeof(ctx->project_root)];
+    char previous_id[sizeof(ctx->project_id)];
+    char previous_title[sizeof(ctx->project_title)];
+    char previous_manifest[sizeof(ctx->project_manifest)];
+    int previous_schema = ctx->project_save_schema;
+    memcpy(previous_root, ctx->project_root, sizeof(previous_root));
+    memcpy(previous_id, ctx->project_id, sizeof(previous_id));
+    memcpy(previous_title, ctx->project_title, sizeof(previous_title));
+    memcpy(previous_manifest, ctx->project_manifest, sizeof(previous_manifest));
+    snprintf(ctx->project_root, sizeof(ctx->project_root), "%s", root);
+    snprintf(ctx->project_id, sizeof(ctx->project_id), "%s", manifest.id);
+    snprintf(ctx->project_title, sizeof(ctx->project_title), "%s", manifest.title);
+    snprintf(ctx->project_manifest, sizeof(ctx->project_manifest), "%s", manifest_path);
+    ctx->project_save_schema = manifest.save_schema;
+
+    lisp_env *test_env = lisp_env_create(ctx->game_env);
+    bool ok = test_env != NULL;
+    lisp_error_info info;
+    memset(&info, 0, sizeof(info));
+    if (!test_env) {
+        snprintf(info.kind, sizeof(info.kind), "runtime");
+        snprintf(info.message, sizeof(info.message), "Could not create test environment");
+    }
+    if (ok) {
+        for (lisp_value *cur = forms; cur->type == LISP_CONS;
+             cur = cur->data.cons.cdr) {
+            lisp_value *form = cur->data.cons.car;
+            int line = form && form->line > 0 ? form->line : 1;
+            int column = form && form->column > 0 ? form->column : 1;
+            lisp_error_set_context("eval", test_path, line, column);
+            lisp_value *next = NULL;
+            if (!lisp_eval_safe(test_env, form, &next, &info)) {
+                if (next) lisp_release(&next);
+                ok = false;
+                break;
+            }
+            if (next) lisp_release(&next);
+        }
+    }
+    if (ok && lisp_env_contains(test_env, "update", true)) {
+        lisp_value *update = lisp_env_lookup(test_env, "update");
+        if (update && lisp_is_callable(update)) {
+            lisp_value *symbol = lisp_symbol("update");
+            lisp_value *call = lisp_cons(symbol, lisp_nil());
+            lisp_release(&symbol);
+            lisp_error_set_context("test", test_path, 0, 0);
+            lisp_value *next = NULL;
+            if (!lisp_eval_safe(test_env, call, &next, &info)) {
+                if (next) lisp_release(&next);
+                ok = false;
+            } else if (next) {
+                lisp_release(&next);
+            }
+            lisp_release(&call);
+        }
+    }
+    if (test_env) lisp_env_release(&test_env);
+    snprintf(ctx->project_root, sizeof(ctx->project_root), "%s", previous_root);
+    snprintf(ctx->project_id, sizeof(ctx->project_id), "%s", previous_id);
+    snprintf(ctx->project_title, sizeof(ctx->project_title), "%s", previous_title);
+    snprintf(ctx->project_manifest, sizeof(ctx->project_manifest), "%s", previous_manifest);
+    ctx->project_save_schema = previous_schema;
+    lisp_error_clear_context();
+    lisp_release(&forms);
+    free(source);
+
+    if (ok) {
+        return project_test_result(true, "test", "passed", test_path, 0, 0);
+    }
+    return project_test_result(false,
+        info.kind[0] ? info.kind : "runtime",
+        info.message[0] ? info.message : "REAL error",
+        info.file[0] ? info.file : test_path,
+        info.line, info.column);
+}
+
 static lisp_value *builtin_project_id(lisp_env *env, lisp_value *args) {
     GameContext *ctx = lisp_env_host_data(env);
     if (!ctx || args->type != LISP_NIL) {
@@ -416,4 +583,7 @@ void project_bindings_register(lisp_env *env) {
     lisp_env_define(env, "engine-world-project-entries",
                     lisp_builtin(builtin_world_project_entries,
                                  "engine-world-project-entries"));
+    lisp_env_define(env, "engine-run-project-test",
+                    lisp_builtin(builtin_run_project_test,
+                                 "engine-run-project-test"));
 }

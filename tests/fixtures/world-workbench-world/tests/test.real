@@ -1,0 +1,9 @@
+; Passing headless fixture test for the launcher/world workbench test.
+(define (fixture-check condition message)
+  (if condition #t (error message)))
+
+(define (update)
+  (fixture-check (= (+ 20 22) 42) "arithmetic")
+  (fixture-check (file-exists? (project-file "areas.real"))
+                 "project-file should resolve inside the world")
+  (print "World workbench fixture test passed"))

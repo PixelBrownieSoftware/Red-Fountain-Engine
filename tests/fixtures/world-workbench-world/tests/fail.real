@@ -1,0 +1,7 @@
+; Failing headless fixture test for error node/span reporting.
+(define (fixture-check condition message)
+  (if condition #t (error message)))
+
+(define (update)
+  (fixture-check #t "ok")
+  (fixture-check (= 1 2) "expected fixture failure"))

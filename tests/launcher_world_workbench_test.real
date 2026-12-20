@@ -1,0 +1,214 @@
+; Headless checks for the RFW launcher world list, inverse-parser action
+; records, test runner bridge, error span reporting and passive data editor.
+; Run with REDEN_WORLDS_DIR pointing at tests/fixtures or a worlds folder.
+
+(define (workbench-check condition message)
+  (if condition #t (error message)))
+
+(define (workbench-find-world worlds id)
+  (cond
+    ((null? worlds) nil)
+    ((equal? (ww-world-id (car worlds)) id) (car worlds))
+    (else (workbench-find-world (cdr worlds) id))))
+
+(define (workbench-index-of value items index)
+  (cond
+    ((null? items) nil)
+    ((equal? value (car items)) index)
+    (else (workbench-index-of value (cdr items) (+ index 1)))))
+
+(define (workbench-find-section sections name index)
+  (cond
+    ((null? sections) nil)
+    ((equal? (nth 0 (car sections)) name) index)
+    (else (workbench-find-section (cdr sections) name (+ index 1)))))
+
+(define (workbench-find-record records id index)
+  (cond
+    ((null? records) nil)
+    ((equal? (nth 0 (car records)) id) index)
+    (else (workbench-find-record (cdr records) id (+ index 1)))))
+
+(define (renderer-size) (list 1280 720))
+(define (renderer-mouse-pos) (list 0 0))
+(define (measure-text text scale)
+  (list (* (string-byte-length text) 8) 16))
+(define (renderer-clear r g b a) #t)
+(define (renderer-draw-rect x y w h r g b a filled) #t)
+(define (renderer-draw-line x1 y1 x2 y2 r g b a thickness) #t)
+(define (renderer-draw-text text x y r g b a scale) #t)
+
+(load-file "examples/launcher.real")
+
+(define (update)
+  (let* ((worlds (ww-discover-worlds))
+         (world (workbench-find-world worlds "world-workbench-fixture")))
+  (workbench-check (not (null? world)) "fixture world was not discovered")
+  (workbench-check (equal? (ww-world-title world) "World Workbench Fixture")
+                   "world title was wrong")
+  (workbench-check
+    (not (null? (filter (lambda (name) (equal? name "areas.real"))
+                        (ww-world-data-files world))))
+    "passive areas.real was not discovered")
+  (workbench-check
+    (equal? (ww-default-test world) "tests/test.real")
+    "default test should prefer tests/test.real")
+
+  ; Launcher list selection and declarative action records.
+  (let ((world-index (workbench-index-of world worlds 0)))
+    (workbench-check (number? world-index) "fixture index missing")
+    (launcher-select-world world-index)
+    (workbench-check (equal? (ww-world-id (launcher-current-world))
+                             "world-workbench-fixture")
+                     "launcher did not select fixture world")
+    (let ((actions (ww-actions world (launcher-current-test))))
+      (workbench-check (ww-actions-valid? actions)
+                       "world actions are not valid (id label predicate handler) records")
+      (workbench-check (= (length actions) 3)
+                       "expected launch/run-test/edit-data actions")
+      (let ((menu (ww-action-menu world (launcher-current-test))))
+        (workbench-check
+          (and (equal? (nth 0 (nth 0 menu)) "launch")
+               (equal? (nth 0 (nth 1 menu)) "run-test")
+               (equal? (nth 0 (nth 2 menu)) "edit-data"))
+          "inverse-parser action menu was wrong")
+        (workbench-check
+          (equal? (nth 1 (nth 1 menu))
+                  "Run headless test: tests/test.real")
+          "run-test label did not include selected test")))
+
+    ; Run the passing fixture test through the declarative action.
+    (let ((passing (launcher-run-action-id "run-test")))
+      (workbench-check (and (pair? passing) (ww-result-ok? passing))
+                       "passing fixture test did not pass")
+      (workbench-check (equal? (ww-result-test passing) "tests/test.real")
+                       "test result named the wrong test")
+      (workbench-check (= (length (entity-get launcher "test-result")) 11)
+                       "launcher did not retain structured test result"))
+
+    ; Run the failing fixture test and verify structured error node/span.
+    (let ((fail-index (workbench-index-of "tests/fail.real"
+                        (launcher-current-tests) 0)))
+      (workbench-check (number? fail-index) "fail.test fixture missing")
+      (launcher-select-test fail-index)
+      (let ((failing (launcher-run-action-id "run-test")))
+        (workbench-check (and (pair? failing)
+                              (not (ww-result-ok? failing)))
+                         "failing fixture test unexpectedly passed")
+        (workbench-check (equal? (ww-result-message failing)
+                                 "expected fixture failure")
+                         "failing test message was wrong")
+        (workbench-check (and (> (ww-result-line failing) 0)
+                              (> (ww-result-column failing) 0))
+                         "failing test had no error line/column")
+        (workbench-check
+          (and (> (ww-result-node-end failing)
+                  (ww-result-node-start failing))
+               (> (string-byte-length (ww-result-node-text failing)) 0))
+          "failing test did not report an error node/span")))
+
+    ; UI path: render the world workbench and click the Run-test and
+    ; Edit-data action rows; both dispatch through the declarative actions.
+    (launcher-select-test
+      (workbench-index-of "tests/test.real" (launcher-current-tests) 0))
+    (render)
+    (on-mouse-button-pressed MOUSE-LEFT 560 272)
+    (let ((clicked-result (entity-get launcher "test-result")))
+      (workbench-check (and (pair? clicked-result) (ww-result-ok? clicked-result))
+                       "launcher action click did not run the selected test"))
+    (on-mouse-button-pressed MOUSE-LEFT 560 306)
+    (workbench-check (de-open?) "launcher edit-data click did not open editor")
+    (render)
+    (data-editor-close))
+
+  ; Open the fixture passive data through the launcher action, then copy it
+  ; to a temporary file for structural edits and validation checks.
+  (data-editor-close)
+  (workbench-check (launcher-open-data-index 0)
+                   "launcher could not open passive data editor")
+  (workbench-check (de-open?) "data editor did not open")
+  (let ((themes-index (workbench-find-section (de-sections) "themes" 0))
+        (zones-index (workbench-find-section (de-sections) "zones" 0))
+        (links-index (workbench-find-section (de-sections) "links" 0)))
+    (workbench-check (and (number? themes-index) (number? zones-index)
+                          (number? links-index))
+                     "expected themes/links/zones sections")
+    (de-select-section links-index)
+    (workbench-check (equal? (nth 0 (de-current-section)) "links")
+                     "link section was not selected")
+    (de-select-section zones-index)
+    (workbench-check (equal? (nth 0 (de-current-section)) "zones")
+                     "zone section was not selected")
+    (de-select-section themes-index)
+    (workbench-check (equal? (nth 0 (de-current-section)) "themes")
+                     "theme section was not selected"))
+  (data-editor-close)
+
+  ; Copy fixture data and edit links/zones/themes on the copy.
+  (let ((temp-path "/tmp/opencode/world-workbench-areas-copy.real"))
+  (if (file-exists? temp-path) (file-delete temp-path) nil)
+  (workbench-check (file-write temp-path
+                      (file-read (ww-join-path (ww-world-root world) "areas.real")))
+                   "could not create temporary data file")
+  (workbench-check (data-editor-open-path temp-path)
+                   "could not open temporary data file")
+  (let ((sections (de-sections))
+        (links-index (workbench-find-section (de-sections) "links" 0))
+        (zones-index (workbench-find-section (de-sections) "zones" 0))
+        (themes-index (workbench-find-section (de-sections) "themes" 0)))
+    (de-select-section links-index)
+    (let ((record-index (workbench-find-record (de-current-records) "room-a" 0)))
+      (workbench-check (number? record-index) "link record missing")
+      (de-select-record record-index)
+      (de-select-field 1)
+      (de-begin-edit)
+      (entity-set data-editor-state "edit-buffer" "\"south\"")
+      (workbench-check (de-commit-edit) "valid link edit was rejected")
+      (workbench-check (entity-get data-editor-state "dirty")
+                       "edit did not mark data dirty")
+      (workbench-check (de-save) "valid data edit did not save"))
+    ; Invalid link target is rejected by links-problem before changing source.
+    (let ((before (entity-get data-editor-state "source")))
+      (de-select-field 2)
+      (de-begin-edit)
+      (entity-set data-editor-state "edit-buffer" "\"room-missing\"")
+      (workbench-check (not (de-commit-edit))
+                       "invalid link target was accepted")
+      (workbench-check (equal? before (entity-get data-editor-state "source"))
+                       "rejected edit changed source")
+      (entity-set data-editor-state "editing" #f)
+      (entity-set data-editor-state "edit-buffer" ""))
+    ; Valid zone and theme edits use existing zone/theme validators.
+    (de-select-section zones-index)
+    (de-select-record 0)
+    (de-select-field 1)
+    (de-begin-edit)
+    (entity-set data-editor-state "edit-buffer" "\"Zone Renamed\"")
+    (workbench-check (de-commit-edit) "valid zone edit was rejected")
+    (de-select-section themes-index)
+    (de-select-record 0)
+    (de-select-field 2)
+    (de-begin-edit)
+    (entity-set data-editor-state "edit-buffer" "(20 30 40)")
+    (workbench-check (de-commit-edit) "valid theme edit was rejected")
+    (workbench-check (de-save) "data editor final save failed"))
+  (let ((saved (read-data-file temp-path)))
+    (workbench-check
+      (not (null? (filter (lambda (section)
+                            (and (pair? section) (equal? (car section) 'links)
+                                 (equal? (nth 1 (car (nth 1 section))) "south")))
+                          (cdr saved))))
+      "saved file did not preserve edited link")
+    (workbench-check
+      (not (null? (filter (lambda (section)
+                            (and (pair? section) (equal? (car section) 'themes)
+                                 (equal? (nth 2 (car (nth 1 section))) (list 20 30 40))))
+                          (cdr saved))))
+      "saved file did not preserve edited theme"))
+  (if (file-exists? temp-path) (file-delete temp-path) nil))
+
+  ; The real UI render path runs with the editor open and closed.
+  (render)
+  (data-editor-close)
+  (render)
+  (print "Launcher world workbench tests passed")))

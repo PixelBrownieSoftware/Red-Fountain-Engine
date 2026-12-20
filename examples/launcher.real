@@ -1,13 +1,15 @@
-; REAL project browser. The global inverse-parser command overlay is available
-; here and in every launched project with the configurable command-menu action.
+; RedFountain RFW launcher and world workbench.
+; Worlds are discovered from REDEN_WORLDS_DIR via engine-world-project-entries.
+; World actions are declarative (id label predicate handler) records filtered
+; through inverse_parser.real; the UI only renders and dispatches those actions.
 
 (load-file "arbiter/real/ui.real")
+(load-file "examples/lib/input.real")
 (load-file "examples/lib/text-ui.real")
 (load-file "examples/config/projects.real")
+(load-file "examples/lib/world_workbench.real")
 
-(define launcher-page-size 10)
-(define launcher-row-height 34)
-
+; Compatibility helpers used by world UI tests and the examples browser.
 (define (strip-suffix text suffix)
   (let ((text-length (string-byte-length text))
         (suffix-length (string-byte-length suffix)))
@@ -42,153 +44,545 @@
                 (humanize-project-name
                   (strip-suffix (strip-prefix filename "examples/game/") ".real")))))))
 
+(define launcher-row-height 54)
+(define launcher-world-page-size 8)
+(define launcher-test-page-size 4)
+(define launcher-example-page-size 12)
+
 (define launcher (entity-create "launcher"))
-(entity-set launcher "selected" 0)
-(entity-set launcher "start" 0)
-(entity-set launcher "dragging" #f)
-(entity-set launcher "status" "F1 opens the global command prompt")
 
-(define (launcher-drop items count)
-  (if (or (<= count 0) (null? items)) items
-      (launcher-drop (cdr items) (- count 1))))
+(define (launcher-clamp value minimum maximum)
+  (ui-clamp value minimum maximum))
 
-(define (launcher-take items count)
-  (if (or (<= count 0) (null? items)) nil
-      (cons (car items) (launcher-take (cdr items) (- count 1)))))
+(define (launcher-worlds) (entity-get launcher "worlds"))
+(define (launcher-world-selected) (entity-get launcher "world-selected"))
+(define (launcher-test-selected) (entity-get launcher "test-selected"))
+(define (launcher-action-selected) (entity-get launcher "action-selected"))
+(define (launcher-focus) (entity-get launcher "focus"))
+(define (launcher-show-examples?) (entity-get launcher "show-examples"))
+(define (launcher-current-world)
+  (let ((worlds (launcher-worlds)))
+    (if (or (null? worlds) (>= (launcher-world-selected) (length worlds)))
+        nil
+        (nth (launcher-world-selected) worlds))))
+(define (launcher-current-tests)
+  (let ((world (launcher-current-world)))
+    (if (null? world) nil (ww-world-tests world))))
+(define (launcher-current-test)
+  (let ((tests (launcher-current-tests)))
+    (if (or (null? tests) (>= (launcher-test-selected) (length tests)))
+        nil
+        (nth (launcher-test-selected) tests))))
+(define (launcher-current-data-files)
+  (let ((world (launcher-current-world)))
+    (if (null? world) nil (ww-world-data-files world))))
+(define (launcher-action-menu)
+  (let ((world (launcher-current-world)))
+    (if (null? world)
+        nil
+        (ww-action-menu world (launcher-current-test)))))
+(define (launcher-example-files) engine-example-project-files)
+(define (launcher-example-selected) (entity-get launcher "example-selected"))
 
-(define (launcher-files) (engine-project-files))
-(define (launcher-count) (length (launcher-files)))
-(define (launcher-max-start)
-  (let ((count (launcher-count)))
-    (if (> count launcher-page-size) (- count launcher-page-size) 0)))
-(define (launcher-start)
-  (ui-clamp (entity-get launcher "start") 0 (launcher-max-start)))
-(define (launcher-visible-files)
-  (launcher-take (launcher-drop (launcher-files) (launcher-start))
-                 launcher-page-size))
-(define (launcher-visible-menu)
-  (list "Choose a project"
-        (map project-label (launcher-visible-files))))
-(define (project-menu) (launcher-visible-menu))
+(define (launcher-set-status text)
+  (entity-set launcher "status" text))
 
-(define (launcher-keep-selected-visible)
-  (let ((selected (ui-clamp (entity-get launcher "selected") 0
-                            (ui-max 0 (- (launcher-count) 1))))
-        (start (launcher-start)))
-    (let ((next (if (< selected start)
-                    selected
-                    (if (>= selected (+ start launcher-page-size))
-                        (- selected (- launcher-page-size 1))
-                        start))))
-      (entity-set launcher "selected" selected)
-      (entity-set launcher "start" (ui-clamp next 0 (launcher-max-start))))))
+(define (launcher-refresh-worlds)
+  (let ((worlds (ww-discover-worlds)))
+    (entity-set launcher "worlds" worlds)
+    (entity-set launcher "world-selected"
+      (launcher-clamp (launcher-world-selected) 0
+        (if (null? worlds) 0 (- (length worlds) 1))))
+    (entity-set launcher "action-selected" 0)
+    (entity-set launcher "test-selected" 0)
+    (entity-set launcher "test-result" (ww-last-test-result))
+    (if (null? worlds)
+        (launcher-set-status
+          "No RFW worlds found. Set REDEN_WORLDS_DIR to a folder of manifest.real worlds.")
+        (launcher-set-status "Select a world, then choose an action or press Enter"))))
 
-(define (launcher-set-start value)
-  (let ((next (ui-clamp value 0 (launcher-max-start))))
-    (entity-set launcher "start" next)
-    (let ((selected (entity-get launcher "selected")))
-      (if (< selected next)
-          (entity-set launcher "selected" next)
-          (if (>= selected (+ next launcher-page-size))
-              (entity-set launcher "selected" (- (+ next launcher-page-size) 1))
-              nil)))))
+(entity-set launcher "show-examples" #f)
+(entity-set launcher "example-selected" 0)
+(entity-set launcher "focus" "worlds")
+(entity-set launcher "test-result" nil)
+(entity-set launcher "status" "")
+(entity-set launcher "worlds" nil)
+(entity-set launcher "world-selected" 0)
+(entity-set launcher "test-selected" 0)
+(entity-set launcher "action-selected" 0)
+(launcher-refresh-worlds)
 
-(define (launch-project-index index)
-  (let ((path (nth index (launcher-files))))
-    (if path (engine-launch-project path) nil)))
+(define (launcher-world-count) (length (launcher-worlds)))
+(define (launcher-world-page-start)
+  (let ((count (launcher-world-count))
+        (selected (launcher-world-selected)))
+    (de-page-start selected count launcher-world-page-size)))
+
+(define (launcher-default-test-index world)
+  (let ((tests (ww-world-tests world)))
+    (let ((default (ww-default-test world)))
+      (let ((found (ww-test-index world default 0)))
+        (if found found 0)))))
+
+(define (launcher-select-world index)
+  (let ((worlds (launcher-worlds)))
+    (if (null? worlds)
+        nil
+        (let ((clamped (launcher-clamp index 0 (- (length worlds) 1))))
+          (entity-set launcher "world-selected" clamped)
+          (entity-set launcher "test-selected"
+            (launcher-default-test-index (nth clamped worlds)))
+          (entity-set launcher "action-selected" 0)
+          (entity-set launcher "test-result" nil)
+          (launcher-set-status
+            (string-append "Selected " (ww-world-title (nth clamped worlds))))
+          clamped))))
+
+(define (launcher-select-test index)
+  (let ((tests (launcher-current-tests)))
+    (if (null? tests)
+        nil
+        (let ((clamped (launcher-clamp index 0 (- (length tests) 1))))
+          (entity-set launcher "test-selected" clamped)
+          (entity-set launcher "action-selected" 0)
+          clamped))))
+
+(define (launcher-select-action index)
+  (let ((menu (launcher-action-menu)))
+    (if (null? menu)
+        nil
+        (let ((clamped (launcher-clamp index 0 (- (length menu) 1))))
+          (entity-set launcher "action-selected" clamped)
+          clamped))))
+
+(define (launcher-action-id-at index)
+  (let ((menu (launcher-action-menu)))
+    (if (or (null? menu) (< index 0) (>= index (length menu)))
+        nil
+        (car (nth index menu)))))
+
+(define (launcher-record-test-outcome result)
+  (if (and (pair? result) (>= (length result) 11))
+      (begin
+        (entity-set launcher "test-result" result)
+        (launcher-set-status (ww-status)))
+      (launcher-set-status (ww-status))))
+
+(define (launcher-run-action-id id)
+  (let ((world (launcher-current-world))
+        (test (launcher-current-test)))
+    (if (or (null? world) (not (string? id)))
+        (begin (launcher-set-status "Choose a world action first") #f)
+        (let ((result (ww-run-action world test id)))
+          (launcher-record-test-outcome result)
+          result))))
+
+(define (launcher-run-action-index index)
+  (let ((id (launcher-action-id-at index)))
+    (if id
+        (launcher-run-action-id id)
+        #f)))
+
+(define (launcher-launch-current)
+  (launcher-run-action-id "launch"))
+
+(define (launcher-run-current-test)
+  (launcher-run-action-id "run-test"))
+
+(define (launcher-open-data-editor)
+  (launcher-run-action-id "edit-data"))
+
+(define (launcher-open-data-index index)
+  (let ((world (launcher-current-world)))
+    (if (null? world)
+        #f
+        (let ((result (ww-open-data-editor-at world index)))
+          (launcher-set-status (ww-status))
+          result))))
+
+(define (launcher-focus-cycle)
+  (let ((focus (launcher-focus)))
+    (entity-set launcher "focus"
+      (cond
+        ((equal? focus "worlds") "actions")
+        ((equal? focus "actions") "tests")
+        (else "worlds")))))
+
+(define (launcher-move-selection direction)
+  (let ((focus (launcher-focus))
+        (move (if (< direction 0) "up" "down")))
+    (cond
+      ((equal? focus "worlds")
+       (launcher-select-world
+         (ui-menu-move (launcher-world-selected)
+                       (launcher-world-count) move)))
+      ((equal? focus "actions")
+       (launcher-select-action
+         (ui-menu-move (launcher-action-selected)
+                       (length (launcher-action-menu)) move)))
+      (else
+       (launcher-select-test
+         (ui-menu-move (launcher-test-selected)
+                       (length (launcher-current-tests)) move))))))
+
+(define (launcher-activate-focus)
+  (let ((focus (launcher-focus)))
+    (cond
+      ((equal? focus "worlds") (launcher-launch-current))
+      ((equal? focus "actions")
+       (launcher-run-action-index (launcher-action-selected)))
+      (else (launcher-run-current-test)))))
 
 (define (launcher-key-matches? action key)
   (equal? key (engine-keybinding-find action engine-keybindings)))
 
+(define (launcher-example-launch-index index)
+  (let ((files (launcher-example-files)))
+    (if (or (null? files) (< index 0) (>= index (length files)))
+        #f
+        (engine-launch-project (nth index files)))))
+
 (define (on-key-pressed key)
-  (let ((count (launcher-count)))
-    (if (launcher-key-matches? "menu-up" key)
-        (begin
-          (entity-set launcher "selected"
-            (ui-menu-move (entity-get launcher "selected") count "up"))
-          (launcher-keep-selected-visible)))
-    (if (launcher-key-matches? "menu-down" key)
-        (begin
-          (entity-set launcher "selected"
-            (ui-menu-move (entity-get launcher "selected") count "down"))
-          (launcher-keep-selected-visible)))
-    (if (launcher-key-matches? "menu-confirm" key)
-        (launch-project-index (entity-get launcher "selected")))))
+  (if (de-open?)
+      (de-handle-key key)
+      (if (= key KEY-F2)
+          (begin
+            (entity-set launcher "show-examples"
+              (not (launcher-show-examples?)))
+            (launcher-set-status
+              (if (launcher-show-examples?)
+                  "Engine examples — Enter/click opens"
+                  "RFW worlds — set REDEN_WORLDS_DIR to discover worlds"))
+            #t)
+          (if (launcher-show-examples?)
+              (cond
+                ((= key KEY-UP)
+                 (entity-set launcher "example-selected"
+                   (ui-menu-move (launcher-example-selected)
+                     (length (launcher-example-files)) "up")))
+                ((= key KEY-DOWN)
+                 (entity-set launcher "example-selected"
+                   (ui-menu-move (launcher-example-selected)
+                     (length (launcher-example-files)) "down")))
+                ((= key KEY-ENTER)
+                 (launcher-example-launch-index (launcher-example-selected)))
+                (else #f))
+              (cond
+                ((= key KEY-TAB) (begin (launcher-focus-cycle) #t))
+                ((= key KEY-UP) (begin (launcher-move-selection -1) #t))
+                ((= key KEY-DOWN) (begin (launcher-move-selection 1) #t))
+                ((= key KEY-ENTER) (launcher-activate-focus))
+                ((= key KEY-F5) (begin (launcher-refresh-worlds) #t))
+                (else #f))))))
 
-(define (launcher-menu-hit-index mx my)
-  (let ((hit (ui-menu-hit (launcher-visible-menu) 40 150 800
-                          launcher-row-height 1 mx my)))
-    (if hit (+ (launcher-start) hit) nil)))
+(define (on-text-input text)
+  (if (de-open?) (de-handle-text text) #f))
 
-(define (launcher-scrollbar-x) 852)
-(define (launcher-scrollbar-y) (+ 150 (line-height 1) (* 12 1)))
-(define (launcher-scrollbar-height) (* launcher-page-size launcher-row-height))
-(define (launcher-scrollbar-hit? mx my)
-  (and (> (launcher-count) launcher-page-size)
-       (ui-hit? (launcher-scrollbar-x) (launcher-scrollbar-y) 16
-                (launcher-scrollbar-height) mx my)))
+(define (launcher-hit-row mx my x y width row-height rows)
+  (if (or (< mx x) (>= mx (+ x width)) (< my y) (>= my (+ y (* rows row-height))))
+      nil
+      (ui-clamp (ui-floor (/ (- my y) row-height)) 0 (- rows 1))))
 
-(define (launcher-scrollbar-set my)
-  (let ((maximum (launcher-max-start)))
-    (if (> maximum 0)
-        (launcher-set-start
-          (ui-floor (+ 0.5 (ui-scrollbar-value-at
-                             my (launcher-scrollbar-y)
-                             (launcher-scrollbar-height) maximum))))
+(define (launcher-world-hit mx my)
+  (let ((row (launcher-hit-row mx my 40 164 450 launcher-row-height
+                launcher-world-page-size)))
+    (if row
+        (let ((index (+ (launcher-world-page-start) row)))
+          (if (< index (launcher-world-count)) index nil))
         nil)))
 
-(define (on-mouse-move mx my)
-  (if (entity-get launcher "dragging")
-      (launcher-scrollbar-set my)
-      (let ((hit (launcher-menu-hit-index mx my)))
-        (if hit (entity-set launcher "selected" hit) nil))))
+(define (launcher-action-hit mx my)
+  (let ((row (launcher-hit-row mx my 550 230 660 34 5)))
+    (if row
+        (let ((count (length (launcher-action-menu))))
+          (if (< row count) row nil))
+        nil)))
+
+(define (launcher-test-page-start)
+  (de-page-start (launcher-test-selected)
+    (length (launcher-current-tests)) launcher-test-page-size))
+
+(define (launcher-test-hit mx my)
+  (let ((row (launcher-hit-row mx my 550 408 330 28 launcher-test-page-size)))
+    (if row
+        (let ((index (+ (launcher-test-page-start) row)))
+          (if (< index (length (launcher-current-tests))) index nil))
+        nil)))
+
+(define (launcher-data-hit mx my)
+  (launcher-hit-row mx my 900 408 330 28 4))
+
+(define (launcher-example-hit mx my)
+  (let ((row (launcher-hit-row mx my 40 150 450 30 launcher-example-page-size)))
+    (if row
+        (let ((index (+ (entity-get launcher "example-start") row)))
+          (if (< index (length (launcher-example-files))) index nil))
+        nil)))
 
 (define (on-mouse-button-pressed button mx my)
-  (if (= button MOUSE-LEFT)
-      (begin
-        (if (launcher-scrollbar-hit? mx my)
-            (begin
-              (entity-set launcher "dragging" #t)
-              (launcher-scrollbar-set my))
-            nil)
-        (let ((hit (launcher-menu-hit-index mx my)))
-          (if hit (launch-project-index hit) nil)))))
+  (if (not (= button MOUSE-LEFT))
+      nil
+      (if (de-open?)
+          (de-handle-click mx my)
+          (if (launcher-show-examples?)
+              (let ((hit (launcher-example-hit mx my)))
+                (if hit (launcher-example-launch-index hit) nil))
+              (let ((world-hit (launcher-world-hit mx my)))
+                (if world-hit
+                    (begin
+                      (launcher-select-world world-hit)
+                      (entity-set launcher "focus" "worlds"))
+                    (let ((action-hit (launcher-action-hit mx my)))
+                      (if action-hit
+                          (begin
+                            (launcher-select-action action-hit)
+                            (entity-set launcher "focus" "actions")
+                            (launcher-run-action-index action-hit))
+                          (let ((test-hit (launcher-test-hit mx my)))
+                            (if test-hit
+                                (begin
+                                  (launcher-select-test test-hit)
+                                  (entity-set launcher "focus" "tests"))
+                                (let ((data-hit (launcher-data-hit mx my)))
+                                  (if data-hit
+                                      (launcher-open-data-index data-hit)
+                                      nil))))))))))))
 
-(define (on-mouse-button-released button mx my)
-  (if (= button MOUSE-LEFT)
-      (begin
-        (if (entity-get launcher "dragging") (launcher-scrollbar-set my) nil)
-        (entity-set launcher "dragging" #f))))
-
-(define (on-mouse-wheel dx dy)
-  (if (not (= dy 0))
-      (begin
-        (launcher-set-start (+ (launcher-start) (- dy)))
-        nil)))
-
+(define (on-mouse-move mx my) nil)
+(define (on-mouse-button-released button mx my) nil)
+(define (on-mouse-wheel dx dy) nil)
 (define (update) nil)
 
-(define (render)
-  (launcher-keep-selected-visible)
-  (renderer-clear 16 18 24 255)
-  (ui-draw-label 40 40 "RedenFountain — projects" 800 32 "left" 1 #f)
-  (ui-draw-label 40 90 "Click or Enter opens. F1 opens commands anywhere. Mouse wheel or scrollbar scrolls."
-                 1180 24 "left" 1 #f)
-  (let ((start (launcher-start))
-        (selected (entity-get launcher "selected")))
-    (ui-draw-menu (launcher-visible-menu) (- selected start)
-                  40 150 800 launcher-row-height 1)
-    (if (> (launcher-count) launcher-page-size)
-        (progn-scrollbar start selected)
-        nil))
-  (ui-draw-label 40 650 (entity-get launcher "status") 1180 24 "left" 1 #f))
+; ------------------------------------------------------------------ drawing
 
-(define (progn-scrollbar start selected)
-  (ui-draw-scrollbar (launcher-scrollbar-x) (launcher-scrollbar-y)
-                     16 (launcher-scrollbar-height)
-                     start (launcher-max-start) launcher-page-size
-                     (launcher-count))
-  (ui-draw-label 850 (+ (launcher-scrollbar-y) (launcher-scrollbar-height) 8)
-                 (string-append (write-to-string (+ 1 selected)) "/"
-                                (write-to-string (launcher-count)))
-                 80 20 "left" 0.75 #f))
+(define (launcher-one-line text)
+  (let ((lines (string-split-lines text)))
+    (launcher-join-lines lines " ")))
+
+(define (launcher-join-lines lines separator)
+  (cond
+    ((null? lines) "")
+    ((null? (cdr lines)) (car lines))
+    (else (string-append (car lines) separator
+                         (launcher-join-lines (cdr lines) separator)))))
+
+(define (launcher-truncate text limit)
+  (if (> (string-char-length text) limit)
+      (string-append (string-take text (- limit 1)) "…")
+      text))
+
+(define (launcher-draw-row x y width height selected title subtitle)
+  (if selected
+      (renderer-draw-rect x y width height 48 68 98 255 1)
+      (renderer-draw-rect x y width height 25 30 40 255 1))
+  (ui-draw-colored-text (launcher-truncate title 48)
+    (+ x 10) (+ y 6)
+    (if selected 245 210) (if selected 245 218) 255 255 1)
+  (if (and (string? subtitle) (> (string-byte-length subtitle) 0))
+      (ui-draw-colored-text (launcher-truncate subtitle 64)
+        (+ x 10) (+ y 28) 150 170 195 255 0.8)
+      nil))
+
+(define (launcher-draw-worlds)
+  (let ((worlds (launcher-worlds))
+        (start (launcher-world-page-start)))
+    (renderer-draw-rect 30 106 470 540 17 21 31 255 1)
+    (ui-draw-colored-text "Red Fountain Worlds"
+      42 116 140 220 255 255 1.1)
+    (ui-draw-colored-text "REDEN_WORLDS_DIR"
+      310 118 140 160 185 255 0.8)
+    (if (null? worlds)
+        (begin
+          (ui-draw-colored-text "No worlds discovered."
+            42 176 220 190 160 255 1)
+          (ui-draw-colored-text "Set REDEN_WORLDS_DIR to a folder"
+            42 204 180 195 215 255 1)
+          (ui-draw-colored-text "containing manifest.real worlds."
+            42 228 180 195 215 255 1))
+        (launcher-draw-world-rows worlds start 0 164))))
+
+(define (launcher-draw-world-rows worlds start row y)
+  (if (or (>= row launcher-world-page-size) (>= start (length worlds)))
+      nil
+      (let* ((world (nth start worlds))
+             (selected (= start (launcher-world-selected)))
+             (meta (string-append (ww-world-id world) " · "
+                     (write-to-string (length (ww-world-tests world))) " tests · "
+                     (write-to-string (length (ww-world-data-files world))) " data")))
+        (launcher-draw-row 40 (+ y (* row launcher-row-height)) 450
+          (- launcher-row-height 6) selected
+          (ww-world-title world) meta)
+        (launcher-draw-world-rows worlds (+ start 1) (+ row 1) y))))
+
+(define (launcher-draw-actions world)
+  (let ((menu (launcher-action-menu))
+        (selected (launcher-action-selected)))
+    (ui-draw-colored-text "Actions · inverse-parser"
+      550 196 140 220 255 255 1)
+    (if (null? menu)
+        (ui-draw-colored-text "Select a world to see actions"
+          550 230 170 185 205 255 1)
+        (launcher-draw-action-rows menu selected 0 230))))
+
+(define (launcher-draw-action-rows menu selected row y)
+  (if (or (null? menu) (>= row 5))
+      nil
+      (let ((entry (car menu))
+            (is-selected (= row selected)))
+        (if is-selected
+            (renderer-draw-rect 550 (+ y (* row 34)) 660 30 55 78 112 255 1)
+            (renderer-draw-rect 550 (+ y (* row 34)) 660 30 27 32 44 255 1))
+        (ui-draw-colored-text (string-append (if is-selected "› " "  ")
+                               (launcher-truncate (nth 1 entry) 70))
+          562 (+ y (* row 34) 7)
+          (if is-selected 240 205) (if is-selected 245 214)
+          (if is-selected 255 232) 255 1)
+        (launcher-draw-action-rows (cdr menu) selected (+ row 1) y))))
+
+(define (launcher-draw-tests)
+  (let ((tests (launcher-current-tests))
+        (selected (launcher-test-selected))
+        (start (launcher-test-page-start)))
+    (ui-draw-colored-text "Headless tests"
+      550 384 140 220 255 255 1)
+    (if (null? tests)
+        (ui-draw-colored-text "No tests/*.real discovered"
+          550 412 170 185 205 255 1)
+        (launcher-draw-test-rows tests start selected 0 408))))
+
+(define (launcher-draw-test-rows tests index selected row y)
+  (if (or (>= row launcher-test-page-size) (>= index (length tests)))
+      nil
+      (begin
+        (if (= index selected)
+            (renderer-draw-rect 550 (+ y (* row 28)) 330 24 55 78 112 255 1)
+            nil)
+        (ui-draw-colored-text (nth index tests)
+          558 (+ y (* row 28) 4)
+          (if (= index selected) 235 190)
+          (if (= index selected) 242 205)
+          (if (= index selected) 255 220) 255 1)
+        (launcher-draw-test-rows tests (+ index 1) selected (+ row 1) y))))
+
+(define (launcher-draw-data-files)
+  (let ((files (launcher-current-data-files)))
+    (ui-draw-colored-text "Passive .real data"
+      900 384 140 220 255 255 1)
+    (if (null? files)
+        (ui-draw-colored-text "No passive data files"
+          900 412 170 185 205 255 1)
+        (launcher-draw-data-rows files 0 408))))
+
+(define (launcher-draw-data-rows files row y)
+  (if (or (>= row 4) (null? files))
+      nil
+      (begin
+        (ui-draw-colored-text (string-append "• " (car files))
+          908 (+ y (* row 28) 4) 190 205 225 255 1)
+        (launcher-draw-data-rows (cdr files) (+ row 1) y))))
+
+(define (launcher-draw-result)
+  (let ((result (entity-get launcher "test-result")))
+    (renderer-draw-rect 550 520 660 108 21 26 36 255 1)
+    (if (null? result)
+        (ui-draw-colored-text "Test result appears here"
+          562 536 140 155 175 255 1)
+        (let ((ok (ww-result-ok? result))
+              (file (ww-result-file result))
+              (line (ww-result-line result))
+              (column (ww-result-column result))
+              (message (ww-result-message result))
+              (node (ww-result-node-text result)))
+          (ui-draw-colored-text
+            (string-append (if ok "PASS  " "FAIL  ") (ww-result-test result))
+            562 532
+            (if ok 110 230) (if ok 225 150) (if ok 160 145) 255 1.1)
+          (if ok
+              (ui-draw-colored-text "Tests completed without errors."
+                562 558 170 200 190 255 1)
+              (begin
+                (ui-draw-colored-text
+                  (string-append "Error: " (launcher-truncate message 78))
+                  562 556 255 190 170 255 1)
+                (ui-draw-colored-text
+                  (string-append file ":" (write-to-string line) ":"
+                                 (write-to-string column))
+                  562 578 220 205 170 255 0.9)
+                (ui-draw-colored-text
+                  (string-append "Node [" (write-to-string
+                                     (ww-result-node-start result))
+                                 "-" (write-to-string
+                                       (ww-result-node-end result)) "]: "
+                                 (launcher-truncate
+                                   (launcher-one-line node) 58))
+                  562 600 160 190 220 255 0.85)))))))
+
+(define (launcher-draw-home)
+  (let ((size (renderer-size)))
+    (renderer-clear 14 16 22 255)
+    (ui-draw-colored-text "RedenFountain · RFW workbench"
+      32 20 245 245 250 255 1.4)
+    (ui-draw-colored-text
+      "Worlds come from REDEN_WORLDS_DIR. Tab/arrows select · Enter runs · F2 examples · F1 commands"
+      32 58 175 190 210 255 1)
+    (if (launcher-show-examples?)
+        (launcher-draw-examples)
+        (begin
+          (launcher-draw-worlds)
+          (renderer-draw-rect 520 106 730 540 17 21 31 255 1)
+          (let ((world (launcher-current-world)))
+            (if (null? world)
+                (begin
+                  (ui-draw-colored-text "RFW world workbench"
+                    550 130 150 170 195 255 1.2)
+                  (ui-draw-colored-text
+                    "Create a world folder with manifest.real, then set REDEN_WORLDS_DIR."
+                    550 166 180 195 215 255 1))
+                (begin
+                  (ui-draw-colored-text (ww-world-title world)
+                    550 128 245 245 250 255 1.25)
+                  (ui-draw-colored-text
+                    (string-append "id: " (ww-world-id world))
+                    550 158 150 170 195 255 1)
+                  (launcher-draw-actions world)
+                  (launcher-draw-tests)
+                  (launcher-draw-data-files)
+                  (launcher-draw-result))))))
+    (ui-draw-colored-text (entity-get launcher "status")
+      32 670 190 205 225 255 1)))
+
+(define (launcher-draw-examples)
+  (let ((files (launcher-example-files))
+        (selected (launcher-example-selected)))
+    (renderer-draw-rect 30 106 470 540 17 21 31 255 1)
+    (ui-draw-colored-text "Engine examples"
+      42 116 140 220 255 255 1.1)
+    (launcher-draw-example-rows files 0 selected)
+    (renderer-draw-rect 520 106 730 540 17 21 31 255 1)
+    (ui-draw-colored-text "Built-in projects"
+      550 130 140 220 255 255 1.1)
+    (ui-draw-colored-text "Click or press Enter to open an example project."
+      550 166 180 195 215 255 1)
+    (ui-draw-colored-text "Press F2 to return to RFW worlds."
+      550 192 180 195 215 255 1)))
+
+(define (launcher-draw-example-rows files row selected)
+  (if (or (null? files) (>= row launcher-example-page-size))
+      nil
+      (let ((y (+ 150 (* row 30))))
+        (if (= row selected)
+            (renderer-draw-rect 40 y 450 26 48 68 98 255 1)
+            (renderer-draw-rect 40 y 450 26 25 30 40 255 1))
+        (ui-draw-colored-text (project-label (car files))
+          50 (+ y 5)
+          (if (= row selected) 240 205)
+          (if (= row selected) 245 214)
+          (if (= row selected) 255 232) 255 1)
+        (launcher-draw-example-rows (cdr files) (+ row 1) selected))))
+
+(define (render)
+  (if (de-open?)
+      (de-render)
+      (begin
+        (launcher-draw-home)
+        nil)))

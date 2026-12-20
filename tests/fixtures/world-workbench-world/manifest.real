@@ -1,0 +1,7 @@
+(project
+  (id "world-workbench-fixture")
+  (title "World Workbench Fixture")
+  (version "0.1.0")
+  (entry "main.real")
+  (files ("main.real"))
+  (save (schema 1)))

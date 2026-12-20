@@ -1,0 +1,404 @@
+; RFW world workbench: discovery, declarative actions, test runner bridge and
+; passive-data editor handoff. Actions are (id label predicate handler) records
+; filtered through inverse_parser.real.
+
+(load-file "arbiter/real/inverse_parser.real")
+(load-file "examples/lib/source.real")
+(load-file "examples/lib/data_editor.real")
+
+(define ww-current-test-result nil)
+(define ww-last-status "")
+
+(define (ww-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (ww-proper-list? (cdr value)))
+        (else #f)))
+
+(define (ww-ends-with? text suffix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length suffix)))
+    (and (>= n m) (equal? (string-byte-drop text (- n m)) suffix))))
+
+(define (ww-string-less? a b)
+  (ww-string-less-loop a b 0 (string-byte-length a) (string-byte-length b)))
+
+(define (ww-string-less-loop a b index na nb)
+  (cond
+    ((and (>= index na) (>= index nb)) #f)
+    ((>= index na) #t)
+    ((>= index nb) #f)
+    (else
+      (let ((ca (string-byte-code a index))
+            (cb (string-byte-code b index)))
+        (if (= ca cb)
+            (ww-string-less-loop a b (+ index 1) na nb)
+            (< ca cb))))))
+
+(define (ww-sort-strings items)
+  (ww-sort-strings-loop items nil))
+
+(define (ww-sort-strings-loop items acc)
+  (if (null? items)
+      acc
+      (ww-sort-strings-loop (cdr items)
+        (ww-insert-string (car items) acc))))
+
+(define (ww-insert-string value items)
+  (cond
+    ((null? items) (list value))
+    ((ww-string-less? value (car items)) (cons value items))
+    (else (cons (car items) (ww-insert-string value (cdr items))))))
+
+(define (ww-join-path root name)
+  (if (= (string-byte-length root) 0)
+      name
+      (let ((last (string-byte-code root (- (string-byte-length root) 1))))
+        (if (or (= last 47) (= last 92))
+            (string-append root name)
+            (string-append root "/" name)))))
+
+(define (ww-manifest-root manifest)
+  (let ((suffix "/manifest.real"))
+    (if (ww-ends-with? manifest suffix)
+        (string-byte-take manifest
+          (- (string-byte-length manifest) (string-byte-length suffix)))
+        (let ((win-suffix "\\manifest.real"))
+          (if (ww-ends-with? manifest win-suffix)
+              (string-byte-take manifest
+                (- (string-byte-length manifest)
+                   (string-byte-length win-suffix)))
+              manifest)))))
+
+(define (ww-discover-tests root)
+  (let ((dir (ww-join-path root "tests")))
+    (if (or (not (string? root)) (= (string-byte-length root) 0)
+            (not (file-directory? dir)))
+        nil
+        (let ((names (dir-list dir)))
+          (if (not (ww-proper-list? names))
+              nil
+              (map (lambda (name) (string-append "tests/" name))
+                (ww-sort-strings
+                  (filter (lambda (name) (ww-ends-with? name ".real"))
+                    names))))))))
+
+(define (ww-data-rank name)
+  (cond
+    ((equal? name "areas.real") 0)
+    ((ww-ends-with? name "theme.real") 1)
+    ((equal? name "themes.real") 1)
+    (else 2)))
+
+(define (ww-data-less? a b)
+  (let ((ra (ww-data-rank a))
+        (rb (ww-data-rank b)))
+    (if (= ra rb)
+        (ww-string-less? a b)
+        (< ra rb))))
+
+(define (ww-sort-data items)
+  (ww-sort-data-loop items nil))
+
+(define (ww-sort-data-loop items acc)
+  (if (null? items)
+      acc
+      (ww-sort-data-loop (cdr items)
+        (ww-insert-data (car items) acc))))
+
+(define (ww-insert-data value items)
+  (cond
+    ((null? items) (list value))
+    ((ww-data-less? value (car items)) (cons value items))
+    (else (cons (car items) (ww-insert-data value (cdr items))))))
+
+(define (ww-discover-data-files root)
+  (if (or (not (string? root)) (= (string-byte-length root) 0)
+          (not (file-directory? root)))
+      nil
+      (let ((names (dir-list root)))
+        (if (not (ww-proper-list? names))
+            nil
+            (ww-sort-data
+              (filter (lambda (name)
+                        (and (ww-ends-with? name ".real")
+                             (not (equal? name "manifest.real"))
+                             (de-passive-data? (ww-join-path root name))))
+                names))))))
+
+(define (ww-discover-worlds)
+  (map (lambda (entry)
+         (let* ((manifest (nth 2 entry))
+                (root (ww-manifest-root manifest)))
+           (list (nth 0 entry) (nth 1 entry) manifest root
+                 (ww-discover-tests root)
+                 (ww-discover-data-files root))))
+       (engine-world-project-entries)))
+
+(define (ww-world-id world) (nth 0 world))
+(define (ww-world-title world) (nth 1 world))
+(define (ww-world-manifest world) (nth 2 world))
+(define (ww-world-root world) (nth 3 world))
+(define (ww-world-tests world) (nth 4 world))
+(define (ww-world-data-files world) (nth 5 world))
+
+(define (ww-world-selectable? world)
+  (and (ww-proper-list? world)
+       (>= (length world) 6)
+       (string? (ww-world-id world))
+       (string? (ww-world-title world))
+       (string? (ww-world-manifest world))))
+
+(define (ww-default-test world)
+  (let ((tests (ww-world-tests world)))
+    (if (null? tests)
+        nil
+        (if (not (null? (filter (lambda (test) (equal? test "tests/test.real"))
+                                tests)))
+            "tests/test.real"
+            (car tests)))))
+
+(define (ww-test-exists? world test)
+  (and (string? test)
+       (not (null? (filter (lambda (item) (equal? item test))
+                           (ww-world-tests world))))))
+
+(define (ww-test-index world test index)
+  (cond
+    ((null? (ww-world-tests world)) nil)
+    ((equal? test (car (ww-world-tests world))) index)
+    (else (ww-test-index (list (ww-world-id world) (ww-world-title world)
+                              (ww-world-manifest world) (ww-world-root world)
+                              (cdr (ww-world-tests world))
+                              (ww-world-data-files world))
+                test (+ index 1)))))
+
+(define (ww-world-test-find world test)
+  (cond
+    ((null? (ww-world-tests world)) nil)
+    ((equal? (car (ww-world-tests world)) test) test)
+    (else (ww-world-test-find
+            (list (ww-world-id world) (ww-world-title world)
+                  (ww-world-manifest world) (ww-world-root world)
+                  (cdr (ww-world-tests world))
+                  (ww-world-data-files world))
+            test))))
+
+(define (ww-result-world-id result) (nth 0 result))
+(define (ww-result-test result) (nth 1 result))
+(define (ww-result-ok? result) (nth 2 result))
+(define (ww-result-message result) (nth 3 result))
+(define (ww-result-kind result) (nth 4 result))
+(define (ww-result-file result) (nth 5 result))
+(define (ww-result-line result) (nth 6 result))
+(define (ww-result-column result) (nth 7 result))
+(define (ww-result-node-start result) (nth 8 result))
+(define (ww-result-node-end result) (nth 9 result))
+(define (ww-result-node-text result) (nth 10 result))
+
+(define (ww-last-test-result) ww-current-test-result)
+(define (ww-status) ww-last-status)
+
+(define (ww-line-col-offset-loop source line col target-line target-col index length)
+  (cond
+    ((>= index length) index)
+    ((and (= line target-line) (= col target-col)) index)
+    (else
+      (if (= (string-byte-code source index) 10)
+          (ww-line-col-offset-loop source (+ line 1) 1
+            target-line target-col (+ index 1) length)
+          (ww-line-col-offset-loop source line (+ col 1)
+            target-line target-col (+ index 1) length)))))
+
+(define (ww-line-col-offset source line col)
+  (if (or (not (string? source))
+          (not (integer? line)) (< line 1)
+          (not (integer? col)) (< col 1))
+      nil
+      (ww-line-col-offset-loop source 1 1 line col 0
+        (string-byte-length source))))
+
+(define (ww-error-node file line col)
+  (if (or (not (string? file)) (not (file-exists? file))
+          (not (integer? line)) (< line 1))
+      nil
+      (let ((source (file-read file)))
+        (if (not (string? source))
+            nil
+            (let ((offset (ww-line-col-offset source line col)))
+              (if (not offset)
+                  nil
+                  (let ((found (try-eval (list 'source-form-at source offset))))
+                    (if (or (not (nth 0 found)) (null? (nth 1 found)))
+                        nil
+                        (let* ((span (nth 1 found))
+                               (start (nth 0 span))
+                               (end (nth 1 span))
+                               (text (string-byte-take
+                                       (string-byte-drop source start)
+                                       (- end start))))
+                          (list start end (nth 2 span) text))))))))))
+
+(define (ww-launch-world world)
+  (if (not (ww-world-selectable? world))
+      (begin
+        (set! ww-last-status "No world selected")
+        #f)
+      (begin
+        (set! ww-last-status
+          (string-append "Opening " (ww-world-title world)))
+        (engine-launch-project (ww-world-manifest world)))))
+
+(define (ww-run-test world test)
+  (if (not (ww-world-selectable? world))
+      (begin
+        (set! ww-last-status "No world selected")
+        nil)
+      (if (not (ww-test-exists? world test))
+          (begin
+            (set! ww-last-status "Selected test file was not found")
+            nil)
+          (let* ((raw (engine-run-project-test (ww-world-manifest world) test))
+                 (ok (nth 0 raw))
+                 (message (nth 1 raw))
+                 (kind (nth 2 raw))
+                 (file (nth 3 raw))
+                 (line (nth 4 raw))
+                 (column (nth 5 raw))
+                 (node (if ok nil (ww-error-node file line column)))
+                 (result (list (ww-world-id world) test ok message kind file
+                               line column
+                               (if node (nth 0 node) 0)
+                               (if node (nth 1 node) 0)
+                               (if node (nth 3 node) ""))))
+            (set! ww-current-test-result result)
+            (set! ww-last-status
+              (if ok
+                  (string-append "PASS " test)
+                  (string-append "FAIL " test)))
+            result))))
+
+(define (ww-open-data-editor world)
+  (if (not (ww-world-selectable? world))
+      (begin
+        (set! ww-last-status "No world selected")
+        #f)
+      (let ((opened (data-editor-open-world (ww-world-root world)
+                       (ww-world-data-files world))))
+        (set! ww-last-status
+          (if opened
+              (string-append "Editing passive data for " (ww-world-title world))
+              (entity-get data-editor-state "status")))
+        opened)))
+
+(define (ww-open-data-editor-at world index)
+  (if (not (ww-world-selectable? world))
+      (begin
+        (set! ww-last-status "No world selected")
+        #f)
+      (let ((opened (data-editor-open-world (ww-world-root world)
+                       (ww-world-data-files world))))
+        (if opened
+            (let ((count (length (ww-world-data-files world))))
+              (if (and (integer? index) (>= index 0) (< index count))
+                  (de-select-file index)
+                  nil)
+              (set! ww-last-status
+                (string-append "Editing passive data for "
+                               (ww-world-title world)))
+              #t)
+            (begin
+              (set! ww-last-status (entity-get data-editor-state "status"))
+              #f)))))
+
+; ------------------------------------------------------------ declarative actions
+
+(define (ww-action id label predicate handler)
+  (let ((action (list id label predicate handler)))
+    (if (and (string? id) (string? label)
+             (callable? predicate) (callable? handler)
+             (= (length action) 4))
+        action
+        (error "World workbench: invalid action record"))))
+
+(define (ww-action-id action) (nth 0 action))
+(define (ww-action-label action) (nth 1 action))
+(define (ww-action-predicate action) (nth 2 action))
+(define (ww-action-handler action) (nth 3 action))
+
+(define (ww-actions-valid? actions)
+  (if (not (ww-proper-list? actions))
+      #f
+      (if (null? actions)
+          #t
+          (let ((action (car actions)))
+            (and (ww-proper-list? action)
+                 (= (length action) 4)
+                 (string? (nth 0 action))
+                 (string? (nth 1 action))
+                 (callable? (nth 2 action))
+                 (callable? (nth 3 action))
+                 (ww-actions-valid? (cdr actions)))))))
+
+(define (ww-actions world test)
+  (list
+    (ww-action "launch" "Open / Launch world"
+      (lambda (ctx) (ww-world-selectable? ctx))
+      (lambda (ctx) (ww-launch-world ctx)))
+    (ww-action "run-test"
+      (if (string? test)
+          (string-append "Run headless test: " test)
+          "Run headless test")
+      (lambda (ctx) (and (ww-world-selectable? ctx)
+                         (ww-test-exists? ctx test)))
+      (lambda (ctx) (ww-run-test ctx test)))
+    (ww-action "edit-data" "Open passive data editor"
+      (lambda (ctx) (and (ww-world-selectable? ctx)
+                         (not (null? (ww-world-data-files ctx)))))
+      (lambda (ctx) (ww-open-data-editor ctx)))))
+
+(define (ww-action-find actions id)
+  (cond
+    ((null? actions) nil)
+    ((equal? (ww-action-id (car actions)) id) (car actions))
+    (else (ww-action-find (cdr actions) id))))
+
+(define (ww-action-words actions)
+  (map (lambda (action)
+         (list (ww-action-id action)
+               (ww-action-label action)
+               (lambda (sentence ctx)
+                 ((ww-action-predicate action) ctx))))
+       actions))
+
+(define (ww-action-rules actions)
+  (append
+    (map (lambda (action)
+           (list 0 (ww-action-id action) nil))
+         actions)
+    (map (lambda (action)
+           (list 1 "@end" (list (list 0 (ww-action-id action)))))
+         actions)))
+
+(define (ww-action-menu world test)
+  (let* ((actions (ww-actions world test))
+         (words (append (ww-action-words actions)
+                        (list (list "@end" "Done" nil))))
+         (rules (ww-action-rules actions)))
+    (ip-validate words rules)
+    (map (lambda (word) (list (car word) (nth 1 word)))
+         (filter (lambda (word) (not (equal? (car word) "@end")))
+                 (ip-options words rules nil world)))))
+
+(define (ww-run-action world test id)
+  (let* ((actions (ww-actions world test))
+         (words (append (ww-action-words actions)
+                        (list (list "@end" "Done" nil))))
+         (rules (ww-action-rules actions)))
+    (ip-validate words rules)
+    (let ((sentence (ip-select words rules nil world id)))
+      (if (null? sentence)
+          #f
+          (let ((action (ww-action-find actions id)))
+            (if (null? action)
+                #f
+                ((ww-action-handler action) world)))))))

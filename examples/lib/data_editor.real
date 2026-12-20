@@ -1,0 +1,788 @@
+; Structural editor for passive .real data/equation files.
+; Loads one passive data expression with read-data-file, exposes named sections
+; (themes/links/zones/rooms/objects, plus generic document fallback), edits one
+; field as a data expression, validates the known section schemas, and writes
+; back through a source-span replacement so surrounding bytes/comments survive.
+
+(load-file "examples/lib/source.real")
+(load-file "arbiter/real/zones.real")
+(load-file "arbiter/real/links.real")
+(load-file "arbiter/real/themes.real")
+
+(define data-editor-state (entity-create "data-editor"))
+
+(define (de-reset-state)
+  (begin
+    (entity-set data-editor-state "open" #f)
+    (entity-set data-editor-state "root" "")
+    (entity-set data-editor-state "files" nil)
+    (entity-set data-editor-state "file-index" 0)
+    (entity-set data-editor-state "path" "")
+    (entity-set data-editor-state "source" "")
+    (entity-set data-editor-state "clean-source" "")
+    (entity-set data-editor-state "data" nil)
+    (entity-set data-editor-state "sections" nil)
+    (entity-set data-editor-state "section-index" 0)
+    (entity-set data-editor-state "record-index" 0)
+    (entity-set data-editor-state "field-index" 0)
+    (entity-set data-editor-state "focus" "files")
+    (entity-set data-editor-state "editing" #f)
+    (entity-set data-editor-state "edit-buffer" "")
+    (entity-set data-editor-state "dirty" #f)
+    (entity-set data-editor-state "status" "Choose a passive data file")))
+
+(de-reset-state)
+
+(define (de-open?) (entity-get data-editor-state "open"))
+(define (de-path) (entity-get data-editor-state "path"))
+(define (de-files) (entity-get data-editor-state "files"))
+(define (de-file-index) (entity-get data-editor-state "file-index"))
+(define (de-sections) (entity-get data-editor-state "sections"))
+(define (de-section-index) (entity-get data-editor-state "section-index"))
+(define (de-record-index) (entity-get data-editor-state "record-index"))
+(define (de-field-index) (entity-get data-editor-state "field-index"))
+(define (de-focus) (entity-get data-editor-state "focus"))
+(define (de-editing?) (entity-get data-editor-state "editing"))
+
+(define (de-proper-list? value)
+  (cond ((null? value) #t)
+        ((pair? value) (de-proper-list? (cdr value)))
+        (else #f)))
+
+(define (de-starts-with? text prefix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length prefix)))
+    (and (>= n m) (equal? (string-byte-take text m) prefix))))
+
+(define (de-ends-with? text suffix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length suffix)))
+    (and (>= n m)
+         (equal? (string-byte-drop text (- n m)) suffix))))
+
+(define (de-string-less? a b)
+  (de-string-less-loop a b 0
+    (string-byte-length a) (string-byte-length b)))
+
+(define (de-string-less-loop a b index na nb)
+  (cond
+    ((and (>= index na) (>= index nb)) #f)
+    ((>= index na) #t)
+    ((>= index nb) #f)
+    (else
+      (let ((ca (string-byte-code a index))
+            (cb (string-byte-code b index)))
+        (if (= ca cb)
+            (de-string-less-loop a b (+ index 1) na nb)
+            (< ca cb))))))
+
+(define (de-sort-strings items)
+  (de-sort-strings-loop items nil))
+
+(define (de-sort-strings-loop items acc)
+  (if (null? items)
+      acc
+      (de-sort-strings-loop (cdr items)
+        (de-insert-string (car items) acc))))
+
+(define (de-insert-string value items)
+  (cond
+    ((null? items) (list value))
+    ((de-string-less? value (car items))
+     (cons value items))
+    (else (cons (car items) (de-insert-string value (cdr items))))))
+
+(define (de-basename path)
+  (de-basename-after-sep path 0
+    (string-byte-length path) 0))
+
+(define (de-basename-after-sep path index length last)
+  (if (>= index length)
+      (string-byte-drop path last)
+      (let ((code (string-byte-code path index)))
+        (if (or (= code 47) (= code 92))
+            (de-basename-after-sep path (+ index 1) length (+ index 1))
+            (de-basename-after-sep path (+ index 1) length last)))))
+
+(define (de-join-path root name)
+  (if (= (string-byte-length root) 0)
+      name
+      (if (or (= (string-byte-code root (- (string-byte-length root) 1)) 47)
+              (= (string-byte-code root (- (string-byte-length root) 1)) 92))
+          (string-append root name)
+          (string-append root "/" name))))
+
+(define (de-replace-nth items index value)
+  (cond
+    ((null? items) items)
+    ((= index 0) (cons value (cdr items)))
+    (else (cons (car items) (de-replace-nth (cdr items) (- index 1) value)))))
+
+(define (de-take items count)
+  (if (or (<= count 0) (null? items))
+      nil
+      (cons (car items) (de-take (cdr items) (- count 1)))))
+
+(define (de-drop items count)
+  (if (or (<= count 0) (null? items))
+      items
+      (de-drop (cdr items) (- count 1))))
+
+(define (de-page-start selected count page-size)
+  (if (<= count page-size)
+      0
+      (if (< selected page-size)
+          0
+          (if (>= selected count)
+              (- count page-size)
+              (- selected (- page-size 1))))))
+
+(define (de-text-mode flag)
+  (try-eval (list 'input-text-mode flag))
+  flag)
+
+; ---------------------------------------------------------------- passive data
+
+(define (de-passive-data? path)
+  (if (not (file-exists? path))
+      #f
+      (let ((source (file-read path)))
+        (if (not (string? source))
+            #f
+            (let ((parsed (try-eval (list 'read-all source))))
+              (and (nth 0 parsed)
+                   (de-proper-list? (nth 1 parsed))
+                   (= (length (nth 1 parsed)) 1)
+                   (pair? (car (nth 1 parsed)))
+                   (string? (car (car (nth 1 parsed))))))))))
+
+; Sections are named (symbol record-list) entries in the root list.
+(define (de-section-candidates data index acc)
+  (if (not (de-proper-list? data))
+      (reverse acc)
+      (if (null? data)
+          (reverse acc)
+          (let ((item (car data)))
+            (if (and (de-proper-list? item)
+                     (= (length item) 2)
+                     (symbol? (car item))
+                     (de-proper-list? (nth 1 item)))
+                (de-section-candidates (cdr data) (+ index 1)
+                  (cons (list (write-to-string (car item))
+                              (nth 1 item) "section" index) acc))
+                (de-section-candidates (cdr data) (+ index 1) acc))))))
+
+(define (de-sections-for path data)
+  (let ((found (de-section-candidates data 0 nil)))
+    (if (not (null? found))
+        found
+        (if (and (de-ends-with? (de-basename path) "theme.real")
+                 (de-proper-list? data)
+                 (>= (length data) 3)
+                 (de-proper-list? (nth 2 data)))
+            (list (list "themes" (nth 2 data) "legacy-theme" 2))
+            (list (list "document" (list data) "document" 0))))))
+
+(define (de-section-lookup sections name)
+  (cond
+    ((null? sections) nil)
+    ((equal? (nth 0 (car sections)) name) (car sections))
+    (else (de-section-lookup (cdr sections) name))))
+
+(define (de-section-find-index sections name index)
+  (cond
+    ((null? sections) nil)
+    ((equal? (nth 0 (car sections)) name) index)
+    (else (de-section-find-index (cdr sections) name (+ index 1)))))
+
+(define (de-default-section-index sections)
+  (let ((themes (de-section-find-index sections "themes" 0)))
+    (if themes
+        themes
+        (let ((links (de-section-find-index sections "links" 0)))
+          (if links
+              links
+              (let ((zones (de-section-find-index sections "zones" 0)))
+                (if zones zones 0)))))))
+
+(define (de-ids records)
+  (if (not (de-proper-list? records))
+      nil
+      (map (lambda (record)
+             (if (and (de-proper-list? record) (pair? record))
+                 (nth 0 record)
+                 nil))
+           records)))
+
+(define (de-validate-data path doc)
+  (if (not (de-proper-list? doc))
+      "Data file root must be a proper list"
+      (let* ((sections (de-sections-for path doc))
+             (rooms (de-section-lookup sections "rooms"))
+             (zones (de-section-lookup sections "zones"))
+             (links (de-section-lookup sections "links"))
+             (themes (de-section-lookup sections "themes")))
+        (let ((room-ids (if rooms (de-ids (nth 1 rooms)) nil)))
+          (let ((zone-problem
+                  (if (and rooms zones)
+                      (zones-problem (nth 1 zones) room-ids)
+                      nil)))
+            (if (not (null? zone-problem))
+                zone-problem
+                (let ((link-problem
+                        (if (and rooms links)
+                            (links-problem (nth 1 links) room-ids)
+                            nil)))
+                  (if (not (null? link-problem))
+                      link-problem
+                      (let ((theme-problem
+                              (if (and themes
+                                       (equal? (nth 2 themes) "section"))
+                                  (themes-problem (nth 1 themes))
+                                  nil)))
+                        (if (not (null? theme-problem))
+                            theme-problem
+                            nil))))))))))
+
+; --------------------------------------------------------------- field access
+
+(define (de-current-section)
+  (let ((sections (de-sections)))
+    (if (or (null? sections) (>= (de-section-index) (length sections)))
+        nil
+        (nth (de-section-index) sections))))
+
+(define (de-current-records)
+  (let ((section (de-current-section)))
+    (if (null? section) nil (nth 1 section))))
+
+(define (de-current-record)
+  (let ((records (de-current-records)))
+    (if (or (null? records) (>= (de-record-index) (length records)))
+        nil
+        (nth (de-record-index) records))))
+
+(define (de-record-field-count record)
+  (if (de-proper-list? record) (length record) 0))
+
+(define (de-current-field-count)
+  (de-record-field-count (de-current-record)))
+
+(define (de-current-field)
+  (let ((record (de-current-record))
+        (index (de-field-index)))
+    (if (and (de-proper-list? record) (< index (length record)))
+        (nth index record)
+        nil)))
+
+(define (de-field-label section-name index)
+  (let ((label
+          (cond
+            ((equal? section-name "links")
+             (nth index (list "from" "direction" "to" "kind")))
+            ((equal? section-name "zones")
+             (nth index (list "id" "label" "members")))
+            ((equal? section-name "themes")
+             (nth index (list "id" "label" "background" "panel" "accent" "text")))
+            ((equal? section-name "rooms")
+             (nth index (list "id" "label" "description" "col" "row")))
+            ((equal? section-name "objects")
+             (nth index (list "id" "label" "location" "kind" "description" "colour")))
+            (else nil))))
+    (if label label (string-append "field " (write-to-string index)))))
+
+(define (de-record-label record index)
+  (if (and (de-proper-list? record) (pair? record)
+           (string? (car record)))
+      (string-append (write-to-string (+ index 1)) ". " (car record))
+      (string-append (write-to-string (+ index 1)) ". "
+        (let ((text (write-data record)))
+          (string-take text 36)))))
+
+(define (de-section-label section)
+  (let ((records (nth 1 section)))
+    (string-append (nth 0 section) " ("
+                   (write-to-string (if (de-proper-list? records)
+                                        (length records)
+                                        0))
+                   ")")))
+
+(define (de-rebuild-document doc section new-records)
+  (cond
+    ((equal? (nth 2 section) "section")
+     (let ((index (nth 3 section)))
+       (de-replace-nth doc index (list (string->symbol (nth 0 section))
+                                      new-records))))
+    ((equal? (nth 2 section) "legacy-theme")
+     (de-replace-nth doc (nth 3 section) new-records))
+    (else
+     (if (null? new-records) nil (car new-records)))))
+
+(define (de-parse-data-text text)
+  (let ((result (try-eval (list 'read-data text))))
+    (if (nth 0 result)
+        (list #t (nth 1 result))
+        (list #f (nth 1 result)))))
+
+; ------------------------------------------------------------------ open/close
+
+(define (de-load-file path root files index)
+  (let ((source (file-read path)))
+    (if (not (string? source))
+        (begin
+          (entity-set data-editor-state "status"
+            (string-append "Could not read " (de-basename path)))
+          #f)
+        (let ((parsed (try-eval (list 'read-data-file path))))
+          (if (not (nth 0 parsed))
+              (begin
+                (entity-set data-editor-state "status"
+                  (string-append "Invalid passive data: " (nth 1 parsed)))
+                #f)
+              (let* ((data (nth 1 parsed))
+                     (sections (de-sections-for path data)))
+                (if (not (de-proper-list? data))
+                    (begin
+                      (entity-set data-editor-state "status"
+                        "Data file root is not a list")
+                      #f)
+                    (begin
+                      (entity-set data-editor-state "open" #t)
+                      (entity-set data-editor-state "root" root)
+                      (entity-set data-editor-state "files" files)
+                      (entity-set data-editor-state "file-index" index)
+                      (entity-set data-editor-state "path" path)
+                      (entity-set data-editor-state "source" source)
+                      (entity-set data-editor-state "clean-source" source)
+                      (entity-set data-editor-state "data" data)
+                      (entity-set data-editor-state "sections" sections)
+                      (entity-set data-editor-state "section-index"
+                        (de-default-section-index sections))
+                      (entity-set data-editor-state "record-index" 0)
+                      (entity-set data-editor-state "field-index" 0)
+                      (entity-set data-editor-state "focus" "sections")
+                      (entity-set data-editor-state "editing" #f)
+                      (entity-set data-editor-state "edit-buffer" "")
+                      (entity-set data-editor-state "dirty" #f)
+                      (entity-set data-editor-state "status"
+                        (string-append "Opened " (de-basename path)))
+                      #t))))))))
+
+(define (data-editor-open-world root files)
+  (if (or (null? files) (not (de-proper-list? files)))
+      (begin
+        (entity-set data-editor-state "status"
+          "This world has no passive data files")
+        #f)
+      (de-load-file (de-join-path root (car files)) root files 0)))
+
+(define (data-editor-open-path path)
+  (de-load-file path "" (list (de-basename path)) 0))
+
+(define (data-editor-close)
+  (de-text-mode #f)
+  (entity-set data-editor-state "open" #f)
+  (entity-set data-editor-state "editing" #f)
+  (entity-set data-editor-state "edit-buffer" "")
+  #t)
+
+(define (de-select-file index)
+  (let ((files (de-files)))
+    (if (or (null? files) (< index 0) (>= index (length files)))
+        #f
+        (de-load-file (de-join-path (entity-get data-editor-state "root")
+                                    (nth index files))
+                      (entity-get data-editor-state "root")
+                      files index))))
+
+(define (de-select-section index)
+  (let ((sections (de-sections)))
+    (let ((clamped (ui-clamp index 0 (if (null? sections) 0 (- (length sections) 1)))))
+      (entity-set data-editor-state "section-index" clamped)
+      (entity-set data-editor-state "record-index" 0)
+      (entity-set data-editor-state "field-index" 0)
+      clamped)))
+
+(define (de-select-record index)
+  (let ((records (de-current-records)))
+    (let ((clamped (ui-clamp index 0 (if (null? records) 0 (- (length records) 1)))))
+      (entity-set data-editor-state "record-index" clamped)
+      (entity-set data-editor-state "field-index" 0)
+      clamped)))
+
+(define (de-select-field index)
+  (let ((count (de-current-field-count)))
+    (let ((clamped (ui-clamp index 0 (if (<= count 0) 0 (- count 1)))))
+      (entity-set data-editor-state "field-index" clamped)
+      clamped)))
+
+; ------------------------------------------------------------------- edits/save
+
+(define (de-begin-edit)
+  (let ((record (de-current-record))
+        (index (de-field-index)))
+    (if (not (and (de-proper-list? record) (< index (length record))))
+        (begin
+          (entity-set data-editor-state "status" "No field to edit")
+          #f)
+        (begin
+          (entity-set data-editor-state "edit-buffer"
+            (write-data (nth index record)))
+          (entity-set data-editor-state "editing" #t)
+          (de-text-mode #t)
+          (entity-set data-editor-state "status"
+            "Editing field: Enter applies, Esc cancels")
+          #t))))
+
+(define (de-cancel-edit)
+  (de-text-mode #f)
+  (entity-set data-editor-state "editing" #f)
+  (entity-set data-editor-state "edit-buffer" "")
+  (entity-set data-editor-state "status" "Edit cancelled")
+  #f)
+
+(define (de-commit-edit)
+  (let* ((parsed (de-parse-data-text (entity-get data-editor-state "edit-buffer"))))
+    (if (not (nth 0 parsed))
+        (begin
+          (entity-set data-editor-state "status"
+            (string-append "Invalid data value: " (nth 1 parsed)))
+          #f)
+        (let* ((new-value (nth 1 parsed))
+               (section (de-current-section))
+               (records (de-current-records))
+               (record (de-current-record))
+               (rindex (de-record-index))
+               (findex (de-field-index)))
+          (if (or (null? section) (null? record)
+                  (not (de-proper-list? record))
+                  (>= findex (length record)))
+              (begin
+                (entity-set data-editor-state "status" "No field to edit")
+                #f)
+              (let* ((new-record (de-replace-nth record findex new-value))
+                     (new-records (de-replace-nth records rindex new-record))
+                     (doc (entity-get data-editor-state "data"))
+                     (path (de-path))
+                     (new-doc (de-rebuild-document doc section new-records))
+                     (problem (de-validate-data path new-doc)))
+                (if (not (null? problem))
+                    (begin
+                      (entity-set data-editor-state "status"
+                        (string-append "Rejected: " problem))
+                      #f)
+                    (let ((source (entity-get data-editor-state "source")))
+                      (let ((new-source (source-replace-form source 0
+                                          (write-data new-doc))))
+                        (entity-set data-editor-state "data" new-doc)
+                        (entity-set data-editor-state "sections"
+                          (de-sections-for path new-doc))
+                        (entity-set data-editor-state "source" new-source)
+                        (entity-set data-editor-state "dirty" #t)
+                        (entity-set data-editor-state "editing" #f)
+                        (entity-set data-editor-state "edit-buffer" "")
+                        (de-text-mode #f)
+                        (de-select-section (de-section-index))
+                        (de-select-record rindex)
+                        (de-select-field findex)
+                        (entity-set data-editor-state "status"
+                          "Updated in memory — Save writes the file")
+                        #t)))))))))
+
+(define (de-save)
+  (let* ((path (de-path))
+         (doc (entity-get data-editor-state "data"))
+         (source (entity-get data-editor-state "source"))
+         (problem (de-validate-data path doc)))
+    (if (not (null? problem))
+        (begin
+          (entity-set data-editor-state "status"
+            (string-append "Save refused: " problem))
+          #f)
+        (let ((check (try-eval (list 'read-all source))))
+          (if (not (nth 0 check))
+              (begin
+                (entity-set data-editor-state "status"
+                  "Save refused: source does not parse")
+                #f)
+              (if (file-write path source)
+                  (begin
+                    (entity-set data-editor-state "clean-source" source)
+                    (entity-set data-editor-state "dirty" #f)
+                    (entity-set data-editor-state "status"
+                      (string-append "Saved " (de-basename path)))
+                    #t)
+                  (begin
+                    (entity-set data-editor-state "status"
+                      "Could not write data file")
+                    #f)))))))
+
+; ------------------------------------------------------------------- input/UI
+
+(define (de-focus-cycle focus)
+  (cond
+    ((equal? focus "files") "sections")
+    ((equal? focus "sections") "records")
+    ((equal? focus "records") "fields")
+    (else "files")))
+
+(define (de-focus-prev focus)
+  (cond
+    ((equal? focus "files") "fields")
+    ((equal? focus "sections") "files")
+    ((equal? focus "records") "sections")
+    (else "records")))
+
+(define (de-move-focus direction)
+  (let ((focus (de-focus)))
+    (entity-set data-editor-state "focus"
+      (if (equal? direction "down")
+          (de-focus-cycle focus)
+          (de-focus-prev focus)))))
+
+(define (de-move-selection delta)
+  (let ((focus (de-focus)))
+    (cond
+      ((equal? focus "files")
+       (let ((files (de-files)))
+         (de-select-file (ui-menu-move (de-file-index)
+                           (length files)
+                           (if (< delta 0) "up" "down")))))
+      ((equal? focus "sections")
+       (de-select-section (ui-menu-move (de-section-index)
+                           (length (de-sections))
+                           (if (< delta 0) "up" "down"))))
+      ((equal? focus "records")
+       (de-select-record (ui-menu-move (de-record-index)
+                          (length (de-current-records))
+                          (if (< delta 0) "up" "down"))))
+      (else
+       (de-select-field (ui-menu-move (de-field-index)
+                         (de-current-field-count)
+                         (if (< delta 0) "up" "down")))))))
+
+(define (de-ctrl-held?)
+  (or (key-held? KEY-LCTRL) (key-held? KEY-RCTRL)
+      (key-pressed? KEY-LCTRL) (key-pressed? KEY-RCTRL)))
+
+(define (de-handle-key key)
+  (if (de-editing?)
+      (cond
+        ((= key KEY-ESCAPE) (de-cancel-edit))
+        ((= key KEY-ENTER) (de-commit-edit))
+        ((= key KEY-BACKSPACE)
+         (entity-set data-editor-state "edit-buffer"
+           (string-utf8-pop (entity-get data-editor-state "edit-buffer")))
+         #t)
+        (else #f))
+      (cond
+        ((= key KEY-ESCAPE) (data-editor-close))
+        ((= key KEY-TAB) (de-move-focus "down"))
+        ((= key KEY-UP) (de-move-selection -1))
+        ((= key KEY-DOWN) (de-move-selection 1))
+        ((= key KEY-ENTER)
+         (cond
+           ((equal? (de-focus) "files")
+            (de-select-file (de-file-index)))
+           ((equal? (de-focus) "sections")
+            (entity-set data-editor-state "focus" "records"))
+           ((equal? (de-focus) "records")
+            (entity-set data-editor-state "focus" "fields"))
+           (else (de-begin-edit))))
+        ((and (= key KEY-S) (de-ctrl-held?)) (de-save))
+        ((= key KEY-F6) (de-begin-edit))
+        (else #f))))
+
+(define (de-handle-text text)
+  (if (de-editing?)
+      (begin
+        (entity-set data-editor-state "edit-buffer"
+          (string-append (entity-get data-editor-state "edit-buffer") text))
+        #t)
+      #f))
+
+(define (de-row-y y row) (+ y (* row 24)))
+
+(define (de-row-hit mx my x y width rows)
+  (if (or (< mx x) (>= mx (+ x width)) (< my y) (>= my (+ y (* rows 24))))
+      nil
+      (ui-clamp (ui-floor (/ (- my y) 24)) 0 (- rows 1))))
+
+(define (de-handle-click mx my)
+  (if (ui-hit? 20 676 110 30 mx my)
+      (de-save)
+      (if (ui-hit? 145 676 110 30 mx my)
+          (data-editor-close)
+          (let ((files (de-files))
+                (sections (de-sections))
+                (records (de-current-records))
+                (field-count (de-current-field-count)))
+            (let ((file-row (de-row-hit mx my 20 132 230 12)))
+              (if file-row
+                  (let ((start (de-page-start (de-file-index) (length files) 12)))
+                    (let ((index (+ start file-row)))
+                      (if (< index (length files))
+                          (de-select-file index)
+                          nil)))
+                  (let ((section-row (de-row-hit mx my 260 132 220 12)))
+                    (if section-row
+                        (let ((start (de-page-start (de-section-index) (length sections) 12)))
+                          (let ((index (+ start section-row)))
+                            (if (< index (length sections))
+                                (begin
+                                  (de-select-section index)
+                                  (entity-set data-editor-state "focus" "sections"))
+                                nil)))
+                        (let ((record-row (de-row-hit mx my 500 132 340 12)))
+                          (if record-row
+                              (let ((start (de-page-start (de-record-index) (length records) 12)))
+                                (let ((index (+ start record-row)))
+                                  (if (< index (length records))
+                                      (begin
+                                        (de-select-record index)
+                                        (entity-set data-editor-state "focus" "records"))
+                                      nil)))
+                              (let ((field-row (de-row-hit mx my 860 132 360 12)))
+                                (if field-row
+                                    (let ((start (de-page-start (de-field-index) field-count 12)))
+                                      (let ((index (+ start field-row)))
+                                        (if (< index field-count)
+                                            (if (and (= index (de-field-index))
+                                                     (equal? (de-focus) "fields")
+                                                     (not (de-editing?)))
+                                                (de-begin-edit)
+                                                (begin
+                                                  (de-select-field index)
+                                                  (entity-set data-editor-state "focus" "fields")))
+                                            nil)))
+                                    nil))))))))))))
+
+(define (de-draw-rows items index start row y label-fn selected-fn x width)
+  (if (or (null? items) (>= row 12))
+      nil
+      (let ((y-row (de-row-y y row)))
+        (if (selected-fn index)
+            (renderer-draw-rect x y-row width 24 55 78 112 255 1))
+        (ui-draw-colored-text (label-fn (car items) index)
+          (+ x 6) (+ y-row 4)
+          (if (selected-fn index) 235 190)
+          (if (selected-fn index) 242 205)
+          (if (selected-fn index) 255 220) 255 1)
+        (de-draw-rows (cdr items) (+ index 1) start (+ row 1) y
+          label-fn selected-fn x width))))
+
+(define (de-draw-file-rows start row index)
+  (let ((files (de-files)))
+    (if (or (>= row 12) (>= index (length files)))
+        nil
+        (let ((y (de-row-y 132 row)))
+          (if (= index (de-file-index))
+              (renderer-draw-rect 20 y 230 24 55 78 112 255 1))
+          (ui-draw-colored-text (nth index files) 26 (+ y 4)
+            (if (= index (de-file-index)) 235 190)
+            (if (= index (de-file-index)) 242 205)
+            (if (= index (de-file-index)) 255 220) 255 1)
+          (de-draw-file-rows start (+ row 1) (+ index 1))))))
+
+(define (de-draw-section-rows start row index)
+  (let ((sections (de-sections)))
+    (if (or (>= row 12) (>= index (length sections)))
+        nil
+        (let ((y (de-row-y 132 row)))
+          (if (= index (de-section-index))
+              (renderer-draw-rect 260 y 220 24 55 78 112 255 1))
+          (ui-draw-colored-text (de-section-label (nth index sections))
+            266 (+ y 4)
+            (if (= index (de-section-index)) 235 190)
+            (if (= index (de-section-index)) 242 205)
+            (if (= index (de-section-index)) 255 220) 255 1)
+          (de-draw-section-rows start (+ row 1) (+ index 1))))))
+
+(define (de-draw-record-rows start row index)
+  (let ((records (de-current-records)))
+    (if (or (>= row 12) (>= index (length records)))
+        nil
+        (let ((y (de-row-y 132 row)))
+          (if (= index (de-record-index))
+              (renderer-draw-rect 500 y 340 24 55 78 112 255 1))
+          (ui-draw-colored-text (de-record-label (nth index records) index)
+            506 (+ y 4)
+            (if (= index (de-record-index)) 235 190)
+            (if (= index (de-record-index)) 242 205)
+            (if (= index (de-record-index)) 255 220) 255 1)
+          (de-draw-record-rows start (+ row 1) (+ index 1))))))
+
+(define (de-draw-field-rows start row index section-name)
+  (let ((record (de-current-record)))
+    (if (or (not (de-proper-list? record))
+            (>= row 12)
+            (>= index (length record)))
+        nil
+        (let ((y (de-row-y 132 row)))
+          (if (= index (de-field-index))
+              (renderer-draw-rect 860 y 360 24 55 78 112 255 1))
+          (ui-draw-colored-text
+            (string-append (de-field-label section-name index) ": "
+              (string-take (write-data (nth index record)) 28))
+            866 (+ y 4)
+            (if (= index (de-field-index)) 235 190)
+            (if (= index (de-field-index)) 242 205)
+            (if (= index (de-field-index)) 255 220) 255 1)
+          (de-draw-field-rows start (+ row 1) (+ index 1) section-name)))))
+
+(define (de-render)
+  (renderer-clear 14 16 22 255)
+  (let* ((size (renderer-size))
+        (path (de-path))
+        (dirty (entity-get data-editor-state "dirty"))
+        (section (de-current-section))
+        (section-name (if (null? section) "" (nth 0 section)))
+        (files (de-files))
+        (sections (de-sections))
+        (records (de-current-records))
+        (field-count (de-current-field-count)))
+    (ui-draw-colored-text "Structural data editor"
+      24 22 245 245 250 255 1.3)
+    (ui-draw-colored-text
+      (string-append (if (= (string-byte-length path) 0) "(no file)" path)
+                     (if dirty "  * unsaved" ""))
+      24 56 140 220 255 255 1)
+    (ui-draw-colored-text
+      "Tab pane · Up/Down select · Enter open/edit/apply · Esc back · Ctrl+S save"
+      24 80 170 185 205 255 1)
+    (renderer-draw-rect 20 100 230 320 26 31 41 255 1)
+    (renderer-draw-rect 260 100 220 320 26 31 41 255 1)
+    (renderer-draw-rect 500 100 340 320 26 31 41 255 1)
+    (renderer-draw-rect 860 100 360 320 26 31 41 255 1)
+    (ui-draw-colored-text "Files" 26 106 240 245 250 255 1)
+    (ui-draw-colored-text "Sections" 266 106 240 245 250 255 1)
+    (ui-draw-colored-text "Records" 506 106 240 245 250 255 1)
+    (ui-draw-colored-text
+      (string-append "Fields" (if (equal? (de-focus) "fields") " *" ""))
+      866 106 240 245 250 255 1)
+    (let ((start (de-page-start (de-file-index) (length files) 12)))
+      (de-draw-file-rows start 0 start))
+    (let ((start (de-page-start (de-section-index) (length sections) 12)))
+      (de-draw-section-rows start 0 start))
+    (let ((start (de-page-start (de-record-index) (length records) 12)))
+      (de-draw-record-rows start 0 start))
+    (let ((start (de-page-start (de-field-index) field-count 12)))
+      (if (de-proper-list? (de-current-record))
+          (de-draw-field-rows start 0 start section-name)
+          nil))
+    (if (de-editing?)
+        (begin
+          (renderer-draw-rect 20 440 1200 64 34 40 54 255 1)
+          (ui-draw-colored-text
+            (string-append "Edit field " (write-to-string (de-field-index()))
+                           " (" (de-field-label section-name (de-field-index()))
+                           "):")
+            32 450 160 205 255 255 1)
+          (ui-draw-colored-text (entity-get data-editor-state "edit-buffer")
+            32 476 240 245 255 255 1))
+        nil)
+    (ui-draw-button 20 676 110 30 "Save" 1)
+    (ui-draw-button 145 676 110 30 "Close" 1)
+    (ui-draw-colored-text (entity-get data-editor-state "status")
+      280 682 200 212 228 255 1)
+    nil))

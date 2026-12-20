@@ -34,9 +34,13 @@ its libraries; uploading this document does not provide the runtime.
   and engine smoke tests.
 - Start external worlds with `--project /path/to/world` (a folder containing
   `manifest.real`) or through the launcher after setting `REDEN_WORLDS_DIR`.
-  Project source files are listed in `manifest.real`; engine files use
-  engine-root `load-file` paths, project data/assets use
-  `(project-file "relative/path")`. Saves use the vessel API
+  The launcher world workbench discovers worlds, offers inverse-parser
+  `(id label predicate handler)` actions for launching, running discovered
+  `tests/*.real` headlessly with inline pass/fail + error node/span reporting,
+  and opening passive `.real` data files in the structural editor
+  (themes/links/zones/etc.). Project source files are listed in
+  `manifest.real`; engine files use engine-root `load-file` paths, project
+  data/assets use `(project-file "relative/path")`. Saves use the vessel API
   (`vessel-save`, `vessel-load`, `vessel-exists?`, `vessel-delete`,
   `vessel-path`) and `.resvsl` files.
 - REAL programs and `load-file` execute code with host permissions; they are
@@ -739,11 +743,15 @@ Focused engine checks, run from the engine root after building:
 ./build/linux-debug/game --headless --ticks 1 tests/real_language_test.real
 ./build/linux-debug/game --headless --ticks 1 tests/reality_test.real
 ./build/linux-debug/game --headless --ticks 1 tests/vessel_test.real --project tests/fixtures/vessel-world
+REDEN_WORLDS_DIR="$PWD/tests/fixtures" ./build/linux-debug/game --headless --ticks 1 tests/launcher_world_workbench_test.real
 ctest --test-dir build/linux-debug --output-on-failure
 ```
 
 World tests live with their external projects and run with `--project
-/path/to/world /path/to/world/tests/test.real`. `README.md` and `AGENTS.md`
+/path/to/world /path/to/world/tests/test.real`; the host binding
+`(engine-run-project-test manifest test-path)` runs the same test flow in an
+isolated child environment after `(project-file ...)` and returns
+`(ok payload kind file line column)` for UI/automation reporting. `README.md` and `AGENTS.md`
 describe the full build, world and save contracts.
 
 ## Reload and verification cautions

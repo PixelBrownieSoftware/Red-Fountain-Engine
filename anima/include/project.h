@@ -24,7 +24,8 @@ bool project_manifest_root(const char *manifest_path, char *out, size_t out_size
 bool project_join_path(const char *root, const char *path, char *out, size_t out_size);
 bool project_relative_path_ok(const char *path);
 
-/* REAL bindings: project-file, project-id, engine-world-project-entries. */
+/* REAL bindings: project-file, project-id, engine-world-project-entries,
+ * engine-run-project-test. */
 void project_bindings_register(lisp_env *env);
 
 #endif
