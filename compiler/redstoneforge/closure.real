@@ -270,11 +270,14 @@
       (else
        (rsfrg-clo-fail "expected ANF atom during closure conversion" atom)))))
 
-(define (rsfrg-clo-convert-atom-list atoms ctx)
+(define (rsfrg-clo-convert-atom-list-loop atoms ctx reversed)
   (if (null? atoms)
-      nil
-      (cons (rsfrg-clo-convert-atom (car atoms) ctx)
-            (rsfrg-clo-convert-atom-list (cdr atoms) ctx))))
+      (reverse reversed)
+      (rsfrg-clo-convert-atom-list-loop (cdr atoms) ctx
+        (cons (rsfrg-clo-convert-atom (car atoms) ctx) reversed))))
+
+(define (rsfrg-clo-convert-atom-list atoms ctx)
+  (rsfrg-clo-convert-atom-list-loop atoms ctx nil))
 
 (define (rsfrg-clo-convert-set! ir ctx)
   (let* ((data (rsfrg-ir-data ir))

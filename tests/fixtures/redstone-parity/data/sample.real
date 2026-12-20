@@ -1,0 +1,5 @@
+; sample passive data for read-data-file parity
+("report"
+  (1 -2 3.5)
+  (("ok" . #t) (sym "line\nnext\"quote"))
+  nil #false #true 'quoted ())

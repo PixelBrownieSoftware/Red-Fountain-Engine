@@ -95,10 +95,14 @@
 (define (rsfrg-elf64-label-entry-less? a b)
   (< (rsfrg-elf64-string-compare (nth 0 a) (nth 0 b)) 0))
 
-(define (rsfrg-elf64-take items count)
+(define (rsfrg-elf64-take-loop items count reversed)
   (if (or (<= count 0) (null? items))
-      nil
-      (cons (car items) (rsfrg-elf64-take (cdr items) (- count 1)))))
+      (reverse reversed)
+      (rsfrg-elf64-take-loop (cdr items) (- count 1)
+        (cons (car items) reversed))))
+
+(define (rsfrg-elf64-take items count)
+  (rsfrg-elf64-take-loop items count nil))
 
 (define (rsfrg-elf64-list-drop items count)
   (if (or (<= count 0) (null? items))

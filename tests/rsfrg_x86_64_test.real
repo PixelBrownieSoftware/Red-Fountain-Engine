@@ -321,7 +321,14 @@
      (print (string-utf8-pop \"a\"))
      (print (gc-collect))
      (print (gc-count))
-     (print (heap-live))"))
+     (print (heap-live))
+     (define entity (entity-create \"probe\"))
+     (entity-set entity \"value\" 1)
+     (print (entity-get entity \"value\"))
+     (for-each (lambda (x) x) '(1 2))
+     (print (project-file \"data.real\"))
+     (print (write-data '(1 2)))
+     (print (read-data-file \"data.real\"))"))
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_equalp")
                    "missing equal? call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_append")
@@ -376,6 +383,20 @@
                    "missing gc-count call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_heap_live")
                    "missing heap-live call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_entity_create")
+                   "missing entity-create call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_entity_get")
+                   "missing entity-get call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_entity_set")
+                   "missing entity-set call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_foreach")
+                   "missing for-each call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_project_file")
+                   "missing project-file call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_write_data")
+                   "missing write-data call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_read_data_file")
+                   "missing read-data-file call")
 (rsfrg-x86-test-check
   (rsfrg-x86-test-line? compiler-rt-asm "rsfrg_ext_entry_rsfrg_rt_add:")
   "missing external callable wrapper entry")
@@ -409,6 +430,15 @@
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
                    "rsfrg_gc_mark_drain:")
                    "missing GC mark drain loop")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_gc_mark_entity:")
+                   "missing entity GC marking")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_data_parse_value:")
+                   "missing data reader runtime")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
+                   "rsfrg_project_root: .byte 0")
+                   "missing embedded project root")
 (define heap-used-arity
   (rsfrg-x86-test-compile "(print (heap-used 1))" "x86_builtins.real"))
 (rsfrg-x86-test-check (not (nth 0 heap-used-arity))
@@ -417,6 +447,22 @@
   (equal? (nth 1 heap-used-arity)
           "external heap-used requires 0 arguments in x86-64 backend")
   "heap-used arity error mismatch")
+(define entity-set-arity
+  (rsfrg-x86-test-compile "(entity-set 1 2)" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 entity-set-arity))
+                   "entity-set with two arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 entity-set-arity)
+          "external entity-set requires 3 arguments in x86-64 backend")
+  "entity-set arity error mismatch")
+(define project-file-arity
+  (rsfrg-x86-test-compile "(project-file)" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 project-file-arity))
+                   "project-file with no arguments was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 project-file-arity)
+          "external project-file requires 1 argument in x86-64 backend")
+  "project-file arity error mismatch")
 (define gc-collect-arity
   (rsfrg-x86-test-compile "(print (gc-collect 1))" "x86_builtins.real"))
 (rsfrg-x86-test-check (not (nth 0 gc-collect-arity))

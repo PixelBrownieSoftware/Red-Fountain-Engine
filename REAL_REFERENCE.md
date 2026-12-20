@@ -342,7 +342,12 @@ interpreter-global functions.
 - `(read-data-file path)` parses one passive REAL expression without
   evaluation. Validate its shape. `(write-data value)` serializes supported
   data; `(write-to-string value)` is for display, not lossless persistence.
-  Runtime entities/functions are not a portable data schema.
+  Runtime entities/functions are not a portable data schema. The rsfrg native
+  runtime implements `write-data`/`read-data-file` for passive data (escaped
+  strings, bytes, numbers, symbols, booleans, nil, proper/dotted lists and
+  reader quote forms), and its headless host helpers also cover
+  `project-file`, manifest-rooted top-level `load-file`, entities,
+  `entity-create`/`entity-get`/`entity-set`, and `for-each`.
 - `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `floor` are host math functions. `floor` accepts one finite number (the rsfrg native runtime supports fixnum and boxed binary64 float numbers and implements `floor`/`sqrt` for both).
   `random-u32` is seeded by the game host. Headless supports `--seed`,
   `--step-us`, `--duration-us`, `(simulation-time-us)` and

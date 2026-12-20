@@ -52,11 +52,14 @@
            (rsfrg-opt-count-temp (nth 2 data) temp))
           (else 0)))))
 
-(define (rsfrg-opt-count-temp-list items temp)
+(define (rsfrg-opt-count-temp-list-loop items temp acc)
   (if (null? items)
-      0
-      (+ (rsfrg-opt-count-temp (car items) temp)
-         (rsfrg-opt-count-temp-list (cdr items) temp))))
+      acc
+      (rsfrg-opt-count-temp-list-loop (cdr items) temp
+        (+ acc (rsfrg-opt-count-temp (car items) temp)))))
+
+(define (rsfrg-opt-count-temp-list items temp)
+  (rsfrg-opt-count-temp-list-loop items temp 0))
 
 (define (rsfrg-opt-substitute ir temp replacement)
   (if (not (rsfrg-ir? ir))
@@ -104,11 +107,14 @@
                   ir))
           (else ir)))))
 
-(define (rsfrg-opt-substitute-list items temp replacement)
+(define (rsfrg-opt-substitute-list-loop items temp replacement reversed)
   (if (null? items)
-      nil
-      (cons (rsfrg-opt-substitute (car items) temp replacement)
-            (rsfrg-opt-substitute-list (cdr items) temp replacement))))
+      (reverse reversed)
+      (rsfrg-opt-substitute-list-loop (cdr items) temp replacement
+        (cons (rsfrg-opt-substitute (car items) temp replacement) reversed))))
+
+(define (rsfrg-opt-substitute-list items temp replacement)
+  (rsfrg-opt-substitute-list-loop items temp replacement nil))
 
 (define (rsfrg-opt-atom atom)
   (if (and (rsfrg-ir? atom) (equal? (rsfrg-ir-kind atom) 'lambda))
@@ -126,11 +132,14 @@
 ; binding forms.  Unsafe cases (a parameter mutated or captured by a nested
 ; lambda) remain ordinary closures so existing semantics are preserved.
 
-(define (rsfrg-opt-beta-temps params)
+(define (rsfrg-opt-beta-temps-loop params reversed)
   (if (null? params)
-      nil
-      (cons (rsfrg-anf-fresh-temp)
-            (rsfrg-opt-beta-temps (cdr params)))))
+      (reverse reversed)
+      (rsfrg-opt-beta-temps-loop (cdr params)
+        (cons (rsfrg-anf-fresh-temp) reversed))))
+
+(define (rsfrg-opt-beta-temps params)
+  (rsfrg-opt-beta-temps-loop params nil))
 
 (define (rsfrg-opt-beta-safe-list items param-count nest)
   (if (null? items)
@@ -176,11 +185,14 @@
            (rsfrg-opt-beta-safe? (nth 2 data) param-count nest))
           (else #t)))))
 
-(define (rsfrg-opt-beta-rewrite-list items temps nest)
+(define (rsfrg-opt-beta-rewrite-list-loop items temps nest reversed)
   (if (null? items)
-      nil
-      (cons (rsfrg-opt-beta-rewrite (car items) temps nest)
-            (rsfrg-opt-beta-rewrite-list (cdr items) temps nest))))
+      (reverse reversed)
+      (rsfrg-opt-beta-rewrite-list-loop (cdr items) temps nest
+        (cons (rsfrg-opt-beta-rewrite (car items) temps nest) reversed))))
+
+(define (rsfrg-opt-beta-rewrite-list items temps nest)
+  (rsfrg-opt-beta-rewrite-list-loop items temps nest nil))
 
 (define (rsfrg-opt-beta-rewrite ir temps nest)
   (if (not (rsfrg-ir? ir))
@@ -316,17 +328,23 @@
                   ir))
           (else ir)))))
 
-(define (rsfrg-opt-atom-list atoms)
+(define (rsfrg-opt-atom-list-loop atoms reversed)
   (if (null? atoms)
-      nil
-      (cons (rsfrg-opt-atom (car atoms))
-            (rsfrg-opt-atom-list (cdr atoms)))))
+      (reverse reversed)
+      (rsfrg-opt-atom-list-loop (cdr atoms)
+        (cons (rsfrg-opt-atom (car atoms)) reversed))))
+
+(define (rsfrg-opt-atom-list atoms)
+  (rsfrg-opt-atom-list-loop atoms nil))
+
+(define (rsfrg-optimize-loop irs reversed)
+  (if (null? irs)
+      (reverse reversed)
+      (rsfrg-optimize-loop (cdr irs)
+        (cons (rsfrg-opt-expr (car irs)) reversed))))
 
 (define (rsfrg-optimize irs)
-  (if (null? irs)
-      nil
-      (cons (rsfrg-opt-expr (car irs))
-            (rsfrg-optimize (cdr irs)))))
+  (rsfrg-optimize-loop irs nil))
 
 (define (rsfrg-optimize-dump-list irs)
   (rsfrg-anf-dump-list (rsfrg-optimize irs)))

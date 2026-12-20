@@ -67,12 +67,12 @@ check_summary() {
     test "$second" = "$forms"
 }
 
-check_summary compiler/redstoneforge/abi.real 75
-check_summary compiler/redstoneforge/optimize.real 17
-check_summary compiler/redstoneforge/closure.real 174
-check_summary compiler/redstoneforge/x86_64.real 305
-check_summary compiler/redstoneforge/elf64.real 162
-check_summary compiler/redstoneforge/x86_asm.real 124
+check_summary compiler/redstoneforge/abi.real 80
+check_summary compiler/redstoneforge/optimize.real 23
+check_summary compiler/redstoneforge/closure.real 175
+check_summary compiler/redstoneforge/x86_64.real 320
+check_summary compiler/redstoneforge/elf64.real 164
+check_summary compiler/redstoneforge/x86_asm.real 125
 
 if "$dir/stage1b.elf" "$dir/no-such-file.real" >/dev/null; then
     echo "2b missing-file unexpectedly succeeded" >&2

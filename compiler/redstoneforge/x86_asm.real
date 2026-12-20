@@ -318,6 +318,17 @@
         (cons (list kind section patch next label addend)
               rsfrg-asm-fixups)))
 
+(define (rsfrg-asm-finish-rip-fixup mem)
+  (if (rsfrg-asm-mem-rip? mem)
+      (if (not (null? rsfrg-asm-fixups))
+          (let ((fixup (car rsfrg-asm-fixups)))
+            (if (equal? (nth 0 fixup) "rip32")
+                (set! rsfrg-asm-fixups
+                      (cons (list (nth 0 fixup) (nth 1 fixup) (nth 2 fixup)
+                                  (rsfrg-asm-current-length)
+                                  (nth 4 fixup) (nth 5 fixup))
+                            (cdr rsfrg-asm-fixups))))))))
+
 (define (rsfrg-asm-emit-rel32 label)
   (let* ((section rsfrg-asm-section)
          (patch (rsfrg-asm-current-length)))
@@ -987,13 +998,15 @@
                    (rsfrg-asm-check-imm-range
                      value -128 255 "mov memory imm8 out of range")
                    (rsfrg-asm-emit-mem-instr (list 198) 8 0 a)
-                   (rsfrg-asm-emit-u8 value))
+                   (rsfrg-asm-emit-u8 value)
+                   (rsfrg-asm-finish-rip-fixup a))
                  (begin
                    (rsfrg-asm-check-imm-range
                      value -2147483648 2147483647
                      "mov memory imm32 out of range")
                    (rsfrg-asm-emit-mem-instr (list 199) 64 0 a)
-                   (rsfrg-asm-emit-u32 value))))))
+                   (rsfrg-asm-emit-u32 value)
+                   (rsfrg-asm-finish-rip-fixup a))))))
       (else
        (rsfrg-asm-fail "unsupported mov operand combination"
                     rsfrg-asm-current-line)))))
@@ -1101,10 +1114,12 @@
                  (if (= size 8)
                      (begin
                        (rsfrg-asm-emit-mem-instr (list 128) 8 ext a)
-                       (rsfrg-asm-emit-u8 value))
+                       (rsfrg-asm-emit-u8 value)
+                       (rsfrg-asm-finish-rip-fixup a))
                      (begin
                        (rsfrg-asm-emit-mem-instr (list 129) 64 ext a)
-                       (rsfrg-asm-emit-u32 value)))))))
+                       (rsfrg-asm-emit-u32 value)
+                       (rsfrg-asm-finish-rip-fixup a)))))))
       (else
        (rsfrg-asm-fail "unsupported arithmetic operand combination"
                     rsfrg-asm-current-line)))))
@@ -1154,10 +1169,12 @@
                  (if (= size 8)
                      (begin
                        (rsfrg-asm-emit-mem-instr (list 246) 8 0 a)
-                       (rsfrg-asm-emit-u8 value))
+                       (rsfrg-asm-emit-u8 value)
+                       (rsfrg-asm-finish-rip-fixup a))
                      (begin
                        (rsfrg-asm-emit-mem-instr (list 247) 64 0 a)
-                       (rsfrg-asm-emit-u32 value)))))))
+                       (rsfrg-asm-emit-u32 value)
+                       (rsfrg-asm-finish-rip-fixup a)))))))
       (else
        (rsfrg-asm-fail "unsupported test operand combination"
                     rsfrg-asm-current-line)))))

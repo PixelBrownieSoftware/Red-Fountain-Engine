@@ -69,11 +69,14 @@
               (list 'global name (nth 1 global))
               (list 'external name))))))
 
-(define (rsfrg-resolve-expr-list asts frames globals file)
+(define (rsfrg-resolve-expr-list-loop asts frames globals file acc)
   (if (null? asts)
-      nil
-      (cons (rsfrg-resolve-expr (car asts) frames globals file)
-            (rsfrg-resolve-expr-list (cdr asts) frames globals file))))
+      (reverse acc)
+      (rsfrg-resolve-expr-list-loop (cdr asts) frames globals file
+        (cons (rsfrg-resolve-expr (car asts) frames globals file) acc))))
+
+(define (rsfrg-resolve-expr-list asts frames globals file)
+  (rsfrg-resolve-expr-list-loop asts frames globals file nil))
 
 (define (rsfrg-resolve-binding-dump binding)
   (cond
@@ -148,11 +151,14 @@
                       ast)))
         (rsfrg-resolve-expr ast nil globals file))))
 
-(define (rsfrg-resolve-program-list asts globals file)
+(define (rsfrg-resolve-program-loop asts globals file reversed)
   (if (null? asts)
-      nil
-      (cons (rsfrg-resolve-top (car asts) globals file)
-            (rsfrg-resolve-program-list (cdr asts) globals file))))
+      (reverse reversed)
+      (rsfrg-resolve-program-loop (cdr asts) globals file
+        (cons (rsfrg-resolve-top (car asts) globals file) reversed))))
+
+(define (rsfrg-resolve-program-list asts globals file)
+  (rsfrg-resolve-program-loop asts globals file nil))
 
 (define (rsfrg-resolve-program-result asts file)
   (let ((caught

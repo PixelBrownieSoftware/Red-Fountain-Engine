@@ -199,6 +199,41 @@
           (list 7 0 0 0))
   "rip-relative data label address mismatch")
 
+; RIP-relative memory operand followed by an immediate must compute the
+; displacement from the end of the whole instruction, not the end of disp32.
+(define ripimm-image-result
+  (rsfrg-asm-assemble-result
+    ".intel_syntax noprefix\n.text\n_start:\n mov qword ptr [rip + data_label], 0\n cmp qword ptr [rip + data_label], 0\n lea rax, [rip + data_label]\n ret\n.data\ndata_label: .quad 7\n"
+    "ripimm.s"))
+(rsfrg-elf-test-check (nth 0 ripimm-image-result)
+                   "rip-immediate assembly failed")
+(define ripimm-elf-result
+  (rsfrg-elf64-emit-image-result (nth 1 ripimm-image-result)))
+(rsfrg-elf-test-check (nth 0 ripimm-elf-result)
+                   "rip-immediate ELF emit failed")
+(define ripimm-bytes (nth 1 ripimm-elf-result))
+(rsfrg-elf-test-check
+  (equal? (list (nth 128 ripimm-bytes) (nth 129 ripimm-bytes)
+                (nth 130 ripimm-bytes) (nth 131 ripimm-bytes)
+                (nth 132 ripimm-bytes) (nth 133 ripimm-bytes)
+                (nth 134 ripimm-bytes) (nth 135 ripimm-bytes)
+                (nth 136 ripimm-bytes) (nth 137 ripimm-bytes)
+                (nth 138 ripimm-bytes)
+                (nth 139 ripimm-bytes) (nth 140 ripimm-bytes)
+                (nth 141 ripimm-bytes) (nth 142 ripimm-bytes)
+                (nth 143 ripimm-bytes) (nth 144 ripimm-bytes)
+                (nth 145 ripimm-bytes) (nth 146 ripimm-bytes)
+                (nth 147 ripimm-bytes) (nth 148 ripimm-bytes)
+                (nth 149 ripimm-bytes)
+                (nth 150 ripimm-bytes) (nth 151 ripimm-bytes)
+                (nth 152 ripimm-bytes) (nth 153 ripimm-bytes)
+                (nth 154 ripimm-bytes) (nth 155 ripimm-bytes)
+                (nth 156 ripimm-bytes) (nth 157 ripimm-bytes))
+          (list 72 199 5 21 0 0 0 0 0 0 0
+                72 129 61 10 0 0 0 0 0 0 0
+                72 141 5 3 0 0 0 195))
+  "rip32 fixup with trailing immediate displacement mismatch")
+
 ; Absolute .quad label relocation (used by dispatch metadata pointers).
 (define abs64-image-result
   (rsfrg-asm-assemble-result

@@ -25,6 +25,8 @@
 ;            Symbol objects are interned by the runtime so equal names share
 ;            identity.
 ;   float:   [0] type=6, [8] raw IEEE-754 binary64 bit pattern.
+;   entity:  [0] type=8, [8] tagged name string, [16] tagged property assoc
+;            list of (string-key . value) pairs.
 ;
 ; Function calling convention (closure entry):
 ;   rdi = tagged closure value (self)
@@ -61,6 +63,12 @@
 ;   the intern table.  The symbol intern table holds 16384 entries and aborts
 ;   cleanly when full; (symbol-count) reports current intern count (intern
 ;   entries are GC roots and are not reclaimed, so this is also high-water).
+;   (project-file path) joins path with the compile-time project root discovered
+;   from an ancestor manifest.real (or returns path unchanged without a project
+;   root); top-level (load-file (project-file "path")) is resolved by the loader.
+;   (entity-create name)/(entity-get e key)/(entity-set e key value) use type-8
+;   entity objects; (for-each fn list) invokes callables; (write-data value)/
+;   (read-data-file path) implement passive data serialization/parsing.
 ;   (floor x)
 ;   accepts fixnums only and returns identity; non-numbers are type errors.
 ;   (error msg) is NOT catchable by catch-result in the host semantics; native
@@ -91,6 +99,7 @@
 (define rsfrg-abi-obj-string 4)
 (define rsfrg-abi-obj-symbol 5)
 (define rsfrg-abi-obj-float 6)
+(define rsfrg-abi-obj-entity 8)
 
 (define rsfrg-abi-closure-type-offset 0)
 (define rsfrg-abi-closure-code-offset 8)
@@ -116,6 +125,10 @@
 (define rsfrg-abi-float-type-offset 0)
 (define rsfrg-abi-float-value-offset 8)
 
+(define rsfrg-abi-entity-type-offset 0)
+(define rsfrg-abi-entity-name-offset 8)
+(define rsfrg-abi-entity-props-offset 16)
+
 (define (rsfrg-abi-fixnum-encode value)
   (* value rsfrg-abi-fixnum-scale))
 
@@ -133,6 +146,8 @@
   (+ rsfrg-abi-symbol-bytes-offset byte-length 1))
 
 (define (rsfrg-abi-float-size) 16)
+
+(define (rsfrg-abi-entity-size) 24)
 
 ; Native runtime limits / Linux x86-64 syscall constants.
 (define rsfrg-abi-heap-size 1073741824) ; 1 GiB mmap-backed GC heap

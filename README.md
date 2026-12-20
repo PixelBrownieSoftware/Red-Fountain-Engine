@@ -117,7 +117,11 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `integer?`, decimal/exponent `string->number`, `write-to-string`/`print`),
   `file-write-bytes`/`string-split-lines`/`gensym`/`apply`/`filter`/
   `callable?`/`string-utf8-codepoints`/`string-utf8-rest`/`string-utf8-pop`/
-  `symbol-count`,
+  `symbol-count`, `for-each`, `project-file` (with compile-time project root
+  discovery via an ancestor `manifest.real` and loader support for top-level
+  `(load-file (project-file "path"))`), entity type-8 objects
+  (`entity-create`/`entity-get`/`entity-set`), and data serialization
+  (`write-data`/`read-data-file`),
   `catch-result`/`throw`/`error` with a 256-record handler stack, a guarded
   16384-entry symbol intern table, stable dispatch cells, and `heap-used`/
   `gc-collect`/`gc-count`/`heap-live` GC builtins) and constant-stack
@@ -169,7 +173,12 @@ points with non-moving mark-sweep, conservative validated roots (stack/register
 candidates checked against an object-start bitmap plus globals, closures/boxes,
 symbols and handler state). `gc-count` returns completed collection count,
 `heap-live` returns the last collected live-byte total, and `heap-used` stays
-the bump high-water extent. The stage-1 native driver performs
+the bump high-water extent. Native headless host helpers cover the Delicate
+Potency-style kernel surface: `project-file` and manifest-rooted top-level
+`load-file`, opaque entity property stores (`entity-create`/`entity-get`/
+`entity-set`), `for-each`, and passive data `write-data`/`read-data-file`
+(escaped strings, bytes, numbers, symbols, booleans, nil, proper/dotted lists
+and reader quote forms). The stage-1 native driver performs
 top-level `load-file` multi-file loading, `reader -> expander/macro -> core ->
 resolve -> ir -> optimize`, and supports `--asm`, `--elf`, `--assemble`,
 `--help` and `--version` modes. `closure.real`, `x86_64.real`, `x86_asm.real`
@@ -328,7 +337,9 @@ cmake --build --preset linux-headless-release --target redstone-parity
 
 Current tracked gaps include `&optional`/`&rest`/destructuring parameters,
 procedural macros, modules, multiple values, full `catch`, nested quasiquote,
-`eval`/`load-data`, UTF-8 helpers, and `write-data`. The first parity batch
+`eval`/`load-data`, and UTF-8 helpers. Native data support covers `write-data`
+and `read-data-file` (including the passive-data serialization fixture). The
+first parity batch
 fixed native `print` display via `write-to-string` formatting (strings/lists/
 symbols/booleans), `letrec*` expansion, and explicit `(quasiquote ...)` /
 `(unquote ...)` forms. The stable dispatch/global-cell metadata above is the

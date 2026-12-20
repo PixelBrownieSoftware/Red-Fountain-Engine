@@ -12,7 +12,77 @@
     ((equal? path (car paths)) #t)
     (else (rsfrg-load-member? path (cdr paths)))))
 
-(define (rsfrg-load-form-path form)
+(define (rsfrg-load-last-slash text index)
+  (if (< index 0)
+      -1
+      (if (= (string-byte-code text index) 47)
+          index
+          (rsfrg-load-last-slash text (- index 1)))))
+
+(define (rsfrg-load-dirname path)
+  (let ((slash (rsfrg-load-last-slash path (- (string-byte-length path) 1))))
+    (if (< slash 0)
+        ""
+        (if (= slash 0)
+            "/"
+            (string-byte-slice path 0 slash)))))
+
+(define (rsfrg-load-parent-dir dir)
+  (if (if (equal? dir "") #t (equal? dir "/"))
+      #f
+      (let ((slash (rsfrg-load-last-slash dir (- (string-byte-length dir) 1))))
+        (if (< slash 0)
+            ""
+            (if (= slash 0)
+                "/"
+                (string-byte-slice dir 0 slash))))))
+
+(define (rsfrg-load-root-manifest dir)
+  (if (equal? dir "")
+      "manifest.real"
+      (if (equal? dir "/")
+          "/manifest.real"
+          (string-append dir "/manifest.real"))))
+
+(define (rsfrg-load-find-project-root dir)
+  (if (file-exists? (rsfrg-load-root-manifest dir))
+      dir
+      (let ((parent (rsfrg-load-parent-dir dir)))
+        (if parent (rsfrg-load-find-project-root parent) #f))))
+
+(define (rsfrg-load-project-root-for-source file)
+  (if (if (string? file) (< 0 (string-byte-length file)) #f)
+      (let ((found (rsfrg-load-find-project-root (rsfrg-load-dirname file))))
+        (if found found ""))
+      ""))
+
+(define (rsfrg-load-project-join root path)
+  (if (if (equal? root "") #t
+          (if (< 0 (string-byte-length path))
+              (equal? (string-byte-code path 0) 47)
+              #f))
+      path
+      (string-append root "/" path)))
+
+(define (rsfrg-load-project-file-arg node root)
+  (if (rsfrg-node-list? node)
+      (let* ((data (rsfrg-node-data node))
+             (items (car data))
+             (tail (cdr data)))
+        (if (and (null? tail)
+                 (pair? items)
+                 (pair? (cdr items))
+                 (null? (cdr (cdr items)))
+                 (rsfrg-node-atom? (car items))
+                 (symbol? (rsfrg-node-data (car items)))
+                 (equal? (rsfrg-node-data (car items)) 'project-file)
+                 (rsfrg-node-atom? (nth 1 items))
+                 (string? (rsfrg-node-data (nth 1 items))))
+            (rsfrg-load-project-join root (rsfrg-node-data (nth 1 items)))
+            #f))
+      #f))
+
+(define (rsfrg-load-form-path form root)
   (if (rsfrg-node-list? form)
       (let* ((data (rsfrg-node-data form))
              (items (car data))
@@ -23,40 +93,44 @@
                  (null? (cdr (cdr items)))
                  (rsfrg-node-atom? (car items))
                  (symbol? (rsfrg-node-data (car items)))
-                 (equal? (rsfrg-node-data (car items)) 'load-file)
-                 (rsfrg-node-atom? (nth 1 items))
-                 (string? (rsfrg-node-data (nth 1 items))))
-            (rsfrg-node-data (nth 1 items))
+                 (equal? (rsfrg-node-data (car items)) 'load-file))
+            (let ((arg (nth 1 items)))
+              (if (rsfrg-node-atom? arg)
+                  (if (string? (rsfrg-node-data arg))
+                      (rsfrg-node-data arg)
+                      #f)
+                  (rsfrg-load-project-file-arg arg root)))
             #f))
       #f))
 
-(define (rsfrg-load-form-list forms file loaded acc)
+(define (rsfrg-load-form-list forms file loaded root acc)
   (if (null? forms)
       (list #t (reverse acc) loaded)
-      (let ((included (rsfrg-load-form-path (car forms))))
+      (let ((included (rsfrg-load-form-path (car forms) root)))
         (if included
-            (let ((sub (rsfrg-load-file-into included loaded)))
+            (let ((sub (rsfrg-load-file-into included loaded root)))
               (if (not (nth 0 sub))
                   (list #f (nth 1 sub) loaded)
                   (rsfrg-load-form-list
-                    (cdr forms) file (nth 2 sub)
+                    (cdr forms) file (nth 2 sub) root
                     (append (reverse (nth 1 sub)) acc))))
             (rsfrg-load-form-list
-              (cdr forms) file loaded (cons (car forms) acc))))))
+              (cdr forms) file loaded root (cons (car forms) acc))))))
 
-(define (rsfrg-load-file-into path loaded)
+(define (rsfrg-load-file-into path loaded root)
   (if (rsfrg-load-member? path loaded)
       (list #t nil loaded)
       (let ((read (rsfrg-r-read-file-result path)))
         (if (not (nth 0 read))
             (list #f read loaded)
-            (rsfrg-load-form-list (nth 1 read) path (cons path loaded) nil)))))
+            (rsfrg-load-form-list (nth 1 read) path (cons path loaded) root nil)))))
 
 (define (rsfrg-load-source-result path)
-  (let ((res (rsfrg-load-file-into path nil)))
-    (if (nth 0 res)
-        (list #t (nth 1 res))
-        (nth 1 res))))
+  (let ((root (rsfrg-load-project-root-for-source path)))
+    (let ((res (rsfrg-load-file-into path nil root)))
+      (if (nth 0 res)
+          (list #t (nth 1 res))
+          (nth 1 res)))))
 
 (define (rsfrg-load-source path)
   (let ((result (rsfrg-load-source-result path)))
