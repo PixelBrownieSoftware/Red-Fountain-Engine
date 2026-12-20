@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define RVM_REGISTER_COUNT 16
-#define RVM_MEMORY_SIZE 256
+#define RVM_MEMORY_SIZE 1024
 #define RVM_VERSION 12
 #define RVM_SENTINEL_RETURN UINT32_MAX
 
@@ -1060,7 +1060,7 @@ static bool vm_step(VmMachine *m) {
         } else {
             unsigned address = 0;
             if (!vm_address_value(m->registers[b], &address)) {
-                vm_set_error(m, "rvm: indirect address must be 0..255");
+                vm_set_error(m, "rvm: indirect address must be 0..1023");
                 ok = false;
             } else {
                 vm_set_value(&m->registers[a], m->memory[address]);
@@ -1073,7 +1073,7 @@ static bool vm_step(VmMachine *m) {
         } else {
             unsigned address = 0;
             if (!vm_address_value(m->registers[b], &address)) {
-                vm_set_error(m, "rvm: indirect address must be 0..255");
+                vm_set_error(m, "rvm: indirect address must be 0..1023");
                 ok = false;
             } else {
                 vm_set_value(&m->memory[address], m->registers[a]);
@@ -2140,18 +2140,20 @@ static bool vm_step(VmMachine *m) {
             ok = false;
         }
     } else if (op == RVM_OP_STA) {
-        if (a >= RVM_REGISTER_COUNT || b >= RVM_MEMORY_SIZE) {
+        unsigned address = b | (c << 8);
+        if (a >= RVM_REGISTER_COUNT || address >= RVM_MEMORY_SIZE) {
             vm_set_error(m, "rvm: invalid register or memory address");
             ok = false;
         } else {
-            vm_set_value(&m->memory[b], m->registers[a]);
+            vm_set_value(&m->memory[address], m->registers[a]);
         }
     } else if (op == RVM_OP_LDM) {
-        if (a >= RVM_REGISTER_COUNT || b >= RVM_MEMORY_SIZE) {
+        unsigned address = b | (c << 8);
+        if (a >= RVM_REGISTER_COUNT || address >= RVM_MEMORY_SIZE) {
             vm_set_error(m, "rvm: invalid register or memory address");
             ok = false;
         } else {
-            vm_set_value(&m->registers[a], m->memory[b]);
+            vm_set_value(&m->registers[a], m->memory[address]);
         }
     } else {
         vm_set_error(m, "rvm: unknown opcode");

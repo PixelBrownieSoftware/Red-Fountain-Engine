@@ -21,8 +21,8 @@
   (list
     (list 'halt "(halt)" "Stop the program successfully.")
     (list 'lda "(lda Rd value)" "Load a number or constant into register Rd.")
-    (list 'ldm "(ldm Rd addr)" "Load memory cell 0..255 into register Rd.")
-    (list 'sta "(sta Rs addr)" "Store register Rs into memory cell 0..255.")
+    (list 'ldm "(ldm Rd addr)" "Load memory cell 0..1023 into register Rd.")
+    (list 'sta "(sta Rs addr)" "Store register Rs into memory cell 0..1023.")
     (list 'mov "(mov Rd Rs)" "Copy register Rs into register Rd.")
     (list 'add "(add Rd Ra Rb)" "Rd = Ra + Rb.")
     (list 'sub "(sub Rd Ra Rb)" "Rd = Ra - Rb.")
@@ -135,10 +135,18 @@
 
 (define (rvasm-memory-address value)
   (if (and (number? value) (integer? value)
-           (>= value 0) (<= value 255))
+           (>= value 0) (<= value 1023))
       value
       (rvasm-error (string-append "invalid memory address: "
                                   (write-to-string value)))))
+
+; sta/ldm use their two low operands as a little-endian 16-bit cell address
+; (b = low byte, c = high byte). Existing 0..255 encodings are unchanged.
+(define (rvasm-memory-address-word opcode reg address)
+  (let* ((addr (rvasm-memory-address address))
+         (hi (floor (/ addr 256)))
+         (lo (- addr (* hi 256))))
+    (rvasm-word (rvasm-opcode opcode) reg lo hi)))
 
 (define (rvasm-word opcode a b c)
   (+ (* (rvasm-byte opcode "opcode") 16777216)
@@ -491,8 +499,9 @@
         (begin
           (if (not (= (length operand) 2))
               (rvasm-error "memory operand must be (mem address)"))
-          (let ((address (rvasm-memory-address (nth 1 operand))))
-            (list (list (rvasm-word (rvasm-opcode 'ldm) rd address 0)) consts const-count)))
+          (let ((address (nth 1 operand)))
+            (list (list (rvasm-memory-address-word 'ldm rd address))
+                  consts const-count)))
         (let ((index const-count))
           (if (> index 65535)
               (rvasm-error "too many constants"))
@@ -533,16 +542,16 @@
              consts const-count))
       ((equal? op 'sta)
        (rvasm-check-length instr 3)
-       (list (list (rvasm-word (rvasm-opcode 'sta)
+       (list (list (rvasm-memory-address-word 'sta
                                (rvasm-register (nth 1 instr))
-                               (rvasm-memory-address (nth 2 instr)) 0))
-             consts const-count))
+                               (nth 2 instr))
+                   ) consts const-count))
       ((equal? op 'ldm)
        (rvasm-check-length instr 3)
-       (list (list (rvasm-word (rvasm-opcode 'ldm)
+       (list (list (rvasm-memory-address-word 'ldm
                                (rvasm-register (nth 1 instr))
-                               (rvasm-memory-address (nth 2 instr)) 0))
-             consts const-count))
+                               (nth 2 instr))
+                   ) consts const-count))
       ((equal? op 'enter)
        (rvasm-check-length instr 2)
        (list (list (rvasm-word (rvasm-opcode 'enter)

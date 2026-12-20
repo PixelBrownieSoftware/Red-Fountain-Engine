@@ -35,8 +35,8 @@ word-to-source map for debugger stepping. `rvm-run` executes a program, prints
 | 5 | `(mul Rd Ra Rb)` | same | numeric multiply |
 | 6 | `(div Rd Ra Rb)` | same | numeric divide (zero errors) |
 | 7 | `(print Rs)` | `a=Rs` | print register value |
-| 8 | `(sta Rs addr)` | `a=Rs`, `b=addr` | store register in memory cell 0..255 |
-| 9 | `(ldm Rd addr)` | `a=Rd`, `b=addr` | load memory cell 0..255 into register |
+| 8 | `(sta Rs addr)` | `a=Rs`, `bc=addr` (low, high) | store register in memory cell 0..1023 |
+| 9 | `(ldm Rd addr)` | `a=Rd`, `bc=addr` (low, high) | load memory cell 0..1023 into register |
 | 10 | `(jmp label)` | word + target word | unconditional jump |
 | 11 | `(beq Ra Rb label)` | word + target word | branch if Ra == Rb |
 | 12 | `(bne Ra Rb label)` | word + target word | branch if Ra != Rb |
@@ -209,8 +209,10 @@ the current frame locals/temporaries and restores the previous frame pointer.
 Register values are not saved automatically by `call`; callers save what they
 need with `push`/`pop`.
 
-`ldr`/`str` treat a numeric register as a 0..255 memory-cell address, allowing
-pointer arithmetic with ordinary `lda`/`add`/`inc` instructions. Invalid or
+`ldr`/`str` treat a numeric register as a 0..1023 memory-cell address, allowing
+pointer arithmetic with ordinary `lda`/`add`/`inc` instructions. `sta`/`ldm`
+store their 16-bit address as a little-endian byte pair in the two low
+operands, so existing 0..255 encodings remain byte-identical. Invalid or
 non-numeric addresses fail at runtime.
 
 ```lisp
@@ -326,7 +328,9 @@ result in `r0`, prints it and halts:
 
 `rxc-compile-program` supports sequential top-level variables, assignments and
 top-level functions. Top-level variables are compiled as globals in VM memory
-cells `0..255` (`sta`/`ldm`) and are visible from every function. Parameters,
+cells `0..1023` (`sta`/`ldm`) and are visible from every function. The compiler
+defaults to a 256-global limit; call `(rxc-set-max-globals n)` with `1..1024`
+to raise it (the BEAL adapter uses 1024 automatically). Parameters,
 function-local `define`s and `let`/`let*` bindings use `enter`/`stl`/`ldl`/
 `leave` frame local slots (up to 255 locals per frame). Scopes captured by
 closures use mutable cells (`box`/`unbox`/`cellset`); in non-capturing functions
@@ -554,8 +558,8 @@ pre-v2 VM and host-call bridge. Entry points: `beal-compile-file`,
 smoke checks against BlueFountainEngine also compiled and ran its
 `test/beal_inverse_parser.beal` and `test/beal_core.beal` with host entity and
 `eval`/`load-string` bindings. Known POC limits: `&optional` defaults are not
-yet in the pre-v2 compiler, VM globals are still capped at 256 cells, and
-embedding the VM/host loop directly inside BFE is not implemented yet. Possible
+yet in the pre-v2 compiler, global slots are configurable up to 1024 cells,
+and embedding the VM/host loop directly inside BFE is not implemented yet. Possible
 future compiler work is automatic cache warming/incremental runtime
 compilation (hot reload and `try-eval` without the C evaluator), broader
 compiled engine/API coverage and single-file compiled launcher cutover,

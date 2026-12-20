@@ -181,7 +181,8 @@ threading, host-call bindings (`declare-host`/`host-call`) with lazy
 host-environment auto-discovery and opaque entity values, recursive top-level
 `load-file`/`require` loading, bytecode artifact build/load helpers
 (`compiler/real_build.real`), multi-file and manifest project compilation
-(`rxc-compile-files`, `rxc-compile-project`), compile-time source locations,
+(`rxc-compile-files`, `rxc-compile-project`), configurable globals up to 1024
+cells (`rxc-set-max-globals`), compile-time source locations,
 and a BEAL dialect adapter proof of concept (`compiler/beal.real`) that
 compiles BlueFountainEngine `.beal` projects through the same front end and
 VM bytecode with BEAL's bootstrap macros and source-root-relative loads,

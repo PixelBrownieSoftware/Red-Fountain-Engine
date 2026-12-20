@@ -8,7 +8,8 @@
 ;              let, let*, letrec, set!, lambda, and function calls.
 ; Programs: (define name expr), (define (name args...) body...), (set! name expr),
 ;           (print expr), and expression statements.
-; Top-level variables are globals in VM memory cells 0..255 (visible from
+; Top-level variables are globals in VM memory cells 0..1023 (default limit
+; 256, configurable via rxc-set-max-globals) (visible from
 ; functions); parameters, local defines and let/let* bindings use stack frame
 ; locals, boxed as mutable cells when captured by closures. Hot slots in
 ; unboxed functions are promoted to callee-saved registers by a global
@@ -1766,6 +1767,8 @@
                (list (list 'label end-label)))))))))
 
 (define rxc-globals nil)
+(define rxc-max-globals 256)
+(define rxc-max-globals-limit 1024)
 (define rxc-hosts nil)
 (define rxc-auto-hosts-loaded #f)
 (define rxc-auto-hosts nil)
@@ -1773,6 +1776,15 @@
 (define rxc-lambda-code nil)
 (define rxc-box-locals #t)
 (define rxc-tail-arity -1)
+
+(define (rxc-set-max-globals limit)
+  (if (and (number? limit) (integer? limit)
+           (>= limit 1) (<= limit rxc-max-globals-limit))
+      (begin
+        (set! rxc-max-globals limit)
+        rxc-max-globals)
+      (rxc-error (string-append "global limit must be an integer 1.."
+                                (write-to-string rxc-max-globals-limit)))))
 
 (define (rxc-alloc-slot)
   (if (>= rxc-slot-cursor 255)
@@ -1800,8 +1812,10 @@
                       (not (null? (rxc-env-find name globals))))
                   (rxc-collect-globals (cdr forms) functions globals address)
                   (begin
-                    (if (>= address 256)
-                        (rxc-error "too many global variables (max 256)"))
+                    (if (>= address rxc-max-globals)
+                        (rxc-error
+                          (string-append "too many global variables (max "
+                            (write-to-string rxc-max-globals) ")")))
                     (rxc-collect-globals (cdr forms) functions
                       (append globals (list (list name address)))
                       (+ address 1)))))

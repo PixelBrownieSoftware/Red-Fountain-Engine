@@ -1,0 +1,102 @@
+; Extended VM memory/global slots: 16-bit sta/ldm addresses and the compiler's
+; configurable global limit (default 256, option up to 1024).
+(load-file "compiler/rvasm.real")
+(load-file "compiler/real_expr_compiler.real")
+
+(define (large-globals-check condition message)
+  (if condition #t (error message)))
+
+(define high-memory-program
+  '(asm
+     (lda r0 123)
+     (sta r0 999)
+     (lda r1 0)
+     (ldm r1 999)
+     (print r1)
+     (halt)))
+
+(define indirect-high-memory-program
+  '(asm
+     (lda r0 7)
+     (lda r1 900)
+     (str r0 r1)
+     (ldr r2 r1)
+     (print r2)
+     (halt)))
+
+(define (make-global-defs index count acc)
+  (if (>= index count)
+      (reverse acc)
+      (let ((name (string->symbol
+                    (string-append "large-global-" (write-to-string index)))))
+        (make-global-defs (+ index 1) count
+          (cons (list 'define name (+ index 1)) acc)))))
+
+(define (large-globals-program count)
+  (let ((last-name (string->symbol
+                     (string-append "large-global-"
+                                    (write-to-string (- count 1))))))
+    (append
+      (make-global-defs 0 count nil)
+      (list (list 'print (list '+ 'large-global-0 last-name))))))
+
+(define (update)
+  (large-globals-check
+    (equal? (rvm-run-silent (rvasm-assemble high-memory-program))
+            (list 123))
+    "sta/ldm did not address memory cell 999")
+  (large-globals-check
+    (equal? (rvm-run-silent (rvasm-assemble indirect-high-memory-program))
+            (list 7))
+    "ldr/str did not address memory cell 900")
+  (let ((bad-address
+          (try-eval
+            (list 'rvasm-assemble
+              (list 'quote
+                (list 'asm (list 'lda 'r0 1) (list 'sta 'r0 1024)
+                      (list 'halt)))))))
+    (large-globals-check (equal? (nth 0 bad-address) #f)
+                         "rvasm accepted a memory cell past 1023"))
+  (let ((bad-pointer
+          (try-eval
+            (list 'rvm-run
+              (list 'quote
+                (rvasm-assemble
+                  '(asm
+                     (lda r0 1)
+                     (lda r1 1024)
+                     (str r0 r1)
+                     (halt))))))))
+    (large-globals-check (equal? (nth 0 bad-pointer) #f)
+                         "VM accepted an indirect pointer past 1023"))
+
+  ; Default limit remains 256.
+  (large-globals-check (= rxc-max-globals 256)
+                       "default global limit changed")
+  (let ((too-many
+          (try-eval
+            (list 'rxc-compile-program
+              (list 'quote (large-globals-program 257))))))
+    (large-globals-check (equal? (nth 0 too-many) #f)
+                         "default compiler limit accepted 257 globals"))
+
+  ; Raise the global limit and compile 1024 globals.
+  (large-globals-check (= (rxc-set-max-globals 1024) 1024)
+                       "could not raise global limit to 1024")
+  (let ((compiled (try-eval
+                    (list 'rxc-compile-program
+                      (list 'quote (large-globals-program 1024))))))
+    (large-globals-check (nth 0 compiled)
+                         "compiler rejected 1024 globals with limit 1024")
+    (large-globals-check
+      (equal? (rvm-run-silent (rvasm-assemble (nth 1 compiled)))
+              (list 1025))
+      "1024-global program produced wrong output"))
+  (let ((too-large-limit
+          (try-eval '(rxc-set-max-globals 1025))))
+    (large-globals-check (equal? (nth 0 too-large-limit) #f)
+                         "global limit above 1024 was accepted"))
+  (rxc-set-max-globals 256)
+  (print "Large global/VM memory tests passed"))
+
+(define (render) nil)

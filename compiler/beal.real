@@ -41,14 +41,17 @@
 ; Internal: paths have already been resolved relative to root.
 (define (beal-compile-resolved-paths root paths)
   (let ((previous-root rxc-source-root)
+        (previous-global-limit rxc-max-globals)
         (bootstrap (beal-bootstrap-paths root)))
     (rxc-set-source-root root)
+    (rxc-set-max-globals 1024)
     (let ((result
             (try-eval
               (list 'rxc-compile-source-paths-with-bootstrap
                     (list 'quote paths)
                     (list 'quote bootstrap)))))
       (rxc-set-source-root previous-root)
+      (rxc-set-max-globals previous-global-limit)
       (if (nth 0 result)
           (nth 1 result)
           (error (nth 1 result))))))
