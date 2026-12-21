@@ -34,10 +34,10 @@
       viewer coverage.
 - [x] Runtime evaluator procedural macro support (`defmacro`/`define-macro`),
       `&rest`/`&optional`/destructuring parameters, `macroexpand`, `eval`,
-      nested quasiquote, multiple values/`call-with-values`/`let-values`, and
-      REAL macro/language parity tests against the C oracle. (Local lexical
-      macros, modules, TCO, and native compiler compile-time procedural macros
-      remain.)
+      nested quasiquote, multiple values/`call-with-values`/`let-values`,
+      `define-module` exports/nested re-exports, and REAL macro/language parity
+      tests against the C oracle. (Local lexical macros, TCO, and native
+      compiler compile-time procedural macros remain.)
 - [ ] Grow the REAL runtime host shims/evaluator into full interpreter/VM,
       reload, compiled-project bridge and windowed host equivalents; then
       freeze/archive the C interpreter as legacy.

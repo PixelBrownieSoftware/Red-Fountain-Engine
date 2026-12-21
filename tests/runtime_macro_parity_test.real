@@ -36,6 +36,15 @@
 (defmacro (runtime-macro-use-helper value)
   `(runtime-macro-helper-add ,value 3))
 
+(define-module runtime-macro-util (export double add)
+  (define (helper x) (* x 2))
+  (define (double x) (helper x))
+  (define (add x y) (+ x y)))
+
+(define-module runtime-macro-outer (export (inner.double twice))
+  (define-module inner (export double)
+    (define (double x) (* x 2))))
+
 (define (update)
   (runtime-macro-check
     (= (runtime-macro-sum-rest 1 2 3) 6)
@@ -89,4 +98,16 @@
          (+ a b c))
        12)
     "let-values macro failed")
+  (runtime-macro-check (= (runtime-macro-util.double 4) 8)
+    "module exported function failed")
+  (runtime-macro-check (= (runtime-macro-util.add 2 3) 5)
+    "module second export failed")
+  (runtime-macro-check
+    (equal? (nth 0 (try-eval '(runtime-macro-util.helper 1))) #f)
+    "module private helper leaked into globals")
+  (runtime-macro-check (= (runtime-macro-outer.twice 6) 12)
+    "nested module re-export alias failed")
+  (runtime-macro-check
+    (equal? (nth 0 (try-eval '(runtime-macro-outer.inner.double 2))) #f)
+    "nested module internal name leaked")
   (print "REAL-MACRO-PARITY-OK"))

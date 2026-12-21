@@ -1595,23 +1595,130 @@
       (rsfrg-eval-macro-put name closure rsfrg-eval-macros))
     name))
 
+(define (rsfrg-eval-module-def? node)
+  (if (rsfrg-node-list? node)
+      (let* ((items (car (rsfrg-node-data node))))
+        (and (pair? items)
+             (rsfrg-eval-node-atom-symbol? (car items))
+             (equal? (rsfrg-node-data (car items)) 'define-module)))
+      #f))
+
+(define (rsfrg-eval-module-export-entry name stage)
+  (cond
+    ((null? stage) nil)
+    ((equal? name (nth 0 (car stage))) (car stage))
+    (else (rsfrg-eval-module-export-entry name (cdr stage)))))
+
+(define (rsfrg-eval-module-frame-loop stage frame)
+  (if (null? stage)
+      frame
+      (rsfrg-eval-module-frame-loop (cdr stage)
+        (cons (cons (nth 0 (car stage)) (nth 1 (car stage))) frame))))
+
+(define (rsfrg-eval-module-captures-loop stage frame)
+  (if (null? stage)
+      #t
+      (let* ((entry (car stage))
+             (cell (nth 1 entry))
+             (value (rsfrg-eval-cell-ref cell)))
+        (if (rsfrg-eval-closure? value)
+            (rsfrg-eval-cell-set! cell
+              (list rsfrg-eval-closure-marker
+                    (nth 1 value) (nth 2 value)
+                    (cons frame (nth 3 value))))
+            #t)
+        (rsfrg-eval-module-captures-loop (cdr stage) frame))))
+
+(define (rsfrg-eval-module-parse-export spec node file)
+  (cond
+    ((rsfrg-eval-node-atom-symbol? spec)
+     (list (rsfrg-node-data spec) (rsfrg-node-data spec)))
+    ((rsfrg-node-list? spec)
+     (let ((items (car (rsfrg-node-data spec))))
+       (if (and (= (length items) 2)
+                (rsfrg-eval-node-atom-symbol? (car items))
+                (rsfrg-eval-node-atom-symbol? (nth 1 items)))
+           (list (rsfrg-node-data (car items))
+                 (rsfrg-node-data (nth 1 items)))
+           (rsfrg-expand-fail "invalid define-module export spec" node file))))
+    (else (rsfrg-expand-fail "invalid define-module export spec" node file))))
+
+(define (rsfrg-eval-module-export-loop specs module-name module-stage outer-stage file node)
+  (if (null? specs)
+      outer-stage
+      (let* ((parsed (rsfrg-eval-module-parse-export (car specs) node file))
+             (original (nth 0 parsed))
+             (alias (nth 1 parsed))
+             (entry (rsfrg-eval-module-export-entry original module-stage)))
+        (if (not entry)
+            (rsfrg-expand-fail
+              (string-append "define-module export is unbound: "
+                (write-to-string module-name) "."
+                (write-to-string original))
+              node file)
+            (let ((qualified
+                    (string->symbol
+                      (string-append
+                        (write-to-string module-name) "."
+                        (write-to-string alias)))))
+              (set! rsfrg-eval-stage outer-stage)
+              (rsfrg-eval-stage-put qualified
+                (rsfrg-eval-cell-ref (nth 1 entry)) #t)
+              (rsfrg-eval-module-export-loop
+                (cdr specs) module-name module-stage
+                rsfrg-eval-stage file node))))))
+
+(define (rsfrg-eval-eval-module node file)
+  (let* ((items (car (rsfrg-node-data node)))
+         (name-node (nth 1 items))
+         (exports-node (nth 2 items))
+         (body (cdr (cdr (cdr items))))
+         (module-name (rsfrg-node-data name-node))
+         (export-items (car (rsfrg-node-data exports-node))))
+    (if (not (and (>= (length items) 3)
+                  (rsfrg-eval-node-atom-symbol? name-node)
+                  (rsfrg-node-list? exports-node)
+                  (pair? export-items)
+                  (rsfrg-eval-node-atom-symbol? (car export-items))
+                  (equal? (rsfrg-node-data (car export-items)) 'export)))
+        (rsfrg-expand-fail "invalid define-module form" node file))
+    (let ((outer-stage rsfrg-eval-stage))
+      (set! rsfrg-eval-stage nil)
+      (if (not (null? body))
+          (rsfrg-eval-run-forms-seq body file)
+          nil)
+      (let* ((module-stage rsfrg-eval-stage)
+             (frame (rsfrg-eval-module-frame-loop module-stage nil)))
+        (rsfrg-eval-module-captures-loop module-stage frame)
+        (rsfrg-eval-module-export-loop
+          (cdr export-items) module-name module-stage outer-stage file node)
+        module-name))))
+
 (define (rsfrg-eval-run-forms-seq forms file)
   (cond
     ((null? forms) nil)
     (else
      (let ((node (car forms)))
-       (if (rsfrg-eval-procedural-macro-def? node)
-           (begin
-             (rsfrg-eval-register-proc-macro node file)
-             (rsfrg-eval-run-forms-seq (cdr forms) file))
-           (let* ((proc (rsfrg-eval-expand-proc-node node file))
-                  (expanded (rsfrg-expand-node proc file 0))
-                  (datum (rsfrg->datum expanded)))
-             (if (null? (cdr forms))
-                 (rsfrg-eval-top-form datum)
-                 (begin
-                   (rsfrg-eval-top-form datum)
-                   (rsfrg-eval-run-forms-seq (cdr forms) file)))))))))
+       (cond
+         ((rsfrg-eval-procedural-macro-def? node)
+          (begin
+            (rsfrg-eval-register-proc-macro node file)
+            (rsfrg-eval-run-forms-seq (cdr forms) file)))
+         ((rsfrg-eval-module-def? node)
+          (let ((value (rsfrg-eval-eval-module node file)))
+            (if (null? (cdr forms))
+                value
+                (begin
+                  (rsfrg-eval-run-forms-seq (cdr forms) file)))))
+         (else
+          (let* ((proc (rsfrg-eval-expand-proc-node node file))
+                 (expanded (rsfrg-expand-node proc file 0))
+                 (datum (rsfrg->datum expanded)))
+            (if (null? (cdr forms))
+                (rsfrg-eval-top-form datum)
+                (begin
+                  (rsfrg-eval-top-form datum)
+                  (rsfrg-eval-run-forms-seq (cdr forms) file))))))))))
 
 (define (rsfrg-eval-expand-and-run-program nodes file)
   (let* ((collected (rsfrg-macro-collect-top nodes file))

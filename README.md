@@ -274,9 +274,10 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   staging/rollback, persistent-cell preservation, fixed-arity native bridges;
   sequential top-level evaluation supports top-level `defmacro`/`define-macro`
   procedural macros with `&rest`, `&optional`, destructuring parameter patterns,
-  quasiquote/gensym/helper lookup, `macroexpand`, `eval`, nested quasiquote
-  and multiple values (`values`/`call-with-values`, so `let-values` works);
-  local lexical macro definitions and modules remain to port)
+  quasiquote/gensym/helper lookup, `macroexpand`, `eval`, nested quasiquote,
+  multiple values (`values`/`call-with-values`, so `let-values` works) and
+  `define-module` exports/nested re-exports; local lexical macro definitions
+  remain to port)
 
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
