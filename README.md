@@ -102,14 +102,16 @@ the RISC-V backend will be a separate compiler backend target later.
 ```
 
 `--real-runtime` selects the REAL-owned bootstrap entry
-(`arbiter/real/runtime.real`) through the C host for parity testing. In
-interactive builds, `--real-host-loop` (which also selects the REAL runtime
-bootstrap) moves the event loop, redraw/update dispatch, file-watch handling,
-bootstrap reloads and project reloads into REAL
+(`arbiter/real/runtime.real`) through the C host for parity testing. On
+desktop interactive builds the REAL-owned bootstrap and host loop are the
+default: the event loop, redraw/update dispatch, file-watch handling,
+bootstrap reloads and project reloads live in REAL
 (`arbiter/real/runtime_host.real`) while C supplies only thin `host-*`
-platform/render/file-watch/frame primitives. The default path still uses the
-C-driven `red_fountain_pull.real` bootstrap and C loop while the REAL runtime
-seed is developed. On Linux `linux-headless-release` also
+platform/render/file-watch/frame primitives. `--real-host-loop` forces this
+path explicitly, and `--c-host-loop` / `--legacy-host-loop` retains the old
+C-driven loop with the `red_fountain_pull.real` bootstrap for compatibility
+and differential checks. Headless runs still use the C-driven
+`red_fountain_pull.real` bootstrap by default. On Linux `linux-headless-release` also
 builds `build/linux-headless-release/bin/real-runtime-native`, a freestanding
 x86-64 ELF that loads `arbiter/real/runtime.real` via the pure-REAL evaluator
 and runs the same headless bootstrap without the C interpreter. The native seed
@@ -507,7 +509,8 @@ Compiled-project interactive parity is covered by
 `CompiledProjectParityTest`/`CompiledProjectManifestTest` (interpreted vs
 compiled RVM headless output), `RealBuildProjectTest` (compiled hook and input
 dispatch bridge checks) and `RuntimeHostLoopSdlTest` (SDL dummy REAL host loop
-with live interpreted and compiled project reloads through the file watcher).
+with default-selection/legacy-fallback checks and live interpreted and compiled
+project reloads through the file watcher).
 
 Current tracked gaps include `&optional`/`&rest`/destructuring parameters,
 modules, multiple values, full `catch`, and `eval`/`load-data`; procedural

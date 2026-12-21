@@ -725,14 +725,19 @@ Load only what a project uses:
   `engine-start`) and `(runtime-bootstrap-update)`. The C host runs it with
   `--real-runtime`. `arbiter/real/runtime_host.real` defines the REAL-owned
   interactive host loop `(runtime-host-loop)` and reload/bootstrap/update
-  policy; `--real-host-loop` selects it and exposes thin host driver builtins:
+  policy; desktop interactive runs use it by default (`--real-host-loop`
+  forces it; `--c-host-loop`/`--legacy-host-loop` keeps the C loop) and expose
+  thin host driver builtins:
   `(host-platform-name)`, `(host-running?)`, `(host-poll-events)`,
   `(host-wait-events timeout-ms)`, `(host-render-frame-begin)`,
   `(host-render-modules)`, `(host-render-frame-end)`,
   `(host-poll-file-changes)` and `(host-process-pending-launch)`. The
-  `RuntimeHostLoopSdlTest` probe runs the loop through the SDL dummy backend
-  and verifies live project reload plus quit for both interpreted and compiled
-  projects. `CompiledProjectParityTest` compares interpreted and compiled RVM
+  `RuntimeHostLoopSdlTest` probe runs the loop through the SDL dummy backend,
+  verifies default host-loop selection and the legacy C-loop fallback, and
+  verifies live project reload plus quit for both interpreted and compiled
+  projects; compiled engine worlds with `engine-update`/`engine-render` labels
+  are dispatched through `engine-compiled-hook` from the REAL loop.
+  `CompiledProjectParityTest` compares interpreted and compiled RVM
   headless output for the same project, and `RealBuildProjectTest` checks
   compiled hook and input-event dispatch through the engine bridge.
   `arbiter/real/runtime_native.real`

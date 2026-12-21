@@ -46,6 +46,10 @@
           (runtime-host-changes-have-project? (cdr changes))
           #t)))
 
+(define (runtime-host-compiled-engine-world?)
+  (and (rvm-world-active?)
+       (rvm-world-has-label? 'engine-update)))
+
 (define (runtime-host-call-safe label form)
   (let ((result (try-eval form)))
     (if (nth 0 result)
@@ -54,9 +58,29 @@
           (print "[GAME] REAL " label " failed: " (nth 1 result))
           #f))))
 
+(define (runtime-host-engine-render)
+  (if (runtime-host-compiled-engine-world?)
+      (runtime-host-call-safe "engine-render"
+        '(engine-compiled-hook 'engine-render nil))
+      (runtime-host-call-safe "engine-render" '(engine-render))))
+
+(define (runtime-host-engine-update)
+  (if (runtime-host-compiled-engine-world?)
+      (runtime-host-call-safe "engine-update"
+        '(engine-compiled-hook 'engine-update nil))
+      (runtime-host-call-safe "engine-update" '(engine-update))))
+
+(define (runtime-host-reload-project)
+  (if (runtime-host-compiled-engine-world?)
+      (runtime-host-call-safe "engine-reload-project"
+        '(engine-compiled-hook 'engine-reload-project nil))
+      (runtime-host-call-safe "engine-reload-project"
+        '(engine-reload-project)))
+  (host-process-pending-launch))
+
 (define (runtime-host-render)
   (host-render-frame-begin)
-  (runtime-host-call-safe "engine-render" '(engine-render))
+  (runtime-host-engine-render)
   (host-process-pending-launch)
   (host-render-modules)
   (host-render-frame-end))
@@ -71,11 +95,6 @@
             #t)
           #f)
       #f))
-
-(define (runtime-host-reload-project)
-  (runtime-host-call-safe "engine-reload-project"
-    '(engine-reload-project))
-  (host-process-pending-launch))
 
 (define (runtime-host-loop-step redraw)
   (if (not (host-running?))
@@ -97,7 +116,7 @@
                 (set! redraw #t)))
           (if activity
               (begin
-                (runtime-host-call-safe "engine-update" '(engine-update))
+                (runtime-host-engine-update)
                 (host-process-pending-launch)
                 (set! redraw #t)))
           (runtime-host-loop-step redraw)))))

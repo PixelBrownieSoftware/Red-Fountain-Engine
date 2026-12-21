@@ -1527,6 +1527,7 @@ int main(int argc, char *argv[]) {
     bool headless = false, cli = false, file_given = false, headless_options = false;
     bool real_runtime = false;
     bool real_host_loop = false;
+    bool legacy_host_loop = false;
     bool ticks_given = false, duration_given = false;
     const char *project_arg = NULL;
     uint32_t ticks = 1, seed = 1, step_us = 16667, duration_us = 0;
@@ -1544,6 +1545,9 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "--real-host-loop") == 0) {
             real_runtime = true;
             real_host_loop = true;
+        } else if (strcmp(argv[i], "--c-host-loop") == 0 ||
+                   strcmp(argv[i], "--legacy-host-loop") == 0) {
+            legacy_host_loop = true;
         } else if (strcmp(argv[i], "--ticks") == 0 || strcmp(argv[i], "--seed") == 0 ||
                    strcmp(argv[i], "--step-us") == 0 || strcmp(argv[i], "--duration-us") == 0) {
             bool is_ticks = strcmp(argv[i], "--ticks") == 0;
@@ -1569,7 +1573,7 @@ int main(int argc, char *argv[]) {
             file_given = true;
         } else {
             fprintf(stderr,
-                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--real-runtime] [--real-host-loop] [--project DIR|manifest.real] [file.real]\n"
+                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--real-runtime] [--real-host-loop] [--c-host-loop] [--project DIR|manifest.real] [file.real]\n"
                     "       %s --cli [--project DIR|manifest.real] [file.real]  (Arbiter Reden Command; --arc alias)\n",
                     argv[0], argv[0]);
             return 1;
@@ -1591,6 +1595,12 @@ int main(int argc, char *argv[]) {
     char project_manifest[PROJECT_PATH_MAX] = "";
 #ifdef REDEN_WEB_DEFAULT_PROJECT
     if (!project_arg && !file_given) project_arg = REDEN_WEB_DEFAULT_PROJECT;
+#endif
+#ifndef __EMSCRIPTEN__
+    if (!headless && !cli && !editor_mode && !legacy_host_loop) {
+        real_runtime = true;
+        real_host_loop = true;
+    }
 #endif
     if (real_runtime) engine_bootstrap = real_runtime_bootstrap;
     if (project_arg) {

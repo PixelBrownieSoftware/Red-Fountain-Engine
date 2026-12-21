@@ -63,9 +63,16 @@
       internal `define-syntax`), covering helper/operator/lexical shadowing,
       local `define-syntax`, literal patterns, introduced-binder hygiene and
       `macroexpand` on both C and native runtime paths.
-- [ ] Remaining runtime parity before promoting the REAL loop/runtime to
-      default and freezing the C interpreter as legacy: windowed native
-      runtime backend and default-path promotion.
+- [x] Promoted the REAL-owned bootstrap and host loop to the desktop
+      interactive default (`--real-host-loop` still forces it; added
+      `--c-host-loop`/`--legacy-host-loop` compatibility fallback for the old
+      C loop). The REAL loop dispatches compiled engine worlds
+      (`engine-update`/`engine-render`/`engine-reload-project`) through
+      `engine-compiled-hook`; SDL dummy tests cover default selection, legacy
+      fallback, interpreted/compiled reload and quit.
+- [ ] Remaining before gating/archiving the C interpreter: windowed native
+      runtime backend (the default host loop still runs REAL through the
+      C-hosted evaluator), then gate/archive the C interpreter as legacy.
 
 ## Testing policy: REAL tests first, C as matchup
 

@@ -28,6 +28,36 @@ grep -q 'Running REAL host loop' "$dir/out.log"
 grep -q '^"REAL-HOST-LOOP-PROBE"$' "$dir/out.log"
 grep -q 'Goodbye!' "$dir/out.log"
 
+# The REAL host loop is the default for interactive desktop runs.
+set +e
+timeout 15 "$game" tests/runtime_host_loop_probe.real \
+    >"$dir/default.log" 2>"$dir/default.err"
+status=$?
+set -e
+if [ "$status" -ne 0 ]; then
+    echo "runtime host loop test: default exit $status" >&2
+    sed -n '1,40p' "$dir/default.log" >&2 || true
+    sed -n '1,40p' "$dir/default.err" >&2 || true
+    exit 1
+fi
+grep -q 'Running REAL host loop' "$dir/default.log"
+grep -q '^"REAL-HOST-LOOP-PROBE"$' "$dir/default.log"
+
+# The legacy C loop remains available as an explicit compatibility option.
+set +e
+timeout 15 "$game" --c-host-loop tests/runtime_host_loop_probe.real \
+    >"$dir/legacy.log" 2>"$dir/legacy.err"
+status=$?
+set -e
+if [ "$status" -ne 0 ]; then
+    echo "runtime host loop test: legacy exit $status" >&2
+    sed -n '1,40p' "$dir/legacy.log" >&2 || true
+    sed -n '1,40p' "$dir/legacy.err" >&2 || true
+    exit 1
+fi
+grep -q 'Running. Press Escape to quit.' "$dir/legacy.log"
+grep -q '^"REAL-HOST-LOOP-PROBE"$' "$dir/legacy.log"
+
 # Live project reload through the REAL host loop and file watcher.
 mkdir -p "$dir/reload"
 project="$dir/reload/project.real"
