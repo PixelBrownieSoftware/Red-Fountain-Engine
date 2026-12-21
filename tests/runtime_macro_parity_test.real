@@ -1,0 +1,80 @@
+; REAL parity fixture for procedural macros and evaluator language features.
+(define (runtime-macro-check condition message)
+  (if condition #t (error message)))
+
+(define (runtime-macro-sum-list xs)
+  (if (null? xs) 0 (+ (car xs) (runtime-macro-sum-list (cdr xs)))))
+
+(define (runtime-macro-sum-rest &rest xs)
+  (runtime-macro-sum-list xs))
+
+(define (runtime-macro-optional a &optional (b 10) c)
+  (list a b c))
+
+(define (runtime-macro-destructure (a b) &optional (c (+ a b)))
+  (+ a b c))
+
+(defmacro (runtime-macro-when test &rest body)
+  `(if ,test (begin ,@body) nil))
+
+(define-macro (runtime-macro-inc value)
+  `(+ ,value 1))
+
+(defmacro runtime-macro-double (value)
+  `(* ,value 2))
+
+(defmacro (runtime-macro-destructure-args (a b) value)
+  `(+ ,a ,b ,value))
+
+(defmacro (runtime-macro-square-temp expression)
+  (let ((name (gensym "macro_tmp")))
+    `(let ((,name ,expression))
+       (* ,name ,name))))
+
+(define (runtime-macro-helper-add a b) (+ a b))
+
+(defmacro (runtime-macro-use-helper value)
+  `(runtime-macro-helper-add ,value 3))
+
+(define (update)
+  (runtime-macro-check
+    (= (runtime-macro-sum-rest 1 2 3) 6)
+    "&rest function arguments failed")
+  (runtime-macro-check (= (runtime-macro-sum-rest) 0)
+    "&rest zero arguments failed")
+  (runtime-macro-check
+    (equal? (runtime-macro-optional 1) (list 1 10 nil))
+    "&optional defaults failed")
+  (runtime-macro-check
+    (equal? (runtime-macro-optional 1 2 3) (list 1 2 3))
+    "&optional supplied arguments failed")
+  (runtime-macro-check
+    (= (runtime-macro-destructure '(2 3)) 10)
+    "destructuring/default parameter failed")
+  (runtime-macro-check
+    (= (runtime-macro-when #t 1 2 3) 3)
+    "defmacro &rest body expansion failed")
+  (runtime-macro-check (= (runtime-macro-inc 4) 5)
+    "define-macro expansion failed")
+  (runtime-macro-check (= (runtime-macro-double 5) 10)
+    "defmacro name/list expansion failed")
+  (runtime-macro-check
+    (= (runtime-macro-destructure-args (4 5) 6) 15)
+    "macro destructuring parameter failed")
+  (runtime-macro-check
+    (= (runtime-macro-square-temp (+ 1 2)) 9)
+    "gensym macro expansion failed")
+  (runtime-macro-check (= (runtime-macro-use-helper 4) 7)
+    "macro helper lookup failed")
+  (runtime-macro-check
+    (equal? (macroexpand '(runtime-macro-inc 4)) '(+ 4 1))
+    "macroexpand failed")
+  (runtime-macro-check (= (eval '(+ 2 3)) 5) "eval failed")
+  (runtime-macro-check
+    (= (eval (read-data "(+ 4 5)")) 9)
+    "read-data/eval failed")
+  (runtime-macro-check (= (when #t 4) 4)
+    "bootstrap when macro failed")
+  (runtime-macro-check (= (unless #f 5) 5)
+    "bootstrap unless macro failed")
+  (print "REAL-MACRO-PARITY-OK"))

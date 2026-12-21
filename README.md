@@ -272,9 +272,11 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/redstoneforge/eval.real` — Stage-1 pure-REAL AST evaluator and
   transactional Regeneration Latch (expanded-form kernel, atomic dispatch
   staging/rollback, persistent-cell preservation, fixed-arity native bridges;
-  legacy procedural macro definitions are skipped when loading engine helper
-  libraries for the bootstrap seed, but procedural macro calls are not expanded
-  yet)
+  sequential top-level evaluation supports top-level `defmacro`/`define-macro`
+  procedural macros with `&rest`, `&optional`, destructuring parameter patterns,
+  quasiquote/gensym/helper lookup, `macroexpand` and `eval`; local lexical macro
+  definitions and nested quasiquote/multiple values/modules remain to port)
+
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

@@ -26,6 +26,7 @@
 (define rsfrg-eval-transaction-active #f)
 (define rsfrg-eval-isolated #f)
 (define rsfrg-eval-project-root "")
+(define rsfrg-eval-macros nil)
 
 ; ------------------------------------------------------------- error helpers
 
@@ -571,6 +572,7 @@
       (equal? name 'input-text-mode)
       (equal? name 'source-forms) (equal? name 'source-spans)
       (equal? name 'engine-run-project-test)
+      (equal? name 'macroexpand) (equal? name 'eval)
       (equal? name 'error)))
 
 (define (rsfrg-eval-call-builtin name args)
@@ -822,6 +824,19 @@
        (if (nth 0 read)
            (map rsfrg->datum (nth 1 read))
            (rsfrg-eval-fail (rsfrg-eval-result-message read)))))
+    ((equal? name 'macroexpand)
+     (rsfrg-eval-expect-count args 1 name)
+     (let ((form (car args)))
+       (if (and (pair? form) (symbol? (car form)))
+           (let ((entry (rsfrg-eval-macro-find
+                          (car form) rsfrg-eval-macros)))
+             (if entry
+                 (rsfrg-eval-apply-closure (cdr entry) (cdr form))
+                 form))
+           form)))
+    ((equal? name 'eval)
+     (rsfrg-eval-expect-count args 1 name)
+     (rsfrg-eval-expr (car args) nil))
     ((equal? name 'source-forms)
      (rsfrg-eval-expect-count args 1 name)
      (let ((read (rsfrg-r-read-all-result
@@ -912,14 +927,92 @@
          #f))
     (else #f)))
 
-(define (rsfrg-eval-bind-params params args)
+(define (rsfrg-eval-frame-put name value frame)
+  (cons (cons name (rsfrg-eval-make-cell value)) frame))
+
+(define (rsfrg-eval-bind-pattern pattern value frame)
   (cond
-    ((null? params) nil)
-    ((null? args) (rsfrg-eval-fail "arity mismatch"))
+    ((symbol? pattern)
+     (if (or (equal? pattern '&rest) (equal? pattern '&optional))
+         (rsfrg-eval-fail "invalid parameter name")
+         (rsfrg-eval-frame-put pattern value frame)))
+    ((null? pattern)
+     (if (null? value)
+         frame
+         (rsfrg-eval-fail "destructuring parameter arity mismatch")))
+    ((pair? pattern)
+     (if (not (pair? value))
+         (rsfrg-eval-fail "destructuring parameter expected a pair"))
+     (let ((next (rsfrg-eval-bind-pattern
+                   (car pattern) (car value) frame)))
+       (rsfrg-eval-bind-pattern (cdr pattern) (cdr value) next)))
+    (else (rsfrg-eval-fail "invalid parameter pattern"))))
+
+(define (rsfrg-eval-optional-binding? entry)
+  (and (pair? entry) (pair? (cdr entry))
+       (null? (cdr (cdr entry)))
+       (symbol? (car entry))))
+
+(define (rsfrg-eval-bind-optional-loop params args frame parent-env)
+  (cond
+    ((null? params) frame)
     (else
-     (cons (cons (car params)
-                 (rsfrg-eval-make-cell (car args)))
-           (rsfrg-eval-bind-params (cdr params) (cdr args))))))
+     (let ((entry (car params)))
+       (cond
+         ((and (symbol? entry) (equal? entry '&rest))
+          (if (not (and (pair? (cdr params))
+                        (symbol? (nth 1 params))
+                        (null? (cdr (cdr params)))))
+              (rsfrg-eval-fail "&rest expects one symbol parameter")
+              (rsfrg-eval-frame-put (nth 1 params) args frame)))
+         ((symbol? entry)
+          (if (pair? args)
+              (rsfrg-eval-bind-optional-loop
+                (cdr params) (cdr args)
+                (rsfrg-eval-frame-put entry (car args) frame)
+                parent-env)
+              (rsfrg-eval-bind-optional-loop
+                (cdr params) nil
+                (rsfrg-eval-frame-put entry nil frame)
+                parent-env)))
+         ((rsfrg-eval-optional-binding? entry)
+          (if (pair? args)
+              (rsfrg-eval-bind-optional-loop
+                (cdr params) (cdr args)
+                (rsfrg-eval-frame-put (car entry) (car args) frame)
+                parent-env)
+              (let ((default (rsfrg-eval-expr (nth 1 entry)
+                               (cons frame parent-env))))
+                (rsfrg-eval-bind-optional-loop
+                  (cdr params) nil
+                  (rsfrg-eval-frame-put (car entry) default frame)
+                  parent-env))))
+         (else (rsfrg-eval-fail "invalid &optional parameter")))))))
+
+(define (rsfrg-eval-bind-params-loop params args frame parent-env)
+  (cond
+    ((null? params)
+     (if (null? args)
+         frame
+         (rsfrg-eval-fail "arity mismatch: too many arguments")))
+    ((and (symbol? (car params)) (equal? (car params) '&optional))
+     (rsfrg-eval-bind-optional-loop (cdr params) args frame parent-env))
+    ((and (symbol? (car params)) (equal? (car params) '&rest))
+     (if (and (pair? (cdr params))
+              (symbol? (nth 1 params))
+              (null? (cdr (cdr params))))
+         (rsfrg-eval-frame-put (nth 1 params) args frame)
+         (rsfrg-eval-fail "&rest expects one symbol parameter")))
+    (else
+     (if (null? args)
+         (rsfrg-eval-fail "arity mismatch: missing argument")
+         (let ((next (rsfrg-eval-bind-pattern
+                       (car params) (car args) frame)))
+           (rsfrg-eval-bind-params-loop (cdr params) (cdr args)
+             next parent-env))))))
+
+(define (rsfrg-eval-bind-params params args parent-env)
+  (rsfrg-eval-bind-params-loop params args nil parent-env))
 
 (define (rsfrg-eval-sequence exprs env)
   (cond
@@ -936,10 +1029,7 @@
   (let ((params (nth 1 closure))
         (body (nth 2 closure))
         (env (nth 3 closure)))
-    (if (not (= (rsfrg-eval-list-length params)
-                (rsfrg-eval-list-length args)))
-        (rsfrg-eval-fail "arity mismatch"))
-    (let ((frame (rsfrg-eval-bind-params params args)))
+    (let ((frame (rsfrg-eval-bind-params params args env)))
       (rsfrg-eval-sequence body (cons frame env)))))
 
 (define (rsfrg-eval-apply-value value args)
@@ -1036,13 +1126,18 @@
               (args (rsfrg-eval-eval-args arg-exprs env)))
           (rsfrg-eval-apply-value fn args)))))
 
+(define (rsfrg-eval-proper-param-list? params)
+  (cond
+    ((null? params) #t)
+    ((pair? params) (rsfrg-eval-proper-param-list? (cdr params)))
+    (else #f)))
+
 (define (rsfrg-eval-lambda-form expr env)
   (let ((parts (cdr expr)))
     (if (< (rsfrg-eval-list-length parts) 2)
         (rsfrg-eval-fail "lambda expects parameters and body"))
-    (if (not (rsfrg-eval-symbol-list? (car parts)))
-        (rsfrg-eval-fail
-          "lambda parameters must be a list of symbols (variadics deferred)"))
+    (if (not (rsfrg-eval-proper-param-list? (car parts)))
+        (rsfrg-eval-fail "lambda parameters must be a proper list"))
     (list rsfrg-eval-closure-marker (car parts) (cdr (cdr expr)) env)))
 
 (define (rsfrg-eval-set-form expr env)
@@ -1148,9 +1243,9 @@
                (body (cdr parts)))
            (if (not (symbol? name))
                (rsfrg-eval-fail "define function name must be a symbol"))
-           (if (not (rsfrg-eval-symbol-list? params))
+           (if (not (rsfrg-eval-proper-param-list? params))
                (rsfrg-eval-fail
-                 "define function parameters must be a list of symbols"))
+                 "define function parameters must be a proper list"))
            (if (null? body)
                (rsfrg-eval-fail "define function expects body"))
            (if (rsfrg-eval-define-skip? name persistent?)
@@ -1245,33 +1340,293 @@
           (set! rsfrg-eval-stage nil)
           (list #f (nth 1 caught))))))
 
-; Procedural macro definitions (defmacro/define-macro) are not expanded by
-; the rsfrg expander yet. Legacy engine libraries still define macros alongside
-; ordinary functions; for the headless runtime bootstrap, skip those definitions
-; so files that do not call those macros can load. Macro calls still fail as
-; unbound functions until procedural macros are implemented.
+; ------------------------------------------------------- procedural macros
+
+(define (rsfrg-eval-node-atom-symbol? node)
+  (and (rsfrg-node? node)
+       (rsfrg-node-atom? node)
+       (symbol? (rsfrg-node-data node))))
+
+(define (rsfrg-eval-macro-find name macros)
+  (cond
+    ((null? macros) nil)
+    ((equal? name (car (car macros))) (car macros))
+    (else (rsfrg-eval-macro-find name (cdr macros)))))
+
+(define (rsfrg-eval-macro-put name value macros)
+  (cond
+    ((null? macros) (list (cons name value)))
+    ((equal? name (car (car macros)))
+     (cons (cons name value) (cdr macros)))
+    (else (cons (car macros)
+                (rsfrg-eval-macro-put name value (cdr macros))))))
+
 (define (rsfrg-eval-procedural-macro-def? node)
   (if (rsfrg-node-list? node)
-      (let ((data (rsfrg-node-data node)))
-        (if (and (pair? (car data)) (null? (cdr data)))
-            (let* ((items (car data))
-                   (head (car items)))
-              (and (rsfrg-node-atom? head)
-                   (symbol? (rsfrg-node-data head))
-                   (let ((name (rsfrg-node-data head)))
-                     (or (equal? name 'defmacro)
-                         (equal? name 'define-macro)))))
-            #f))
+      (let* ((data (rsfrg-node-data node))
+             (items (car data)))
+        (and (pair? items)
+             (rsfrg-eval-node-atom-symbol? (car items))
+             (let ((name (rsfrg-node-data (car items))))
+               (or (equal? name 'defmacro)
+                   (equal? name 'define-macro)))))
       #f))
 
-(define (rsfrg-eval-filter-macro-defs nodes)
+(define (rsfrg-eval-expand-error-message info)
+  (if (and (pair? info) (string? (nth 0 info)))
+      (nth 0 info)
+      (write-to-string info)))
+
+(define (rsfrg-eval-node-copy kind data source)
+  (list 'rsfrg-node kind data
+        (rsfrg-node-start source)
+        (rsfrg-node-end source)
+        (rsfrg-node-line source)
+        (rsfrg-node-column source)
+        (rsfrg-node-end-line source)
+        (rsfrg-node-end-column source)))
+
+(define (rsfrg-eval-node-datums nodes)
+  (if (not (pair? nodes))
+      nil
+      (cons (rsfrg->datum (car nodes))
+            (rsfrg-eval-node-datums (cdr nodes)))))
+
+(define (rsfrg-eval-expand-proc-items items file)
+  (if (not (pair? items))
+      nil
+      (cons (rsfrg-eval-expand-proc-node (car items) file)
+            (rsfrg-eval-expand-proc-items (cdr items) file))))
+
+(define (rsfrg-eval-expand-proc-qq-node node file)
+  (let ((kind (rsfrg-node-kind node)))
+    (cond
+      ((or (equal? kind 'unquote) (equal? kind 'unquote-splicing))
+       (rsfrg-eval-node-copy kind
+         (rsfrg-eval-expand-proc-node (rsfrg-node-data node) file)
+         node))
+      ((equal? kind 'quasiquote)
+       (rsfrg-eval-node-copy kind
+         (rsfrg-eval-expand-proc-qq-node (rsfrg-node-data node) file)
+         node))
+      ((equal? kind 'list)
+       (let ((data (rsfrg-node-data node)))
+         (rsfrg-eval-node-copy 'list
+           (cons (rsfrg-eval-expand-proc-qq-items (car data) file)
+                 (if (rsfrg-node? (cdr data))
+                     (rsfrg-eval-expand-proc-qq-node (cdr data) file)
+                     (cdr data)))
+           node)))
+      ((equal? kind 'quote) node)
+      (else node))))
+
+(define (rsfrg-eval-expand-proc-qq-items items file)
+  (if (not (pair? items))
+      nil
+      (cons (rsfrg-eval-expand-proc-qq-node (car items) file)
+            (rsfrg-eval-expand-proc-qq-items (cdr items) file))))
+
+(define (rsfrg-eval-expand-proc-let-binding binding file)
+  (if (and (rsfrg-node-list? binding)
+           (let ((parts (car (rsfrg-node-data binding))))
+             (and (= (length parts) 2)
+                  (rsfrg-eval-node-atom-symbol? (car parts)))))
+      (let* ((parts (car (rsfrg-node-data binding)))
+             (name (car parts))
+             (init (rsfrg-eval-expand-proc-node (nth 1 parts) file)))
+        (rsfrg-eval-node-copy 'list
+          (cons (list name init) nil)
+          binding))
+      (rsfrg-eval-expand-proc-node binding file)))
+
+(define (rsfrg-eval-expand-proc-let-bindings bindings file)
+  (if (not (pair? bindings))
+      nil
+      (cons (rsfrg-eval-expand-proc-let-binding (car bindings) file)
+            (rsfrg-eval-expand-proc-let-bindings (cdr bindings) file))))
+
+(define (rsfrg-eval-expand-proc-form name node items file)
   (cond
-    ((null? nodes) nil)
-    ((rsfrg-eval-procedural-macro-def? (car nodes))
-     (rsfrg-eval-filter-macro-defs (cdr nodes)))
+    ((equal? name 'quote) node)
+    ((equal? name 'quasiquote)
+     (if (< (length items) 2)
+         node
+         (let ((template (rsfrg-eval-expand-proc-qq-node (nth 1 items) file)))
+           (rsfrg-eval-node-copy 'list
+             (cons (list (car items) template) nil) node))))
+    ((equal? name 'lambda)
+     (if (< (length items) 3)
+         node
+         (let ((body (rsfrg-eval-expand-proc-items (cdr (cdr items)) file)))
+           (rsfrg-eval-node-copy 'list
+             (cons (append (list (car items) (nth 1 items)) body) nil)
+             node))))
+    ((or (equal? name 'define) (equal? name 'define-persistent))
+     (if (< (length items) 3)
+         node
+         (let ((target (nth 1 items)))
+           (if (rsfrg-node-list? target)
+               (let ((body (rsfrg-eval-expand-proc-items
+                             (cdr (cdr items)) file)))
+                 (rsfrg-eval-node-copy 'list
+                   (cons (append (list (car items) target) body) nil)
+                   node))
+               (let ((value (rsfrg-eval-expand-proc-node (nth 2 items) file)))
+                 (rsfrg-eval-node-copy 'list
+                   (cons (append (list (car items) target value)
+                                 (rsfrg-eval-expand-proc-items
+                                   (cdr (cdr (cdr items))) file))
+                         nil)
+                   node))))))
+    ((or (equal? name 'let) (equal? name 'let*)
+         (equal? name 'letrec) (equal? name 'letrec*))
+     (if (< (length items) 3)
+         node
+         (let* ((bindings-node (nth 1 items))
+                (bindings-data (rsfrg-node-data bindings-node))
+                (bindings-tail (cdr bindings-data))
+                (new-bindings
+                  (if (rsfrg-node-list? bindings-node)
+                      (rsfrg-eval-node-copy 'list
+                        (cons (rsfrg-eval-expand-proc-let-bindings
+                                (car bindings-data) file)
+                              bindings-tail)
+                        bindings-node)
+                      bindings-node))
+                (body (rsfrg-eval-expand-proc-items (cdr (cdr items)) file)))
+           (rsfrg-eval-node-copy 'list
+             (cons (cons (car items)
+                         (cons new-bindings body))
+                   nil)
+             node))))
+    ((equal? name 'set!)
+     (if (< (length items) 3)
+         node
+         (let ((value (rsfrg-eval-expand-proc-node (nth 2 items) file)))
+           (rsfrg-eval-node-copy 'list
+             (cons (list (car items) (nth 1 items) value) nil)
+             node))))
     (else
-     (cons (car nodes)
-           (rsfrg-eval-filter-macro-defs (cdr nodes))))))
+     (rsfrg-eval-node-copy 'list
+       (cons (rsfrg-eval-expand-proc-items items file) nil)
+       node))))
+
+(define (rsfrg-eval-expand-proc-node node file)
+  (if (not (rsfrg-node-list? node))
+      node
+      (let* ((data (rsfrg-node-data node))
+             (items (car data))
+             (tail (cdr data)))
+        (if (and (null? tail) (pair? items)
+                 (rsfrg-eval-node-atom-symbol? (car items)))
+            (let* ((name (rsfrg-node-data (car items)))
+                   (entry (rsfrg-eval-macro-find name rsfrg-eval-macros)))
+              (if entry
+                  (let* ((args (rsfrg-eval-node-datums (cdr items)))
+                         (expanded (rsfrg-eval-apply-closure (cdr entry) args))
+                         (syntax (rsfrg-expand-datum->syntax expanded node file)))
+                    (rsfrg-eval-expand-proc-node syntax file))
+                  (rsfrg-eval-expand-proc-form name node items file)))
+            (rsfrg-eval-node-copy 'list
+              (cons (rsfrg-eval-expand-proc-items items file)
+                    (if (rsfrg-node? tail)
+                        (rsfrg-eval-expand-proc-node tail file)
+                        tail))
+              node)))))
+
+(define (rsfrg-eval-parse-proc-macro node file)
+  (let* ((items (car (rsfrg-node-data node)))
+         (first (nth 1 items)))
+    (cond
+      ((rsfrg-node-list? first)
+       (let* ((first-items (car (rsfrg-node-data first)))
+              (name-node (car first-items))
+              (params-node (rsfrg-eval-node-copy 'list
+                             (cons (cdr first-items) nil) first))
+              (body-nodes (cdr (cdr items))))
+         (if (not (rsfrg-eval-node-atom-symbol? name-node))
+             (rsfrg-expand-fail "defmacro name must be a symbol" node file))
+         (if (not (rsfrg-node-list? params-node))
+             (rsfrg-expand-fail "defmacro parameters must be a list" node file))
+         (if (null? body-nodes)
+             (rsfrg-expand-fail "defmacro expects a body" node file))
+         (list (rsfrg-node-data name-node)
+               (rsfrg->datum params-node) body-nodes)))
+      ((and (rsfrg-eval-node-atom-symbol? first)
+            (pair? (cdr items))
+            (rsfrg-node-list? (nth 2 items)))
+       (let ((body-nodes (cdr (cdr (cdr items)))))
+         (if (null? body-nodes)
+             (rsfrg-expand-fail "defmacro expects a body" node file))
+         (list (rsfrg-node-data first)
+               (rsfrg->datum (nth 2 items)) body-nodes)))
+      (else (rsfrg-expand-fail "invalid defmacro form" node file)))))
+
+(define (rsfrg-eval-expand-macro-body nodes file)
+  (if (not (pair? nodes))
+      nil
+      (cons (rsfrg->datum
+              (rsfrg-expand-node
+                (rsfrg-eval-expand-proc-node (car nodes) file)
+                file 0))
+            (rsfrg-eval-expand-macro-body (cdr nodes) file))))
+
+(define (rsfrg-eval-register-proc-macro node file)
+  (let* ((parsed (rsfrg-eval-parse-proc-macro node file))
+         (name (nth 0 parsed))
+         (params (nth 1 parsed))
+         (body (rsfrg-eval-expand-macro-body (nth 2 parsed) file))
+         (closure (list rsfrg-eval-closure-marker params body nil)))
+    (set! rsfrg-eval-macros
+      (rsfrg-eval-macro-put name closure rsfrg-eval-macros))
+    name))
+
+(define (rsfrg-eval-run-forms-seq forms file)
+  (cond
+    ((null? forms) nil)
+    (else
+     (let ((node (car forms)))
+       (if (rsfrg-eval-procedural-macro-def? node)
+           (begin
+             (rsfrg-eval-register-proc-macro node file)
+             (rsfrg-eval-run-forms-seq (cdr forms) file))
+           (let* ((proc (rsfrg-eval-expand-proc-node node file))
+                  (expanded (rsfrg-expand-node proc file 0))
+                  (datum (rsfrg->datum expanded)))
+             (if (null? (cdr forms))
+                 (rsfrg-eval-top-form datum)
+                 (begin
+                   (rsfrg-eval-top-form datum)
+                   (rsfrg-eval-run-forms-seq (cdr forms) file)))))))))
+
+(define (rsfrg-eval-expand-and-run-program nodes file)
+  (let* ((collected (rsfrg-macro-collect-top nodes file))
+         (forms (nth 1 collected)))
+    (set! rsfrg-expand-macros (nth 0 collected))
+    (rsfrg-eval-run-forms-seq forms file)))
+
+(define (rsfrg-eval-run-program-nodes nodes file)
+  (set! rsfrg-eval-stage nil)
+  (set! rsfrg-eval-transaction-active #t)
+  (let ((caught
+          (catch-result 'rsfrg-eval-error
+            (lambda ()
+              (let ((expanded
+                      (catch-result 'rsfrg-expand-error
+                        (lambda ()
+                          (rsfrg-eval-expand-and-run-program nodes file)))))
+                (if (nth 0 expanded)
+                    (nth 1 expanded)
+                    (rsfrg-eval-fail
+                      (rsfrg-eval-expand-error-message (nth 1 expanded)))))))))
+    (set! rsfrg-eval-transaction-active #f)
+    (if (nth 0 caught)
+        (let ((value (nth 1 caught)))
+          (rsfrg-eval-commit!)
+          (list #t value))
+        (begin
+          (set! rsfrg-eval-stage nil)
+          (list #f (nth 1 caught))))))
 
 ; ------------------------------------------------------------- public API
 
@@ -1289,25 +1644,18 @@
   result)
 
 (define (rsfrg-eval-text-result text file)
-  (let ((expanded (rsfrg-expand-result-named text file)))
-    (if (nth 0 expanded)
+  (let ((read (rsfrg-r-read-all-result-named text file)))
+    (if (nth 0 read)
         (rsfrg-eval-settle
-          (rsfrg-eval-run-forms
-            (rsfrg-eval-nodes-to-data (nth 1 expanded))))
+          (rsfrg-eval-run-program-nodes (nth 1 read) file))
         (rsfrg-eval-settle
-          (list #f (rsfrg-eval-result-message expanded))))))
+          (list #f (rsfrg-eval-result-message read))))))
 
 (define (rsfrg-eval-file-result path)
   (let ((loaded (rsfrg-load-source-result path)))
     (if (nth 0 loaded)
-        (let ((expanded (rsfrg-expand-syntax-list-result
-                          (rsfrg-eval-filter-macro-defs (nth 1 loaded)) path)))
-          (if (nth 0 expanded)
-              (rsfrg-eval-settle
-                (rsfrg-eval-run-forms
-                  (rsfrg-eval-nodes-to-data (nth 1 expanded))))
-              (rsfrg-eval-settle
-                (list #f (rsfrg-eval-result-message expanded)))))
+        (rsfrg-eval-settle
+          (rsfrg-eval-run-program-nodes (nth 1 loaded) path))
         (rsfrg-eval-settle
           (list #f (rsfrg-eval-result-message loaded))))))
 
@@ -1321,11 +1669,12 @@
   (set! rsfrg-eval-project-root (if (string? root) root ""))
   #t)
 
-(define (rsfrg-eval-test-restore saved-globals saved-stage saved-isolated saved-root)
+(define (rsfrg-eval-test-restore saved-globals saved-stage saved-isolated saved-root saved-macros)
   (set! rsfrg-eval-globals saved-globals)
   (set! rsfrg-eval-stage saved-stage)
   (set! rsfrg-eval-isolated saved-isolated)
   (set! rsfrg-eval-project-root saved-root)
+  (set! rsfrg-eval-macros saved-macros)
   #t)
 
 (define (rsfrg-eval-test-update-result path line column)
@@ -1383,36 +1732,26 @@
   (let ((loaded (rsfrg-load-source-result path)))
     (if (not (nth 0 loaded))
         (list #f (rsfrg-eval-result-message loaded) "io" path 0 0)
-        (let ((expanded (rsfrg-expand-syntax-list-result
-                          (rsfrg-eval-filter-macro-defs (nth 1 loaded))
-                          path)))
-          (if (not (nth 0 expanded))
-              (list #f (rsfrg-eval-result-message expanded)
-                    "syntax" path 1 1)
-              (let* ((nodes (nth 1 expanded))
-                     (position (rsfrg-eval-update-position nodes))
-                     (ran (rsfrg-eval-run-forms
-                            (rsfrg-eval-nodes-to-data nodes))))
-                (if (not (nth 0 ran))
-                    (list #f
-                          (if (string? (nth 1 ran))
-                              (nth 1 ran)
-                              (rsfrg-eval-result-message ran))
-                          "runtime" path
-                          (nth 0 position) (nth 1 position))
-                    (rsfrg-eval-test-update-result
-                      path (nth 0 position) (nth 1 position)))))))))
+        (let* ((nodes (nth 1 loaded))
+               (position (rsfrg-eval-update-position nodes))
+               (ran (rsfrg-eval-run-program-nodes nodes path)))
+          (if (not (nth 0 ran))
+              (list #f (nth 1 ran) "runtime" path
+                    (nth 0 position) (nth 1 position))
+              (rsfrg-eval-test-update-result
+                path (nth 0 position) (nth 1 position)))))))
 
 (define (rsfrg-eval-test-file-result path root)
   (let ((saved-globals rsfrg-eval-globals)
         (saved-stage rsfrg-eval-stage)
         (saved-isolated rsfrg-eval-isolated)
-        (saved-root rsfrg-eval-project-root))
+        (saved-root rsfrg-eval-project-root)
+        (saved-macros rsfrg-eval-macros))
     (set! rsfrg-eval-isolated #t)
     (set! rsfrg-eval-project-root (if (string? root) root ""))
     (let ((result (rsfrg-eval-test-run-loaded path)))
       (rsfrg-eval-test-restore
-        saved-globals saved-stage saved-isolated saved-root)
+        saved-globals saved-stage saved-isolated saved-root saved-macros)
       result)))
 
 (define (rsfrg-eval-run-project-test-result spec test-path)

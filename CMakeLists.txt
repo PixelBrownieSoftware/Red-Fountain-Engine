@@ -441,6 +441,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
                     tests/runtime_launcher_parity_test.real)
         set_tests_properties(RuntimeLauncherParityTest PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
+        add_test(NAME RuntimeMacroParityTest
+            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_macro_parity_test.sh"
+                    "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
+                    tests/runtime_macro_parity_test.real)
+        set_tests_properties(RuntimeMacroParityTest PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
     endif()
 endif()
 if(NOT CMAKE_CROSSCOMPILING)
