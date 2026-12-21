@@ -726,8 +726,11 @@ Load only what a project uses:
   `--real-runtime`; `arbiter/real/runtime_native.real` compiles through Red
   Stone Forge/eval.real into the headless `bin/real-runtime-native` seed,
   which evaluates the same module through the REAL evaluator without the C
-  interpreter. Its host shims are intentionally minimal and headless; full
-  window/input/render/VM host equivalence remains future work.
+  interpreter. Its headless host shims include file/directory/config services
+  and world/project manifest discovery, so launcher/world-workbench discovery,
+  F1 command state and passive-data discovery work on the native seed. Full
+  window/input/render/VM host equivalence and the C test-runner bridge remain
+  future work.
 - `examples/lib/redstone_cli.real` provides the in-window Red Stone Forge CLI
   used by F1 → **Red Stone Forge**. It lazily loads the rsfrg compiler modules
   and builds an inverse-parser grammar over discovered `.real` sources,

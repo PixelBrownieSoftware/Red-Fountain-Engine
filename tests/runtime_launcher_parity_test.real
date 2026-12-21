@@ -1,0 +1,86 @@
+; REAL headless launcher/world-workbench parity fixture.
+; Runs through the C-hosted bootstrap oracle and the native REAL runtime seed.
+(define (runtime-launcher-check condition message)
+  (if condition #t (error message)))
+
+(load-file "examples/launcher.real")
+
+(define (runtime-launcher-has? item items)
+  (cond
+    ((null? items) #f)
+    ((equal? item (car items)) #t)
+    (else (runtime-launcher-has? item (cdr items)))))
+
+(define (runtime-launcher-find-world worlds id)
+  (cond
+    ((null? worlds) nil)
+    ((equal? (ww-world-id (car worlds)) id) (car worlds))
+    (else (runtime-launcher-find-world (cdr worlds) id))))
+
+(define (update)
+  (runtime-launcher-check
+    (and (string? (getenv "REDEN_WORLDS_DIR"))
+         (file-directory? "tests/fixtures"))
+    "environment or fixture folder missing")
+  (runtime-launcher-check
+    (runtime-launcher-has? "vessel-world" (dir-list "tests/fixtures"))
+    "dir-list did not include fixture worlds")
+  (let ((config-path (engine-user-config-path "runtime-parity-config.real" #t)))
+    (runtime-launcher-check (string? config-path)
+      "engine-user-config-path did not return a path")
+    (runtime-launcher-check
+      (file-write config-path "((runtime-parity ok))")
+      "file-write failed for runtime config probe")
+    (runtime-launcher-check
+      (and (file-exists? config-path)
+           (equal? (file-read config-path) "((runtime-parity ok))"))
+      "file-read/file-exists? failed for runtime config probe")
+    (runtime-launcher-check (file-delete config-path)
+      "file-delete failed for runtime config probe")
+    (runtime-launcher-check (not (file-exists? config-path))
+      "deleted runtime config probe still exists"))
+  (let* ((worlds (ww-discover-worlds))
+         (world (runtime-launcher-find-world worlds "world-workbench-fixture")))
+    (runtime-launcher-check (not (null? worlds))
+      "no worlds discovered through world workbench")
+    (runtime-launcher-check (not (null? world))
+      "world-workbench-fixture was not discovered")
+    (runtime-launcher-check
+      (equal? (ww-world-title world) "World Workbench Fixture")
+      "fixture world title mismatch")
+    (runtime-launcher-check
+      (runtime-launcher-has? "tests/test.real" (ww-world-tests world))
+      "fixture test was not discovered")
+    (runtime-launcher-check
+      (runtime-launcher-has? "tests/fail.real" (ww-world-tests world))
+      "failing fixture test was not discovered")
+    (runtime-launcher-check
+      (runtime-launcher-has? "areas.real" (ww-world-data-files world))
+      "fixture passive data file was not discovered")
+    (runtime-launcher-check
+      (not (null? (launcher-worlds)))
+      "launcher did not populate worlds")
+    (let ((methods (ww-action-menu world "tests/test.real")))
+      (runtime-launcher-check
+        (and (= (length methods) 3)
+             (equal? (nth 0 (nth 0 methods)) "launch")
+             (equal? (nth 0 (nth 1 methods)) "run-test")
+             (equal? (nth 0 (nth 2 methods)) "edit-data"))
+        "launcher action menu mismatch"))
+    (runtime-launcher-check
+      (data-editor-open-world (ww-world-root world) (ww-world-data-files world))
+      "passive data editor did not open fixture data")
+    (runtime-launcher-check
+      (> (length (de-sections)) 0)
+      "passive data editor did not parse fixture sections")
+    (runtime-launcher-check (data-editor-close)
+      "passive data editor did not close"))
+  (engine-command-refresh-menu)
+  (let ((menu (entity-get engine-command-state "menu")))
+    (runtime-launcher-check
+      (and (pair? menu) (string? (car menu)))
+      "F1 command menu was not refreshed")
+    (runtime-launcher-check
+      (runtime-launcher-has? "Red Stone Forge" (nth 1 menu))
+      "Red Stone Forge missing from F1 menu"))
+  (print "REAL-LAUNCHER-PARITY-OK"))

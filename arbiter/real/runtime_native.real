@@ -38,11 +38,128 @@
         #t
         #f)))
 
-(define (engine-world-project-entries) nil)
-(define (engine-world-project-entries-in directories) nil)
-(define (engine-user-config-path name) name)
-(define (engine-cache-path key) key)
-(define (engine-source-stamp paths) "")
+; --------------------------------------------------- world/project discovery
+
+(define (runtime-path-join directory name)
+  (if (or (not (string? directory)) (= (string-byte-length directory) 0))
+      name
+      (let ((last (string-byte-code directory
+                    (- (string-byte-length directory) 1))))
+        (if (or (= last 47) (= last 92))
+            (string-append directory name)
+            (string-append directory "/" name)))))
+
+(define (runtime-manifest-field fields key)
+  (cond
+    ((not (pair? fields)) nil)
+    ((and (pair? (car fields)) (equal? (car (car fields)) key))
+     (car fields))
+    (else (runtime-manifest-field (cdr fields) key))))
+
+(define (runtime-world-entry manifest)
+  (let ((data (read-data-file manifest)))
+    (if (and (pair? data) (equal? (car data) 'project))
+        (let ((id-entry (runtime-manifest-field (cdr data) 'id))
+              (title-entry (runtime-manifest-field (cdr data) 'title)))
+          (if (and (pair? id-entry) (pair? title-entry)
+                   (pair? (cdr id-entry)) (pair? (cdr title-entry))
+                   (string? (nth 1 id-entry))
+                   (string? (nth 1 title-entry)))
+              (list (nth 1 id-entry) (nth 1 title-entry) manifest)
+              nil))
+        nil)))
+
+(define (runtime-scan-world-names root names entries)
+  (if (not (pair? names))
+      entries
+      (let* ((name (car names))
+             (child (runtime-path-join root name)))
+        (if (file-directory? child)
+            (let ((manifest (runtime-path-join child "manifest.real")))
+              (if (file-exists? manifest)
+                  (let ((entry (runtime-world-entry manifest)))
+                    (runtime-scan-world-names root (cdr names)
+                      (if entry (cons entry entries) entries)))
+                  (runtime-scan-world-names root (cdr names) entries)))
+            (runtime-scan-world-names root (cdr names) entries)))))
+
+(define (runtime-scan-world-root root)
+  (if (not (string? root))
+      nil
+      (if (not (file-directory? root))
+          nil
+          (let ((names (dir-list root)))
+            (if (not (pair? names))
+                nil
+                (runtime-scan-world-names root names nil))))))
+
+(define (runtime-scan-world-roots roots entries)
+  (if (not (pair? roots))
+      entries
+      (runtime-scan-world-roots (cdr roots)
+        (append entries (runtime-scan-world-root (car roots))))))
+
+(define (runtime-string-less-loop a b index na nb)
+  (cond
+    ((and (>= index na) (>= index nb)) #f)
+    ((>= index na) #t)
+    ((>= index nb) #f)
+    (else
+      (let ((ca (string-byte-code a index))
+            (cb (string-byte-code b index)))
+        (if (= ca cb)
+            (runtime-string-less-loop a b (+ index 1) na nb)
+            (< ca cb))))))
+
+(define (runtime-string-less? a b)
+  (runtime-string-less-loop a b 0
+    (string-byte-length a) (string-byte-length b)))
+
+(define (runtime-entry-less? left right)
+  (let ((lt (nth 1 left))
+        (rt (nth 1 right)))
+    (if (equal? lt rt)
+        (runtime-string-less? (nth 0 left) (nth 0 right))
+        (runtime-string-less? lt rt))))
+
+(define (runtime-insert-entry entry sorted)
+  (cond
+    ((not (pair? sorted)) (list entry))
+    ((runtime-entry-less? entry (car sorted)) (cons entry sorted))
+    (else (cons (car sorted)
+                (runtime-insert-entry entry (cdr sorted))))))
+
+(define (runtime-sort-entries-loop entries sorted)
+  (if (not (pair? entries))
+      sorted
+      (runtime-sort-entries-loop (cdr entries)
+        (runtime-insert-entry (car entries) sorted))))
+
+(define (runtime-sort-entries entries)
+  (runtime-sort-entries-loop entries nil))
+
+(define (runtime-split-colon text start index acc)
+  (let ((length (string-byte-length text)))
+    (if (>= index length)
+        (reverse (cons (string-byte-slice text start length) acc))
+        (if (= (string-byte-code text index) 58)
+            (runtime-split-colon text (+ index 1) (+ index 1)
+              (cons (string-byte-slice text start index) acc))
+            (runtime-split-colon text start (+ index 1) acc)))))
+
+(define (engine-world-project-entries)
+  (let ((roots (getenv "REDEN_WORLDS_DIR")))
+    (if (not (string? roots))
+        nil
+        (if (= (string-byte-length roots) 0)
+            nil
+            (runtime-sort-entries
+              (runtime-scan-world-roots (runtime-split-colon roots 0 0 nil) nil))))))
+
+(define (engine-world-project-entries-in directories)
+  (if (string? directories)
+      (runtime-sort-entries (runtime-scan-world-root directories))
+      (runtime-sort-entries (runtime-scan-world-roots directories nil))))
 
 (define (input-events) nil)
 (define (request-quit) #t)

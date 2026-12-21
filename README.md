@@ -107,9 +107,12 @@ default path still uses the C-driven `red_fountain_pull.real` bootstrap while
 the REAL runtime seed is developed. On Linux `linux-headless-release` also
 builds `build/linux-headless-release/bin/real-runtime-native`, a freestanding
 x86-64 ELF that loads `arbiter/real/runtime.real` via the pure-REAL evaluator
-and runs the same headless bootstrap without the C interpreter. The parity
-tests compare the legacy C path, `--real-runtime`, and the native seed on the
-same REAL fixture.
+and runs the same headless bootstrap without the C interpreter. The native seed
+now includes headless host services for environment lookup, directory listing,
+file read/write/delete, config/cache paths, manifest world discovery and
+passive-data discovery, so the launcher/world workbench can run headlessly.
+The parity tests compare the legacy C path, `--real-runtime`, and the native
+seed on the same REAL bootstrap and launcher fixtures.
 
 F1 opens the global command overlay in the launcher and any project. Escape
 closes the overlay; Escape with it closed quits. The overlay includes an
@@ -250,9 +253,13 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `engine-start`) and `runtime-bootstrap-update`. The C host can run it with
   `--real-runtime`.
 - `arbiter/real/runtime_native.real` — REAL headless native runtime seed:
-  loads `compiler/redstoneforge/eval.real`, provides minimal platform/engine
-  host shims, evaluates `arbiter/real/runtime.real` through the REAL evaluator,
-  calls `runtime-bootstrap`, and runs one `engine-update` tick. Built as
+  loads `compiler/redstoneforge/eval.real`, evaluates
+  `arbiter/real/runtime.real` through the REAL evaluator, calls
+  `runtime-bootstrap`, and runs one `engine-update` tick. It implements REAL
+  world/project manifest discovery (`engine-world-project-entries`,
+  `engine-world-project-entries-in`) plus minimal platform/engine host shims;
+  Red Stone Forge's native runtime now also provides `getenv`, `dir-list`,
+  `file-directory?`, `file-delete` and `mkdir` syscalls for this path. Built as
   `bin/real-runtime-native` on Linux x86-64 headless builds; this is the first
   launch path that avoids the C interpreter (starting headless).
 - `compiler/redstoneforge/redstone.real` — Red Stone Forge native CLI program entry:

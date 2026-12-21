@@ -435,6 +435,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
                     tests/runtime_bootstrap_test.real)
         set_tests_properties(RuntimeBootstrapParityTest PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+        add_test(NAME RuntimeLauncherParityTest
+            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_launcher_parity_test.sh"
+                    "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
+                    tests/runtime_launcher_parity_test.real)
+        set_tests_properties(RuntimeLauncherParityTest PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
     endif()
 endif()
 if(NOT CMAKE_CROSSCOMPILING)

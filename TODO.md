@@ -25,9 +25,13 @@
       bootstrap through `compiler/redstoneforge/eval.real` without the C
       interpreter; procedural macro definitions are currently skipped by the
       REAL evaluator loader and the host shims cover only headless startup.
+- [x] Native headless launcher/world-workbench parity: REAL host services for
+      env/dirs/files/config/cache, manifest world discovery, passive data
+      discovery, action menus, F1 command state and launcher parity tests
+      (C legacy, C `--real-runtime`, and native seed).
 - [ ] Grow the REAL runtime host shims/evaluator into full interpreter/VM,
-      reload and windowed host equivalents; then freeze/archive the C
-      interpreter as legacy.
+      reload, compiled-project/test-runner bridge and windowed host
+      equivalents; then freeze/archive the C interpreter as legacy.
 
 ## Testing policy: REAL tests first, C as matchup
 
