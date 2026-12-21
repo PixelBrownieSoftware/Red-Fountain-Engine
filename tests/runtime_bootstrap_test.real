@@ -1,0 +1,18 @@
+; REAL parity fixture for the REAL-owned runtime bootstrap entry.
+; Run through both the legacy C-driven bootstrap and --real-runtime.
+(define runtime-bootstrap-test-ran #t)
+
+(define (runtime-bootstrap-test-ok?)
+  (and (callable? engine-start)
+       (callable? engine-update)
+       (callable? engine-render)
+       (callable? engine-command-refresh-menu)
+       (pair? (entity-get engine-command-state "menu"))
+       (pair? engine-config)
+       (string? (car (entity-get engine-command-state "menu")))
+       runtime-bootstrap-test-ran))
+
+(define (update)
+  (if (runtime-bootstrap-test-ok?)
+      (print "RUNTIME-BOOTSTRAP-PARITY-OK")
+      (print "RUNTIME-BOOTSTRAP-PARITY-FAIL")))

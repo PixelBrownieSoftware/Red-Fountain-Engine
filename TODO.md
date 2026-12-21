@@ -13,6 +13,22 @@
   scaffold: as REAL implementations mature, the C path should become smaller
   and less required for normal apps.
 
+## REAL runtime bootstrap progress
+
+- [x] REAL-owned runtime bootstrap entry (`arbiter/real/runtime.real`) that
+      reads `examples/config/engine.real`, loads keybindings/global commands
+      and `red_fountain_pull.real`, and calls `engine-start`.
+- [x] C host `--real-runtime` switch plus REAL parity fixture/tests against
+      the existing C-driven launch path.
+- [x] Headless native runtime seed (`arbiter/real/runtime_native.real`, built as
+      `bin/real-runtime-native` via Red Stone Forge) that runs the same
+      bootstrap through `compiler/redstoneforge/eval.real` without the C
+      interpreter; procedural macro definitions are currently skipped by the
+      REAL evaluator loader and the host shims cover only headless startup.
+- [ ] Grow the REAL runtime host shims/evaluator into full interpreter/VM,
+      reload and windowed host equivalents; then freeze/archive the C
+      interpreter as legacy.
+
 ## Testing policy: REAL tests first, C as matchup
 
 - Future REAL language, runtime, compiler, UI and library tests should be

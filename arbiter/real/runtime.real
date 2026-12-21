@@ -1,0 +1,24 @@
+; REAL-owned runtime bootstrap entry.
+;
+; This is the REAL counterpart to the C host's startup policy. It loads the
+; passive engine config, action keybindings, global command services, and the
+; Red Fountain Pull bootstrap, then launches the configured project through
+; engine-start. The C host can select this entry (--real-runtime) while the
+; REAL evaluator/native seed path runs the same module without C interpretation.
+
+(define engine-config
+  (read-data-file "examples/config/engine.real"))
+
+(load-file "examples/config/keybindings.real")
+(load-file "examples/lib/global_command.real")
+(load-file "red_fountain_pull.real")
+
+(define (runtime-bootstrap)
+  (engine-start))
+
+(define (runtime-bootstrap-update)
+  (engine-start)
+  (engine-update))
+
+(define (runtime-engine-config-loaded?)
+  (pair? engine-config))

@@ -54,12 +54,14 @@
 #include "real_vm.h"
 
 static const char *engine_bootstrap = "red_fountain_pull.real";
+static const char *real_runtime_bootstrap = "arbiter/real/runtime.real";
 static char pending_launch_path[2048] = "";
 static const char *engine_bootstrap_watch_files[] = {
     "examples/config/keybindings.real",
     "examples/lib/global_command.real",
     "examples/lib/redstone_cli.real",
     "red_fountain_pull.real",
+    "arbiter/real/runtime.real",
 };
 
 typedef struct {
@@ -588,8 +590,13 @@ static void game_process_pending_launch(GameContext *ctx) {
 /* The only lifecycle calls made by C into project/bootstrap REAL are the
  * bootstrap-defined hooks. */
 static bool game_bootstrap_start_project(GameContext *ctx) {
-    if (!ctx || !lisp_env_contains(ctx->game_env, "engine-start", false)) return false;
-    lisp_value *start = lisp_env_lookup(ctx->game_env, "engine-start");
+    if (!ctx) return false;
+    const char *hook = "engine-start";
+    if (lisp_env_contains(ctx->game_env, "runtime-bootstrap", false))
+        hook = "runtime-bootstrap";
+    else if (!lisp_env_contains(ctx->game_env, "engine-start", false))
+        return false;
+    lisp_value *start = lisp_env_lookup(ctx->game_env, hook);
     if (!lisp_is_callable(start)) return false;
     lisp_gc_pause();
     lisp_retain(start);
@@ -1515,6 +1522,7 @@ int main(int argc, char *argv[]) {
     int editor_mode = 0;
     const char *game_file = "examples/launcher.real";
     bool headless = false, cli = false, file_given = false, headless_options = false;
+    bool real_runtime = false;
     bool ticks_given = false, duration_given = false;
     const char *project_arg = NULL;
     uint32_t ticks = 1, seed = 1, step_us = 16667, duration_us = 0;
@@ -1527,6 +1535,8 @@ int main(int argc, char *argv[]) {
             cli = true;
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = true;
+        } else if (strcmp(argv[i], "--real-runtime") == 0) {
+            real_runtime = true;
         } else if (strcmp(argv[i], "--ticks") == 0 || strcmp(argv[i], "--seed") == 0 ||
                    strcmp(argv[i], "--step-us") == 0 || strcmp(argv[i], "--duration-us") == 0) {
             bool is_ticks = strcmp(argv[i], "--ticks") == 0;
@@ -1552,7 +1562,7 @@ int main(int argc, char *argv[]) {
             file_given = true;
         } else {
             fprintf(stderr,
-                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--project DIR|manifest.real] [file.real]\n"
+                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--real-runtime] [--project DIR|manifest.real] [file.real]\n"
                     "       %s --cli [--project DIR|manifest.real] [file.real]  (Arbiter Reden Command; --arc alias)\n",
                     argv[0], argv[0]);
             return 1;
@@ -1575,6 +1585,7 @@ int main(int argc, char *argv[]) {
 #ifdef REDEN_WEB_DEFAULT_PROJECT
     if (!project_arg && !file_given) project_arg = REDEN_WEB_DEFAULT_PROJECT;
 #endif
+    if (real_runtime) engine_bootstrap = real_runtime_bootstrap;
     if (project_arg) {
         if (!project_spec_to_manifest(project_arg, project_manifest, sizeof(project_manifest))) {
             size_t length = strlen(project_arg);

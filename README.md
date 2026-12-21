@@ -101,6 +101,16 @@ the RISC-V backend will be a separate compiler backend target later.
 ./build/linux-debug/game --headless --seed 42 --ticks 10 examples/game/main.real
 ```
 
+`--real-runtime` selects the REAL-owned bootstrap entry
+(`arbiter/real/runtime.real`) through the C host for parity testing; the
+default path still uses the C-driven `red_fountain_pull.real` bootstrap while
+the REAL runtime seed is developed. On Linux `linux-headless-release` also
+builds `build/linux-headless-release/bin/real-runtime-native`, a freestanding
+x86-64 ELF that loads `arbiter/real/runtime.real` via the pure-REAL evaluator
+and runs the same headless bootstrap without the C interpreter. The parity
+tests compare the legacy C path, `--real-runtime`, and the native seed on the
+same REAL fixture.
+
 F1 opens the global command overlay in the launcher and any project. Escape
 closes the overlay; Escape with it closed quits. The overlay includes an
 in-window **Red Stone Forge** CLI built from inverse-parser choices:
@@ -234,6 +244,17 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   rodata/bss into a freestanding static x86-64 ET_EXEC with one PT_LOAD,
   resolves fixups through a sorted label tree and emits raw executable bytes
   (plus optional hex/file-write)
+- `arbiter/real/runtime.real` — REAL-owned runtime bootstrap entry: reads
+  `examples/config/engine.real`, loads keybindings, global commands and
+  `red_fountain_pull.real`, then exposes `runtime-bootstrap` (which calls
+  `engine-start`) and `runtime-bootstrap-update`. The C host can run it with
+  `--real-runtime`.
+- `arbiter/real/runtime_native.real` — REAL headless native runtime seed:
+  loads `compiler/redstoneforge/eval.real`, provides minimal platform/engine
+  host shims, evaluates `arbiter/real/runtime.real` through the REAL evaluator,
+  calls `runtime-bootstrap`, and runs one `engine-update` tick. Built as
+  `bin/real-runtime-native` on Linux x86-64 headless builds; this is the first
+  launch path that avoids the C interpreter (starting headless).
 - `compiler/redstoneforge/redstone.real` — Red Stone Forge native CLI program entry:
   loads the full rsfrg compiler and command-line driver
 - `compiler/redstoneforge/cli.real` — Red Stone Forge command-line driver: pipeline
@@ -241,7 +262,10 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `--project DIR|manifest.real` summary, `--assemble`, `--help` and `--version`
 - `compiler/redstoneforge/eval.real` — Stage-1 pure-REAL AST evaluator and
   transactional Regeneration Latch (expanded-form kernel, atomic dispatch
-  staging/rollback, persistent-cell preservation, fixed-arity native bridges)
+  staging/rollback, persistent-cell preservation, fixed-arity native bridges;
+  legacy procedural macro definitions are skipped when loading engine helper
+  libraries for the bootstrap seed, but procedural macro calls are not expanded
+  yet)
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
   can load it straight into the debugger

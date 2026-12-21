@@ -1,0 +1,90 @@
+; REAL headless native runtime bootstrap seed.
+;
+; Compiles with Red Stone Forge into a freestanding x86-64 Linux ELF and runs
+; arbiter/real/runtime.real through the pure-REAL evaluator/Regeneration Latch.
+; This is the first headless launch path that does not use the C interpreter.
+;
+; The host shims below are the REAL-side boundary for platform/engine services
+; that will grow into the full runtime equivalents of anima/src/*.c. Starting
+; headless keeps the first seed small: project loading, global command state,
+; engine bootstrap, and one headless update tick.
+
+(load-file "compiler/redstoneforge/eval.real")
+
+(define runtime-native-project
+  (let ((argv (args)))
+    (if (>= (arg-count) 2)
+        (nth 1 argv)
+        "examples/launcher.real")))
+
+
+; --------------------------------------------------------------- host shims
+
+(define (engine-current-project)
+  runtime-native-project)
+
+(define (launch-project path)
+  (let ((result (rsfrg-eval-file-result path)))
+    (if (nth 0 result)
+        #t
+        (begin
+          (print "RUNTIME-NATIVE-LAUNCH-ERR")
+          (print (nth 1 result))
+          #f))))
+
+(define (engine-load-file path)
+  (let ((result (rsfrg-eval-file-result path)))
+    (if (nth 0 result)
+        #t
+        #f)))
+
+(define (engine-world-project-entries) nil)
+(define (engine-world-project-entries-in directories) nil)
+(define (engine-user-config-path name) name)
+(define (engine-cache-path key) key)
+(define (engine-source-stamp paths) "")
+
+(define (input-events) nil)
+(define (request-quit) #t)
+(define (key-pressed? key) #f)
+(define (key-held? key) #f)
+(define (mouse-button-pressed? button) #f)
+(define (mouse-button-released? button) #f)
+(define (mouse-button-held? button) #f)
+(define (mouse-wheel-y) 0)
+(define (display-size) (list 1280 720))
+(define (display-mouse-pos) (list 0 0))
+
+; Compiled-world runtime hooks are absent in this interpreted headless seed.
+(define (rvm-world-active?) #f)
+(define (rvm-world-has-label? name) #f)
+(define (rvm-world-stop) #t)
+
+; ------------------------------------------------------------------- launch
+
+(define (runtime-native-main)
+  (let ((loaded (rsfrg-eval-file-result "arbiter/real/runtime.real")))
+    (if (not (nth 0 loaded))
+        (begin
+          (print "RUNTIME-NATIVE-LOAD-ERR")
+          (print (nth 1 loaded))
+          (exit 1))
+        (let ((booted (rsfrg-eval-call-result 'runtime-bootstrap nil)))
+          (if (not (nth 0 booted))
+              (begin
+                (print "RUNTIME-NATIVE-BOOT-ERR")
+                (print (nth 1 booted))
+                (exit 1))
+              (if (not (nth 1 booted))
+                  (begin
+                    (print "RUNTIME-NATIVE-BOOT-FAIL")
+                    (exit 1))
+                  (let ((updated (rsfrg-eval-call-result 'engine-update nil)))
+                    (if (not (nth 0 updated))
+                        (begin
+                          (print "RUNTIME-NATIVE-UPDATE-ERR")
+                          (print (nth 1 updated))
+                          (exit 1))
+                        #t))))))))
+
+(runtime-native-main)

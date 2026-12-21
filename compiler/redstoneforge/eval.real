@@ -396,7 +396,18 @@
       (equal? name 'string-utf8-first-char)
       (equal? name 'string-utf8-take)
       (equal? name 'string-utf8-drop)
+      (equal? name 'string-utf8-rest)
+      (equal? name 'string-utf8-pop)
+      (equal? name 'string-utf8-codepoints)
       (equal? name 'random-u32)
+      (equal? name 'callable?)
+      (equal? name 'entity-create) (equal? name 'entity-get)
+      (equal? name 'entity-set) (equal? name 'read-data-file)
+      (equal? name 'load-file)
+      (equal? name 'file-read) (equal? name 'file-exists?)
+      (equal? name 'string-byte-slice) (equal? name 'gensym)
+      (equal? name 'write-data) (equal? name 'special-forms)
+      (equal? name 'special-form-info)
       (equal? name 'error)))
 
 (define (rsfrg-eval-call-builtin name args)
@@ -532,6 +543,15 @@
      (rsfrg-eval-expect-count args 2 name)
      (string-utf8-drop (rsfrg-eval-expect-string (car args) name)
        (rsfrg-eval-expect-index (nth 1 args) name)))
+    ((equal? name 'string-utf8-rest)
+     (rsfrg-eval-expect-count args 1 name)
+     (string-utf8-rest (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'string-utf8-pop)
+     (rsfrg-eval-expect-count args 1 name)
+     (string-utf8-pop (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'string-utf8-codepoints)
+     (rsfrg-eval-expect-count args 1 name)
+     (string-utf8-codepoints (rsfrg-eval-expect-string (car args) name)))
     ((equal? name 'random-u32)
      (rsfrg-eval-expect-count args 0 name)
      (random-u32))
@@ -553,6 +573,57 @@
     ((equal? name 'sqrt)
      (rsfrg-eval-expect-count args 1 name)
      (sqrt (rsfrg-eval-expect-number (car args) name)))
+    ((equal? name 'callable?)
+     (rsfrg-eval-expect-count args 1 name)
+     (or (rsfrg-eval-closure? (car args))
+         (callable? (car args))))
+    ((equal? name 'entity-create)
+     (rsfrg-eval-expect-count args 1 name)
+     (entity-create (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'entity-get)
+     (rsfrg-eval-expect-count args 2 name)
+     (entity-get (car args) (nth 1 args)))
+    ((equal? name 'entity-set)
+     (rsfrg-eval-expect-count args 3 name)
+     (entity-set (car args) (nth 1 args) (nth 2 args)))
+    ((equal? name 'read-data-file)
+     (rsfrg-eval-expect-count args 1 name)
+     (read-data-file (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'load-file)
+     (rsfrg-eval-expect-count args 1 name)
+     (let ((loaded (rsfrg-eval-file-result
+                     (rsfrg-eval-expect-string (car args) name))))
+       (if (nth 0 loaded)
+           #t
+           (rsfrg-eval-fail (rsfrg-eval-result-message loaded)))))
+    ((equal? name 'file-read)
+     (rsfrg-eval-expect-count args 1 name)
+     (file-read (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'file-exists?)
+     (rsfrg-eval-expect-count args 1 name)
+     (file-exists? (rsfrg-eval-expect-string (car args) name)))
+    ((equal? name 'string-byte-slice)
+     (rsfrg-eval-expect-count args 3 name)
+     (string-byte-slice (rsfrg-eval-expect-string (car args) name)
+       (rsfrg-eval-expect-index (nth 1 args) name)
+       (rsfrg-eval-expect-index (nth 2 args) name)))
+    ((equal? name 'gensym)
+     (if (null? args)
+         (gensym)
+         (if (null? (cdr args))
+             (gensym (rsfrg-eval-expect-string (car args) name))
+             (rsfrg-eval-fail "wrong argument count for gensym"))))
+    ((equal? name 'write-data)
+     (rsfrg-eval-expect-count args 1 name)
+     (write-data (car args)))
+    ((equal? name 'special-forms)
+     (rsfrg-eval-expect-count args 0 name)
+     (list 'quote 'quasiquote 'lambda 'if 'begin 'define
+           'define-persistent 'set! 'let 'let* 'letrec 'letrec*
+           'cond 'and 'or 'when 'unless))
+    ((equal? name 'special-form-info)
+     (rsfrg-eval-expect-count args 1 name)
+     nil)
     ((equal? name 'error)
      (rsfrg-eval-expect-count args 1 name)
      (if (string? (car args))
@@ -918,6 +989,34 @@
           (set! rsfrg-eval-stage nil)
           (list #f (nth 1 caught))))))
 
+; Procedural macro definitions (defmacro/define-macro) are not expanded by
+; the rsfrg expander yet. Legacy engine libraries still define macros alongside
+; ordinary functions; for the headless runtime bootstrap, skip those definitions
+; so files that do not call those macros can load. Macro calls still fail as
+; unbound functions until procedural macros are implemented.
+(define (rsfrg-eval-procedural-macro-def? node)
+  (if (rsfrg-node-list? node)
+      (let ((data (rsfrg-node-data node)))
+        (if (and (pair? (car data)) (null? (cdr data)))
+            (let* ((items (car data))
+                   (head (car items)))
+              (and (rsfrg-node-atom? head)
+                   (symbol? (rsfrg-node-data head))
+                   (let ((name (rsfrg-node-data head)))
+                     (or (equal? name 'defmacro)
+                         (equal? name 'define-macro)))))
+            #f))
+      #f))
+
+(define (rsfrg-eval-filter-macro-defs nodes)
+  (cond
+    ((null? nodes) nil)
+    ((rsfrg-eval-procedural-macro-def? (car nodes))
+     (rsfrg-eval-filter-macro-defs (cdr nodes)))
+    (else
+     (cons (car nodes)
+           (rsfrg-eval-filter-macro-defs (cdr nodes))))))
+
 ; ------------------------------------------------------------- public API
 
 (define (rsfrg-eval-nodes-to-data nodes)
@@ -945,7 +1044,8 @@
 (define (rsfrg-eval-file-result path)
   (let ((loaded (rsfrg-load-source-result path)))
     (if (nth 0 loaded)
-        (let ((expanded (rsfrg-expand-syntax-list-result (nth 1 loaded) path)))
+        (let ((expanded (rsfrg-expand-syntax-list-result
+                          (rsfrg-eval-filter-macro-defs (nth 1 loaded)) path)))
           (if (nth 0 expanded)
               (rsfrg-eval-settle
                 (rsfrg-eval-run-forms
@@ -960,3 +1060,20 @@
 
 (define (rsfrg-latch-reload-file path)
   (rsfrg-eval-file-result path))
+
+; Call a latched/global REAL closure from native bootstrap code without opening
+; an outer top-level transaction. Nested load-file calls can then commit their
+; own project definitions normally.
+(define (rsfrg-eval-call-result name args)
+  (let ((caught
+          (catch-result 'rsfrg-eval-error
+            (lambda ()
+              (let ((cell (rsfrg-eval-lookup-cell nil name)))
+                (if (not cell)
+                    (rsfrg-eval-fail
+                      (string-append "unbound global: "
+                                     (rsfrg-eval-symbol-name name)))
+                    (rsfrg-eval-apply-value (rsfrg-eval-cell-ref cell) args)))))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (list #f (rsfrg-eval-result-message (nth 1 caught))))))

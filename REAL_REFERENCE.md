@@ -719,6 +719,15 @@ Load only what a project uses:
 - `examples/lib/bnumber.real`: bounded numbers in -1..+1 and Storytron/SWAT
   Blend helpers (`bn-clamp`, `bn-blend`, `bn-move`, `bn-sum`, `bn-diff`,
   `bn-decay`, `bn-positive`, `bn-band`).
+- `arbiter/real/runtime.real` is the REAL-owned bootstrap entry: reads
+  `examples/config/engine.real`, loads keybindings, global commands and
+  `red_fountain_pull.real`, then provides `(runtime-bootstrap)` (calls
+  `engine-start`) and `(runtime-bootstrap-update)`. The C host runs it with
+  `--real-runtime`; `arbiter/real/runtime_native.real` compiles through Red
+  Stone Forge/eval.real into the headless `bin/real-runtime-native` seed,
+  which evaluates the same module through the REAL evaluator without the C
+  interpreter. Its host shims are intentionally minimal and headless; full
+  window/input/render/VM host equivalence remains future work.
 - `examples/lib/redstone_cli.real` provides the in-window Red Stone Forge CLI
   used by F1 → **Red Stone Forge**. It lazily loads the rsfrg compiler modules
   and builds an inverse-parser grammar over discovered `.real` sources,

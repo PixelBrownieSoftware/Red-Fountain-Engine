@@ -243,6 +243,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
     else()
         add_custom_target(redstone DEPENDS "${REDSTONE_BIN}")
     endif()
+    set(REAL_RUNTIME_NATIVE_BIN "${CMAKE_BINARY_DIR}/bin/real-runtime-native")
+    add_custom_command(
+        OUTPUT "${REAL_RUNTIME_NATIVE_BIN}"
+        COMMAND "${REDSTONE_BIN}" --elf
+                "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_native.real"
+                "${REAL_RUNTIME_NATIVE_BIN}"
+        COMMAND chmod +x "${REAL_RUNTIME_NATIVE_BIN}"
+        DEPENDS "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_native.real"
+                "${CMAKE_SOURCE_DIR}/arbiter/real/runtime.real"
+                "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/eval.real"
+                "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/expand.real"
+                "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/macro.real"
+                "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/reader.real"
+                "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/load.real"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Building REAL native runtime seed (${REAL_RUNTIME_NATIVE_BIN})"
+        VERBATIM)
+    if(REDEN_PLATFORM_BACKEND STREQUAL "HEADLESS")
+        add_custom_target(real-runtime-native ALL DEPENDS "${REAL_RUNTIME_NATIVE_BIN}")
+    else()
+        add_custom_target(real-runtime-native DEPENDS "${REAL_RUNTIME_NATIVE_BIN}")
+    endif()
+    add_dependencies(real-runtime-native redstone)
     add_custom_target(redstone-test
         COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_cli_test.sh" "${REDSTONE_BIN}"
         DEPENDS redstone
@@ -394,6 +417,26 @@ reden_add_real_test(LauncherWorldWorkbenchTest tests/launcher_world_workbench_te
 set_tests_properties(LauncherWorldWorkbenchTest PROPERTIES
     ENVIRONMENT "REDEN_WORLDS_DIR=${CMAKE_SOURCE_DIR}/tests/fixtures;REDEN_CONFIG_DIR=${CMAKE_BINARY_DIR}/test-config-launcher"
     TIMEOUT 60)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
+    add_test(NAME RuntimeBootstrapRealTest
+        COMMAND game --headless --ticks 1 --real-runtime tests/runtime_bootstrap_test.real)
+    set_tests_properties(RuntimeBootstrapRealTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60
+        PASS_REGULAR_EXPRESSION "RUNTIME-BOOTSTRAP-PARITY-OK")
+    if(REDEN_PLATFORM_BACKEND STREQUAL "HEADLESS")
+        add_test(NAME RuntimeBootstrapNativeTest
+            COMMAND "${REAL_RUNTIME_NATIVE_BIN}" tests/runtime_bootstrap_test.real)
+        set_tests_properties(RuntimeBootstrapNativeTest PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60
+            PASS_REGULAR_EXPRESSION "RUNTIME-BOOTSTRAP-PARITY-OK")
+        add_test(NAME RuntimeBootstrapParityTest
+            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_bootstrap_parity_test.sh"
+                    "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
+                    tests/runtime_bootstrap_test.real)
+        set_tests_properties(RuntimeBootstrapParityTest PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+    endif()
+endif()
 if(NOT CMAKE_CROSSCOMPILING)
     add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)
     set_tests_properties(RealSelfHostTest PROPERTIES
