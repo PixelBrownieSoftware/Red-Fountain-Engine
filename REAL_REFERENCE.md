@@ -733,10 +733,11 @@ Load only what a project uses:
   evaluator now also implements isolated `engine-run-project-test` execution,
   source form/span helpers for error diagnostics, and F1 source-viewer line
   reads, plus top-level procedural macros (`defmacro`/`define-macro`) with
-  `&rest`/`&optional`/destructuring parameters, `macroexpand` and `eval`.
-  Local lexical macro definitions, nested quasiquote, multiple values, modules
-  and TCO remain to port; the native compiler's compile-time expander still
-  rejects procedural macro definitions.
+  `&rest`/`&optional`/destructuring parameters, `macroexpand`, `eval`, nested
+  quasiquote and multiple values (`values`/`call-with-values`, including
+  `let-values`). Local lexical macro definitions, modules and TCO remain to
+  port; the native compiler's compile-time expander still rejects procedural
+  macro definitions.
 - `examples/lib/redstone_cli.real` provides the in-window Red Stone Forge CLI
   used by F1 → **Red Stone Forge**. It lazily loads the rsfrg compiler modules
   and builds an inverse-parser grammar over discovered `.real` sources,

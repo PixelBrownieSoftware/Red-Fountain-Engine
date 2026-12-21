@@ -33,10 +33,11 @@
       error node/span diagnostics (`source-forms`/`source-spans`), and F1 source
       viewer coverage.
 - [x] Runtime evaluator procedural macro support (`defmacro`/`define-macro`),
-      `&rest`/`&optional`/destructuring parameters, `macroexpand`, `eval`, and
+      `&rest`/`&optional`/destructuring parameters, `macroexpand`, `eval`,
+      nested quasiquote, multiple values/`call-with-values`/`let-values`, and
       REAL macro/language parity tests against the C oracle. (Local lexical
-      macros, nested quasiquote, multiple values, modules, TCO, and native
-      compiler compile-time procedural macros remain.)
+      macros, modules, TCO, and native compiler compile-time procedural macros
+      remain.)
 - [ ] Grow the REAL runtime host shims/evaluator into full interpreter/VM,
       reload, compiled-project bridge and windowed host equivalents; then
       freeze/archive the C interpreter as legacy.

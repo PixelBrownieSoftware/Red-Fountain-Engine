@@ -121,19 +121,35 @@
              nil)))
       (else nil))))
 
+(define (rsfrg-expand-qq-list-form symbol inner source)
+  (rsfrg-expand-call 'list
+    (list (rsfrg-expand-call 'quote
+            (list (rsfrg-expand-atom symbol source))
+            source)
+          inner)
+    source))
+
 (define (rsfrg-expand-qq node depth file)
   (let ((kind (rsfrg-node-kind node)))
     (cond
       ((equal? kind 'quasiquote)
-       (rsfrg-expand-fail "nested quasiquote is not supported yet" node file))
+       (rsfrg-expand-qq-list-form 'quasiquote
+         (rsfrg-expand-qq (rsfrg-node-data node) (+ depth 1) file)
+         node))
       ((equal? kind 'unquote)
        (if (= depth 1)
            (rsfrg-node-data node)
-           (rsfrg-expand-fail "nested unquote is not supported yet" node file)))
+           (rsfrg-expand-qq-list-form 'unquote
+             (rsfrg-expand-qq (rsfrg-node-data node) (- depth 1) file)
+             node)))
       ((equal? kind 'unquote-splicing)
-       (rsfrg-expand-fail "unquote-splicing outside quasiquote list" node file))
+       (if (= depth 1)
+           (rsfrg-expand-fail "unquote-splicing outside quasiquote list" node file)
+           (rsfrg-expand-qq-list-form 'unquote-splicing
+             (rsfrg-expand-qq (rsfrg-node-data node) (- depth 1) file)
+             node)))
       ((equal? kind 'list)
-       (rsfrg-expand-qq-list node file))
+       (rsfrg-expand-qq-list node depth file))
       ((equal? kind 'atom)
        (rsfrg-expand-call 'quote (list node) node))
       ((equal? kind 'quote)
@@ -141,22 +157,41 @@
       (else
        (rsfrg-expand-fail "unsupported quasiquote node" node file)))))
 
-(define (rsfrg-expand-qq-collect-items items source file)
-  ; Return a list of (splicing? . node) entries in order.
+(define (rsfrg-expand-qq-collect-items items depth source file)
+  ; Return a list of (splicing? . code-node) entries in order.
   (if (null? items)
       nil
       (let ((item (car items)))
         (let ((unquote (rsfrg-expand-unquote-node item)))
           (cond
             ((and unquote (equal? (car unquote) 'unquote))
-             (cons (list #f (nth 1 unquote))
-                   (rsfrg-expand-qq-collect-items (cdr items) source file)))
+             (if (= depth 1)
+                 (cons (list #f (nth 1 unquote))
+                       (rsfrg-expand-qq-collect-items
+                         (cdr items) depth source file))
+                 (cons (list #f
+                             (rsfrg-expand-qq-list-form 'unquote
+                               (rsfrg-expand-qq (nth 1 unquote)
+                                 (- depth 1) file)
+                               item))
+                       (rsfrg-expand-qq-collect-items
+                         (cdr items) depth source file))))
             ((and unquote (equal? (car unquote) 'unquote-splicing))
-             (cons (list #t (nth 1 unquote))
-                   (rsfrg-expand-qq-collect-items (cdr items) source file)))
+             (if (= depth 1)
+                 (cons (list #t (nth 1 unquote))
+                       (rsfrg-expand-qq-collect-items
+                         (cdr items) depth source file))
+                 (cons (list #f
+                             (rsfrg-expand-qq-list-form 'unquote-splicing
+                               (rsfrg-expand-qq (nth 1 unquote)
+                                 (- depth 1) file)
+                               item))
+                       (rsfrg-expand-qq-collect-items
+                         (cdr items) depth source file))))
             (else
-             (cons (list #f (rsfrg-expand-qq item 1 file))
-                   (rsfrg-expand-qq-collect-items (cdr items) source file))))))))
+             (cons (list #f (rsfrg-expand-qq item depth file))
+                   (rsfrg-expand-qq-collect-items
+                     (cdr items) depth source file))))))))
 
 (define (rsfrg-expand-qq-build entries tail source)
   (if (null? entries)
@@ -172,15 +207,15 @@
                     (rsfrg-expand-qq-build (cdr entries) tail source))
               source)))))
 
-(define (rsfrg-expand-qq-list node file)
+(define (rsfrg-expand-qq-list node depth file)
   (let ((items (rsfrg-expand-list-items node file))
         (data (rsfrg-node-data node)))
     (let* ((tail-node (cdr data))
            (tail-expr
              (if (null? tail-node)
                  (rsfrg-expand-atom nil node)
-                 (rsfrg-expand-qq tail-node 1 file)))
-           (entries (rsfrg-expand-qq-collect-items items node file)))
+                 (rsfrg-expand-qq tail-node depth file)))
+           (entries (rsfrg-expand-qq-collect-items items depth node file)))
       (rsfrg-expand-qq-build entries tail-expr node))))
 
 ; ------------------------------------------------------------- derived forms

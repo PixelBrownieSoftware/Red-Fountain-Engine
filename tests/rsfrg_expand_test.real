@@ -145,11 +145,16 @@
 (rsfrg-expand-check (equal? (nth 2 unquote-error) "expand")
                  "unquote error kind mismatch")
 
-(define nested-qq-error (rsfrg-expand-result "``x"))
-(rsfrg-expand-check (not (nth 0 nested-qq-error))
-                 "nested quasiquote was accepted")
-(rsfrg-expand-check (equal? (nth 2 nested-qq-error) "expand")
-                 "nested quasiquote error kind mismatch")
+(define nested-qq-result (rsfrg-expand-result "``x"))
+(rsfrg-expand-check (nth 0 nested-qq-result)
+                 "nested quasiquote was rejected")
+(define nested-qq-call
+  (rsfrg->datum (car (nth 1 nested-qq-result))))
+(rsfrg-expand-check (and (pair? nested-qq-call)
+                      (equal? (car nested-qq-call) 'list)
+                      (equal? (nth 1 nested-qq-call)
+                              '(quote quasiquote)))
+                 "nested quasiquote expansion mismatch")
 
 (define named-expand-error
   (rsfrg-expand-result-named "(let ((x)) x)" "bad.real"))

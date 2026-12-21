@@ -77,4 +77,16 @@
     "bootstrap when macro failed")
   (runtime-macro-check (= (unless #f 5) 5)
     "bootstrap unless macro failed")
+  (runtime-macro-check
+    (equal? `(a `(b ,(+ 1 2))) '(a (quasiquote (b (unquote (+ 1 2))))))
+    "nested quasiquote failed")
+  (runtime-macro-check
+    (= (call-with-values (lambda () (values 2 3)) +) 5)
+    "call-with-values failed")
+  (runtime-macro-check
+    (= (let-values (((a b) (values 3 4))
+                    ((c) (values 5)))
+         (+ a b c))
+       12)
+    "let-values macro failed")
   (print "REAL-MACRO-PARITY-OK"))

@@ -573,6 +573,7 @@
       (equal? name 'source-forms) (equal? name 'source-spans)
       (equal? name 'engine-run-project-test)
       (equal? name 'macroexpand) (equal? name 'eval)
+      (equal? name 'values) (equal? name 'call-with-values)
       (equal? name 'error)))
 
 (define (rsfrg-eval-call-builtin name args)
@@ -837,6 +838,19 @@
     ((equal? name 'eval)
      (rsfrg-eval-expect-count args 1 name)
      (rsfrg-eval-expr (car args) nil))
+    ((equal? name 'values)
+     (if (and (pair? args) (null? (cdr args)))
+         (car args)
+         (cons 'rsfrg-multiple-values args)))
+    ((equal? name 'call-with-values)
+     (rsfrg-eval-expect-count args 2 name)
+     (let ((produced (rsfrg-eval-apply-value (car args) nil)))
+       (let ((consumer-args
+               (if (and (pair? produced)
+                        (equal? (car produced) 'rsfrg-multiple-values))
+                   (cdr produced)
+                   (list produced))))
+         (rsfrg-eval-apply-value (nth 1 args) consumer-args))))
     ((equal? name 'source-forms)
      (rsfrg-eval-expect-count args 1 name)
      (let ((read (rsfrg-r-read-all-result
