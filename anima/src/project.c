@@ -334,6 +334,28 @@ static int world_entry_compare(const void *left, const void *right) {
     return by_title ? by_title : strcmp(a->id, b->id);
 }
 
+static lisp_value *world_entries_result(WorldEntry *entries, size_t count) {
+    if (count > 1) qsort(entries, count, sizeof(WorldEntry), world_entry_compare);
+    lisp_gc_pause();
+    lisp_value *result = lisp_nil();
+    lisp_value *tail = NULL;
+    for (size_t i = 0; i < count; i++) {
+        lisp_value *id = lisp_string(entries[i].id);
+        lisp_value *title = lisp_string(entries[i].title);
+        lisp_value *manifest = lisp_string(entries[i].manifest);
+        lisp_value *item = lisp_cons(id, lisp_cons(title, lisp_cons(manifest, lisp_nil())));
+        lisp_value *cell = lisp_cons(item, lisp_nil());
+        lisp_release(&id); lisp_release(&title); lisp_release(&manifest);
+        lisp_release(&item);
+        if (tail) tail->data.cons.cdr = cell;
+        else result = cell;
+        tail = cell;
+    }
+    lisp_gc_resume();
+    free(entries);
+    return result;
+}
+
 static lisp_value *builtin_world_project_entries(lisp_env *env, lisp_value *args) {
     (void)env;
     if (args->type != LISP_NIL) {
@@ -363,25 +385,41 @@ static lisp_value *builtin_world_project_entries(lisp_env *env, lisp_value *args
         if (!*end) break;
         start = end + 1;
     }
-    if (count > 1) qsort(entries, count, sizeof(WorldEntry), world_entry_compare);
-    lisp_gc_pause();
-    lisp_value *result = lisp_nil();
-    lisp_value *tail = NULL;
-    for (size_t i = 0; i < count; i++) {
-        lisp_value *id = lisp_string(entries[i].id);
-        lisp_value *title = lisp_string(entries[i].title);
-        lisp_value *manifest = lisp_string(entries[i].manifest);
-        lisp_value *item = lisp_cons(id, lisp_cons(title, lisp_cons(manifest, lisp_nil())));
-        lisp_value *cell = lisp_cons(item, lisp_nil());
-        lisp_release(&id); lisp_release(&title); lisp_release(&manifest);
-        lisp_release(&item);
-        if (tail) tail->data.cons.cdr = cell;
-        else result = cell;
-        tail = cell;
+    return world_entries_result(entries, count);
+}
+
+static lisp_value *builtin_world_project_entries_in(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL) {
+        lisp_transaction_error("engine-world-project-entries-in expects one directory list");
+        return lisp_nil();
     }
-    lisp_gc_resume();
-    free(entries);
-    return result;
+    lisp_value *roots = args->data.cons.car;
+    WorldEntry *entries = NULL;
+    size_t count = 0, capacity = 0;
+    if (roots->type == LISP_STRING) {
+        scan_world_root(roots->data.string, &entries, &count, &capacity);
+        return world_entries_result(entries, count);
+    }
+    lisp_value *cursor = roots;
+    while (cursor->type == LISP_CONS) {
+        lisp_value *item = cursor->data.cons.car;
+        if (item->type != LISP_STRING) {
+            free(entries);
+            lisp_transaction_error(
+                "engine-world-project-entries-in expects directory strings");
+            return lisp_nil();
+        }
+        scan_world_root(item->data.string, &entries, &count, &capacity);
+        cursor = cursor->data.cons.cdr;
+    }
+    if (cursor->type != LISP_NIL) {
+        free(entries);
+        lisp_transaction_error(
+            "engine-world-project-entries-in expects a proper directory list");
+        return lisp_nil();
+    }
+    return world_entries_result(entries, count);
 }
 
 static lisp_value *builtin_project_file(lisp_env *env, lisp_value *args) {
@@ -583,6 +621,9 @@ void project_bindings_register(lisp_env *env) {
     lisp_env_define(env, "engine-world-project-entries",
                     lisp_builtin(builtin_world_project_entries,
                                  "engine-world-project-entries"));
+    lisp_env_define(env, "engine-world-project-entries-in",
+                    lisp_builtin(builtin_world_project_entries_in,
+                                 "engine-world-project-entries-in"));
     lisp_env_define(env, "engine-run-project-test",
                     lisp_builtin(builtin_run_project_test,
                                  "engine-run-project-test"));

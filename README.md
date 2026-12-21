@@ -468,9 +468,13 @@ is still growing.
 
 ## Worlds and manifests
 
-External worlds are discovered through the `REDEN_WORLDS_DIR` environment
-variable, a colon-separated list on Linux/macOS (`;` on Windows). Each world
-is a folder containing `manifest.real`:
+External worlds are discovered from the launcher's **Worlds folder** setting.
+Press **F3** or click the folder bar in the RFW workbench to change it; the
+chosen folder is saved per user as `worlds.real` in the platform config folder
+(`REDEN_CONFIG_DIR` overrides that folder for portable/test runs). If no
+folder has been saved yet, the launcher falls back to the `REDEN_WORLDS_DIR`
+environment variable, a colon-separated list on Linux/macOS (`;` on Windows).
+Each world is a folder containing `manifest.real`:
 
 ```lisp
 (project
@@ -488,14 +492,14 @@ is a folder containing `manifest.real`:
   `(load-file "arbiter/real/ui.real")`.
 - Project-local data and assets resolve relative to the project folder:
   `(project-file "areas.real")`, `(project-file "assets/hero.png")`.
-- Launch a world from the launcher after setting `REDEN_WORLDS_DIR`, or run
-  `./build/linux-debug/game --project /path/to/world` (a directory or
-  `manifest.real` path). The default launcher lists discovered RFW worlds
-  (`World Workbench`), with declarative inverse-parser actions to Open/Launch
-  the selected world, run a headless test (with inline pass/fail and error
-  source-node/span reporting), or open a passive `.real` data editor for
-  sections such as themes/links/zones. Press F2 to switch to built-in engine
-  examples; F1 keeps the global command overlay.
+- Launch a world from the launcher after choosing its parent folder with
+  **F3/click**, or run `./build/linux-debug/game --project /path/to/world` (a
+  directory or `manifest.real` path). The default launcher lists discovered
+  RFW worlds (`World Workbench`), with declarative inverse-parser actions to
+  Open/Launch the selected world, run a headless test (with inline pass/fail
+  and error source-node/span reporting), or open a passive `.real` data editor
+  for sections such as themes/links/zones. Press F2 to switch to built-in
+  engine examples; F1 keeps the global command overlay.
 - Tests discovered under a world's `tests/*.real` are selectable in the
   launcher and run through the same project/test semantics as the CLI. The
   CLI remains the automation interface:

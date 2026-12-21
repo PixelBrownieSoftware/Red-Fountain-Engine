@@ -33,8 +33,10 @@ its libraries; uploading this document does not provide the runtime.
   renderer; avoid drawing functions there. Use focused REAL headless checks
   and engine smoke tests.
 - Start external worlds with `--project /path/to/world` (a folder containing
-  `manifest.real`) or through the launcher after setting `REDEN_WORLDS_DIR`.
-  The launcher world workbench discovers worlds, offers inverse-parser
+  `manifest.real`) or through the launcher after choosing a Worlds folder with
+  F3/click (persisted per user; `REDEN_WORLDS_DIR` is the fallback when no
+  folder has been saved). The launcher world workbench discovers worlds,
+  offers inverse-parser
   `(id label predicate handler)` actions for launching, running discovered
   `tests/*.real` headlessly with inline pass/fail + error node/span reporting,
   and opening passive `.real` data files in the structural editor
@@ -349,6 +351,11 @@ interpreter-global functions.
   `project-file`, manifest-rooted top-level `load-file`, entities,
   `entity-create`/`entity-get`/`entity-set`, `for-each`, UTF-8
   length/first/take/drop, and deterministic `random-u32` (seed 1 LCG).
+  Host helpers also include `(engine-world-project-entries)` (scan the
+  `REDEN_WORLDS_DIR` roots), `(engine-world-project-entries-in directories)`
+  (scan an explicit directory or list of directories), and
+  `(engine-user-config-path name [create-directory])` (platform user config
+  path; `REDEN_CONFIG_DIR` overrides the base).
 - Console primitives: `(console-write text)` writes raw text to stdout
   (without quotes or a newline) and flushes; it returns `#t`/`#f`.
   `(console-read-line)` or `(console-read-line prompt)` writes an optional raw
@@ -834,7 +841,8 @@ Focused engine checks, run from the engine root after building:
 ./build/linux-debug/game --headless --ticks 1 tests/real_language_test.real
 ./build/linux-debug/game --headless --ticks 1 tests/reality_test.real
 ./build/linux-debug/game --headless --ticks 1 tests/vessel_test.real --project tests/fixtures/vessel-world
-REDEN_WORLDS_DIR="$PWD/tests/fixtures" ./build/linux-debug/game --headless --ticks 1 tests/launcher_world_workbench_test.real
+REDEN_WORLDS_DIR="$PWD/tests/fixtures" REDEN_CONFIG_DIR="$PWD/build/test-config" \
+  ./build/linux-debug/game --headless --ticks 1 tests/launcher_world_workbench_test.real
 ctest --test-dir build/linux-debug --output-on-failure
 ```
 

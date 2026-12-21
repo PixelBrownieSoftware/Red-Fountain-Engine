@@ -360,7 +360,7 @@ endif()
 reden_add_real_test(EngineSourceViewerTest tests/engine_source_viewer_test.real)
 reden_add_real_test(LauncherWorldWorkbenchTest tests/launcher_world_workbench_test.real)
 set_tests_properties(LauncherWorldWorkbenchTest PROPERTIES
-    ENVIRONMENT "REDEN_WORLDS_DIR=${CMAKE_SOURCE_DIR}/tests/fixtures"
+    ENVIRONMENT "REDEN_WORLDS_DIR=${CMAKE_SOURCE_DIR}/tests/fixtures;REDEN_CONFIG_DIR=${CMAKE_BINARY_DIR}/test-config-launcher"
     TIMEOUT 60)
 add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)
 set_tests_properties(RealSelfHostTest PROPERTIES

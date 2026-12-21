@@ -125,14 +125,174 @@
                              (de-passive-data? (ww-join-path root name))))
                 names))))))
 
+; ------------------------------------------------------------ worlds folder
+
+(define ww-worlds-config-name "worlds.real")
+
+(define (ww-starts-with? text prefix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length prefix)))
+    (and (>= n m) (equal? (string-byte-take text m) prefix))))
+
+(define (ww-trim-left text)
+  (if (= (string-byte-length text) 0)
+      text
+      (let ((code (string-byte-code text 0)))
+        (if (or (= code 32) (= code 9) (= code 10) (= code 13))
+            (ww-trim-left (string-byte-drop text 1))
+            text))))
+
+(define (ww-trim text)
+  (let ((right (string-byte-length text)))
+    (ww-trim-right-loop text right)))
+
+(define (ww-trim-right-loop text index)
+  (if (<= index 0)
+      ""
+      (let ((code (string-byte-code text (- index 1))))
+        (if (or (= code 32) (= code 9) (= code 10) (= code 13))
+            (ww-trim-right-loop text (- index 1))
+            (ww-trim-left (string-byte-take text index))))))
+
+(define (ww-strip-quotes text)
+  (let ((n (string-byte-length text)))
+    (if (and (>= n 2)
+             (= (string-byte-code text 0) 34)
+             (= (string-byte-code text (- n 1)) 34))
+        (string-byte-take (string-byte-drop text 1) (- n 2))
+        text)))
+
+(define (ww-env-home)
+  (let ((home (getenv "HOME")))
+    (if (and (string? home) (> (string-byte-length home) 0))
+        home
+        (let ((profile (getenv "USERPROFILE")))
+          (if (and (string? profile) (> (string-byte-length profile) 0))
+              profile
+              nil)))))
+
+(define (ww-expand-home path)
+  (if (and (> (string-byte-length path) 0)
+           (= (string-byte-code path 0) 126))
+      (let ((home (ww-env-home)))
+        (if (and (string? home)
+                 (or (= (string-byte-length path) 1)
+                     (= (string-byte-code path 1) 47)
+                     (= (string-byte-code path 1) 92)))
+            (if (= (string-byte-length path) 1)
+                home
+                (string-append home (string-byte-drop path 1)))
+            path))
+      path))
+
+(define (ww-trim-trailing-separators path)
+  (if (<= (string-byte-length path) 1)
+      path
+      (let ((last (string-byte-code path (- (string-byte-length path) 1))))
+        (if (or (= last 47) (= last 92))
+            (let ((parent (string-byte-take path (- (string-byte-length path) 1))))
+              (if (and (= (string-byte-length parent) 2)
+                       (= (string-byte-code parent 1) 58))
+                  path
+                  (ww-trim-trailing-separators parent)))
+            path))))
+
+(define (ww-normalize-world-directory path)
+  (if (not (string? path))
+      ""
+      (ww-trim-trailing-separators
+        (ww-expand-home (ww-trim (ww-strip-quotes path))))))
+
+(define (ww-config-find-dir entries)
+  (if (not (pair? entries))
+      nil
+      (let ((entry (car entries)))
+        (if (and (pair? entry)
+                 (equal? (car entry) 'worlds-dir)
+                 (pair? (cdr entry))
+                 (string? (nth 1 entry)))
+            (ww-normalize-world-directory (nth 1 entry))
+            (ww-config-find-dir (cdr entries))))))
+
+(define (ww-configured-world-directory)
+  (let ((path (engine-user-config-path ww-worlds-config-name)))
+    (if (and (string? path) (file-exists? path))
+        (let ((parsed (try-eval (list 'read-data-file path))))
+          (if (and (nth 0 parsed) (pair? (nth 1 parsed)))
+              (let ((dir (ww-config-find-dir (nth 1 parsed))))
+                (if (and (string? dir) (> (string-byte-length dir) 0))
+                    dir
+                    nil))
+              nil))
+        nil)))
+
+(define (ww-env-world-directory)
+  (let ((value (getenv "REDEN_WORLDS_DIR")))
+    (if (string? value)
+        (ww-trim value)
+        "")))
+
+(define (ww-worlds-directory)
+  (let ((configured (ww-configured-world-directory)))
+    (if (and (string? configured) (> (string-byte-length configured) 0))
+        configured
+        (ww-env-world-directory))))
+
+(define (ww-worlds-directory-source)
+  (let ((configured (ww-configured-world-directory)))
+    (if (and (string? configured) (> (string-byte-length configured) 0))
+        "saved"
+        (if (> (string-byte-length (ww-env-world-directory)) 0)
+            "REDEN_WORLDS_DIR"
+            "not set"))))
+
+(define (ww-set-world-directory path)
+  (let ((normalized (ww-normalize-world-directory path)))
+    (if (= (string-byte-length normalized) 0)
+        (begin
+          (set! ww-last-status "Worlds folder path is empty")
+          #f)
+        (if (not (file-directory? normalized))
+            (begin
+              (set! ww-last-status
+                (string-append "Folder does not exist: " normalized))
+              #f)
+            (let ((config-path
+                    (engine-user-config-path ww-worlds-config-name #t)))
+              (if (not (string? config-path))
+                  (begin
+                    (set! ww-last-status "Could not locate the user config folder")
+                    #f)
+                  (let ((saved (file-write config-path
+                                  (string-append
+                                    (write-data
+                                      (list (list 'worlds-dir normalized)))
+                                    "\n"))))
+                    (if saved
+                        (begin
+                          (set! ww-last-status
+                            (string-append "Worlds folder changed to "
+                                           normalized))
+                          #t)
+                        (begin
+                          (set! ww-last-status
+                            "Could not save the worlds folder setting")
+                          #f)))))))))
+
 (define (ww-discover-worlds)
-  (map (lambda (entry)
-         (let* ((manifest (nth 2 entry))
-                (root (ww-manifest-root manifest)))
-           (list (nth 0 entry) (nth 1 entry) manifest root
-                 (ww-discover-tests root)
-                 (ww-discover-data-files root))))
-       (engine-world-project-entries)))
+  (let ((configured (ww-configured-world-directory)))
+    (let ((entries
+            (if (and (string? configured)
+                     (> (string-byte-length configured) 0))
+                (engine-world-project-entries-in (list configured))
+                (engine-world-project-entries))))
+      (map (lambda (entry)
+             (let* ((manifest (nth 2 entry))
+                    (root (ww-manifest-root manifest)))
+               (list (nth 0 entry) (nth 1 entry) manifest root
+                     (ww-discover-tests root)
+                     (ww-discover-data-files root))))
+           entries))))
 
 (define (ww-world-id world) (nth 0 world))
 (define (ww-world-title world) (nth 1 world))

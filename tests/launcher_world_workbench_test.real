@@ -38,6 +38,12 @@
 (define (draw-line x1 y1 x2 y2 r g b a thickness) #t)
 (define (draw-text text x y r g b a scale) #t)
 
+; Isolate the per-user worlds folder setting while testing.
+(let ((config-path (engine-user-config-path "worlds.real")))
+  (if (and (string? config-path) (file-exists? config-path))
+      (file-delete config-path)
+      nil))
+
 (load-file "examples/launcher.real")
 
 (define (update)
@@ -53,6 +59,51 @@
   (workbench-check
     (equal? (ww-default-test world) "tests/test.real")
     "default test should prefer tests/test.real")
+
+  ; Worlds folder can be changed in the launcher and persisted per user.
+  (workbench-check (null? (ww-configured-world-directory))
+                   "configured worlds folder should start empty")
+  (workbench-check (> (string-byte-length (ww-worlds-directory)) 0)
+                   "worlds folder should fall back to REDEN_WORLDS_DIR")
+  (workbench-check (not (ww-set-world-directory "tests/fixtures/does-not-exist"))
+                   "non-existent worlds folder was accepted")
+  (workbench-check (ww-set-world-directory "tests/fixtures")
+                   "valid worlds folder was not saved")
+  (workbench-check (equal? (ww-worlds-directory) "tests/fixtures")
+                   "saved worlds folder was not effective")
+  (workbench-check (equal? (ww-worlds-directory-source) "saved")
+                   "saved worlds folder source was wrong")
+  (workbench-check (not (null? (ww-discover-worlds)))
+                   "saved worlds folder did not discover worlds")
+  (workbench-check (ww-set-world-directory "tests/fixtures/vessel-world")
+                   "second worlds folder change failed")
+  (workbench-check (null? (ww-discover-worlds))
+                   "world list did not follow the changed worlds folder")
+  (workbench-check (ww-set-world-directory "tests/fixtures")
+                   "restoring fixture worlds folder failed")
+
+  ; Launcher folder editor: F3 opens, typing replaces selection, Enter saves,
+  ; Escape cancels.
+  (launcher-edit-worlds-folder)
+  (workbench-check (launcher-worlds-editing?) "folder edit did not start")
+  (render)
+  (on-key-pressed KEY-ESCAPE)
+  (workbench-check (not (launcher-worlds-editing?)) "folder edit did not cancel")
+  (on-key-pressed KEY-F3)
+  (workbench-check (launcher-worlds-editing?) "F3 did not open folder editor")
+  (edit-select (launcher-worlds-field) 0
+    (string-char-length (edit-text (launcher-worlds-field))))
+  (on-text-input "tests/fixtures/vessel-world")
+  (on-key-pressed KEY-ENTER)
+  (workbench-check (not (launcher-worlds-editing?))
+                   "folder editor did not close on Enter")
+  (workbench-check (equal? (ww-worlds-directory) "tests/fixtures/vessel-world")
+                   "folder editor did not save the typed folder")
+  (workbench-check (null? (launcher-worlds))
+                   "launcher did not refresh worlds after folder change")
+  (workbench-check (ww-set-world-directory "tests/fixtures")
+                   "could not restore fixture worlds folder after UI edit")
+  (launcher-refresh-worlds)
 
   ; Launcher list selection and declarative action records.
   (let ((world-index (workbench-index-of world worlds 0)))
@@ -211,4 +262,8 @@
   (render)
   (data-editor-close)
   (render)
+  (let ((config-path (engine-user-config-path "worlds.real")))
+    (if (and (string? config-path) (file-exists? config-path))
+        (file-delete config-path)
+        nil))
   (print "Launcher world workbench tests passed")))

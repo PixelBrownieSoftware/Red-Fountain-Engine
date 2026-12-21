@@ -1,5 +1,6 @@
 ; Built-in runnable engine examples plus external worlds discovered through
-; REDEN_WORLDS_DIR. Each world is a folder containing manifest.real.
+; the launcher's Worlds folder setting or REDEN_WORLDS_DIR. Each world is a
+; folder containing manifest.real.
 (define engine-example-project-files
   (list "examples/game/ui_showcase.real"
         "character-editor/main.real"

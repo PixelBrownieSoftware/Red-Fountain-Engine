@@ -893,6 +893,87 @@ static lisp_value *game_cache_path(lisp_env *env, lisp_value *args) {
     return lisp_string(path);
 }
 
+static bool game_safe_config_name(const char *name) {
+    if (!name || !*name || strlen(name) > 128) return false;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
+    for (const char *p = name; *p; p++) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+              (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' ||
+              *p == '.'))
+            return false;
+    }
+    return true;
+}
+
+static lisp_value *game_user_config_path(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (!args || args->type != LISP_CONS ||
+        args->data.cons.car->type != LISP_STRING) {
+        lisp_transaction_error("engine-user-config-path expects (name [create])");
+        return lisp_nil();
+    }
+    const char *name = args->data.cons.car->data.string;
+    if (!game_safe_config_name(name)) {
+        lisp_transaction_error("engine-user-config-path: invalid config file name");
+        return lisp_nil();
+    }
+    bool create_dir = false;
+    lisp_value *rest = args->data.cons.cdr;
+    if (rest->type == LISP_CONS) {
+        if (rest->data.cons.car->type != LISP_BOOL ||
+            rest->data.cons.cdr->type != LISP_NIL) {
+            lisp_transaction_error("engine-user-config-path: create flag must be a boolean");
+            return lisp_nil();
+        }
+        create_dir = rest->data.cons.car->data.boolean;
+    } else if (rest->type != LISP_NIL) {
+        lisp_transaction_error("engine-user-config-path expects (name [create])");
+        return lisp_nil();
+    }
+    char base[1536] = "";
+    const char *override = getenv("REDEN_CONFIG_DIR");
+    if (override && *override) {
+        snprintf(base, sizeof(base), "%s", override);
+    } else {
+#ifdef _WIN32
+        const char *appdata = getenv("APPDATA");
+        if (appdata && *appdata)
+            snprintf(base, sizeof(base), "%s/RedFountainEngine", appdata);
+        else {
+            const char *home = getenv("USERPROFILE");
+            if (home && *home)
+                snprintf(base, sizeof(base), "%s/.config/RedFountainEngine", home);
+        }
+#elif defined(__APPLE__)
+        const char *home = getenv("HOME");
+        if (home && *home)
+            snprintf(base, sizeof(base),
+                     "%s/Library/Application Support/RedFountainEngine", home);
+#else
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        if (xdg && *xdg)
+            snprintf(base, sizeof(base), "%s/RedFountainEngine", xdg);
+        else {
+            const char *home = getenv("HOME");
+            if (home && *home)
+                snprintf(base, sizeof(base), "%s/.config/RedFountainEngine", home);
+        }
+#endif
+    }
+    if (!base[0]) snprintf(base, sizeof(base), ".redenfountain-config");
+    if (create_dir && !game_ensure_directory(base)) {
+        lisp_transaction_error("engine-user-config-path: could not create config directory");
+        return lisp_nil();
+    }
+    char path[2048];
+    int written = snprintf(path, sizeof(path), "%s/%s", base, name);
+    if (written <= 0 || (size_t)written >= sizeof(path)) {
+        lisp_transaction_error("engine-user-config-path: config path is too long");
+        return lisp_nil();
+    }
+    return lisp_string(path);
+}
+
 static lisp_value *game_source_stamp(lisp_env *env, lisp_value *args) {
     (void)env;
     if (!args || args->type != LISP_CONS ||
@@ -1099,6 +1180,10 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     lisp_value *stamp_fn = lisp_builtin(game_source_stamp, "engine-source-stamp");
     lisp_env_define(ctx->game_env, "engine-source-stamp", stamp_fn);
     lisp_release(&stamp_fn);
+    lisp_value *config_path_fn =
+        lisp_builtin(game_user_config_path, "engine-user-config-path");
+    lisp_env_define(ctx->game_env, "engine-user-config-path", config_path_fn);
+    lisp_release(&config_path_fn);
     lisp_value *quit = lisp_builtin(request_quit, "request-quit");
     lisp_env_define(ctx->game_env, "request-quit", quit);
     lisp_release(&quit);
