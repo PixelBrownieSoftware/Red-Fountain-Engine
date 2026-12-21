@@ -96,6 +96,17 @@
       }
     },
     {
+      "name": "windows-wine",
+      "displayName": "Windows x64 via Wine/Win32 (Clang cross)",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/windows-wine",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/windows-wine.cmake",
+        "REDEN_PLATFORM_BACKEND": "WIN32"
+      }
+    },
+    {
       "name": "web",
       "displayName": "WebAssembly (Emscripten)",
       "generator": "Unix Makefiles",
@@ -138,6 +149,10 @@
     {
       "name": "windows-msvc",
       "configurePreset": "windows-msvc"
+    },
+    {
+      "name": "windows-wine",
+      "configurePreset": "windows-wine"
     },
     {
       "name": "web",

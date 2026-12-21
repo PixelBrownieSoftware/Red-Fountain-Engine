@@ -202,14 +202,29 @@ static bool performance_open(void) {
         performance_log.file = NULL;
         return false;
     }
+#ifdef _WIN32
+    FILETIME wall_ft;
+    GetSystemTimeAsFileTime(&wall_ft);
+    ULARGE_INTEGER wall_ticks;
+    wall_ticks.LowPart = wall_ft.dwLowDateTime;
+    wall_ticks.HighPart = wall_ft.dwHighDateTime;
+    uint64_t unix_100ns = wall_ticks.QuadPart - UINT64_C(116444736000000000);
+    intmax_t wall_sec = (intmax_t)(unix_100ns / UINT64_C(10000000));
+    long wall_nsec = (long)((unix_100ns % UINT64_C(10000000)) * 100);
+    unsigned long session_pid = (unsigned long)GetCurrentProcessId();
+#else
     struct timespec wall;
     if (timespec_get(&wall, TIME_UTC) != TIME_UTC) {
         fprintf(stderr, "[PROFILE] Cannot identify profiling session: %s\n", strerror(errno));
         performance_stop();
         return false;
     }
-    snprintf(performance_log.session, sizeof(performance_log.session), "%jd-%ld-%jd",
-             (intmax_t)wall.tv_sec, wall.tv_nsec, (intmax_t)getpid());
+    intmax_t wall_sec = (intmax_t)wall.tv_sec;
+    long wall_nsec = wall.tv_nsec;
+    unsigned long session_pid = (unsigned long)getpid();
+#endif
+    snprintf(performance_log.session, sizeof(performance_log.session), "%jd-%ld-%lu",
+             wall_sec, wall_nsec, session_pid);
     performance_log.sample_ns = performance_log.started_ns;
     lisp_gc_profile_enable(performance_now_ns);
     if (fprintf(performance_log.file, "phase=session version=2 session=%s\n",

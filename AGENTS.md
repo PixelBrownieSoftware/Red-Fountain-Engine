@@ -36,8 +36,11 @@ ctest --test-dir build/linux-debug --output-on-failure
 Other presets: `linux-release`, `linux-x11`, `linux-headless`, `macos-debug`,
 `macos-release`, `windows-msvc`, `web`. SDL3/SDL3_ttf are resolved with CMake
 FetchContent when not found locally. Platform/windowing backends are selected
-at configure time with `REDEN_PLATFORM_BACKEND=SDL` (default), `X11` or
-`HEADLESS`; `REDEN_WITH_SDL=OFF` maps to `HEADLESS`. Keep platform code behind
+at configure time with `REDEN_PLATFORM_BACKEND=SDL` (default), `X11`, `WIN32`
+or `HEADLESS`; `REDEN_WITH_SDL=OFF` maps to `HEADLESS`. The `windows-wine`
+preset cross-builds `build/windows-wine/game.exe` with Clang + lld and Wine's
+Win32 headers/import libraries (set `CLANG=/path/to/clang`; run with
+`WINEDEBUG=-all wine build/windows-wine/game.exe`). Keep platform code behind
 `PlatformDriver` and rendering behind `RenderDriver`; REAL must stay
 backend-agnostic. Keep cross-platform code portable; use
 small guarded platform helpers rather than POSIX-only assumptions.

@@ -47,7 +47,7 @@ x64). To use locally installed SDL instead of FetchContent, set
 time.
 
 Platform/windowing backends are pluggable at compile time:
-`REDEN_PLATFORM_BACKEND=SDL` (default), `X11` or `HEADLESS`. Only the selected
+`REDEN_PLATFORM_BACKEND=SDL` (default), `X11`, `WIN32` or `HEADLESS`. Only the selected
 backend is compiled; `linux-headless`/`linux-headless-release` use the headless
 backend without SDL. `REDEN_WITH_SDL=OFF` remains an alias for `HEADLESS`.
 `PlatformDriver` owns the window, event loop, neutral input translation,

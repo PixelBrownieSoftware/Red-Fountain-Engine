@@ -34,9 +34,9 @@ its libraries; uploading this document does not provide the runtime.
   and engine smoke tests.
 - Start external worlds with `--project /path/to/world` (a folder containing
   `manifest.real`) or through the launcher after choosing a Worlds folder with
-  F3/click (persisted per user; `REDEN_WORLDS_DIR` is the fallback when no
-  folder has been saved). The launcher world workbench discovers worlds,
-  offers inverse-parser
+  F3/click (opens the Load Worlds Folder browser tab; persisted per user;
+  `REDEN_WORLDS_DIR` is the fallback when no folder has been saved). The
+  launcher world workbench discovers worlds, offers inverse-parser
   `(id label predicate handler)` actions for launching, running discovered
   `tests/*.real` headlessly with inline pass/fail + error node/span reporting,
   and opening passive `.real` data files in the structural editor

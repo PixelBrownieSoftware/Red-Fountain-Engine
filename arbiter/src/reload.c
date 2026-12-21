@@ -13,12 +13,19 @@
 #endif
 
 static bool same_file_version(const struct stat *a, const struct stat *b) {
+#ifdef _WIN32
+    /* Wine/Windows _fstat64 and _stat64 do not agree on st_dev/st_ino. */
+    return a->st_size == b->st_size &&
+           REAL_STAT_MTIME(a).tv_sec == REAL_STAT_MTIME(b).tv_sec &&
+           REAL_STAT_CTIME(a).tv_sec == REAL_STAT_CTIME(b).tv_sec;
+#else
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
            a->st_size == b->st_size &&
            REAL_STAT_MTIME(a).tv_sec == REAL_STAT_MTIME(b).tv_sec &&
            REAL_STAT_MTIME(a).tv_nsec == REAL_STAT_MTIME(b).tv_nsec &&
            REAL_STAT_CTIME(a).tv_sec == REAL_STAT_CTIME(b).tv_sec &&
            REAL_STAT_CTIME(a).tv_nsec == REAL_STAT_CTIME(b).tv_nsec;
+#endif
 }
 
 char *lisp_read_file(const char *path) {

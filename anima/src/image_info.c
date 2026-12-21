@@ -24,12 +24,18 @@ static struct {
 } image_pixel_cache;
 
 static bool same_image_version(const struct stat *a, const struct stat *b) {
+#ifdef _WIN32
+    return a->st_size == b->st_size &&
+           REAL_STAT_MTIME(a).tv_sec == REAL_STAT_MTIME(b).tv_sec &&
+           REAL_STAT_CTIME(a).tv_sec == REAL_STAT_CTIME(b).tv_sec;
+#else
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
            a->st_size == b->st_size &&
            REAL_STAT_MTIME(a).tv_sec == REAL_STAT_MTIME(b).tv_sec &&
            REAL_STAT_MTIME(a).tv_nsec == REAL_STAT_MTIME(b).tv_nsec &&
            REAL_STAT_CTIME(a).tv_sec == REAL_STAT_CTIME(b).tv_sec &&
            REAL_STAT_CTIME(a).tv_nsec == REAL_STAT_CTIME(b).tv_nsec;
+#endif
 }
 
 static void clear_image_pixel_cache(void) {

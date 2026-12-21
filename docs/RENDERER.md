@@ -30,6 +30,9 @@ shaders would add massive complexity for no benefit. Keep it in mind for later
 | `anima/src/platform_driver.c` | Platform wrapper, compile-time backend dispatch |
 | `anima/src/platform_sdl.c` | SDL3 platform adapter: window, events, input, clipboard, services, attached renderer |
 | `anima/src/platform_x11.c` | Custom Linux/X11 platform backend (runtime-loaded libX11, no SDL/Xlib headers) |
+| `anima/src/platform_win32.c` | Native Win32 platform backend paired with the software renderer |
+| `anima/src/win32_entry.c` | Minimal PE entry point for the Clang/Wine Windows cross-build |
+| `cmake/toolchains/windows-wine.cmake` | Clang + lld + Wine headers/import-libs Windows toolchain |
 | `anima/src/platform_headless.c` | Headless/no-window platform backend |
 | `anima/include/render_driver.h` | Renderer-neutral command buffer, `RenderDevice`/`RenderDriver` API and adapters |
 | `anima/src/render_driver.c` | Command buffer, device dispatch, SDL3 adapter, software renderer and recording driver |
@@ -88,7 +91,8 @@ cmake --preset linux-debug                                  # SDL
 cmake -S . -B build/headless -DREDEN_PLATFORM_BACKEND=HEADLESS
 ```
 
-`REDEN_PLATFORM_BACKEND` accepts `SDL` (default), `X11` or `HEADLESS`. The
+`REDEN_PLATFORM_BACKEND` accepts `SDL` (default), `X11`, `WIN32` or
+`HEADLESS`. The
 legacy `REDEN_WITH_SDL=OFF` maps to `HEADLESS`. Only the selected platform
 adapter is compiled into Anima; headless and X11 builds do not include or link
 SDL. `PlatformDriver` owns window creation, event polling, neutral input
@@ -118,6 +122,11 @@ changing REAL.
   presenter execution, clip/transform pixels, clipboard, cursor, text-input
   mode, platform services and shutdown (skips cleanly if no X11 display is
   available).
+- `platform_win32.c` implements the same `PlatformDriver` contract with Win32
+  windows/messages, keyboard/mouse/wheel/Unicode text input, clipboard, cursor
+  shapes, `BCryptGenRandom`, `%APPDATA%` paths and `StretchDIBits` software
+  presentation. The `windows-wine` preset cross-compiles `game.exe` with
+  Clang + lld using Wine's Windows headers/import libraries, no MinGW needed.
 
 ### SDL3 adapter
 
