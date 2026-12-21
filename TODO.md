@@ -1,0 +1,76 @@
+# RedFountainEngine TODO and direction
+
+## Shrink the C host/interpreter
+
+- Move runtime behavior, UI/game policy, compilers, tools and tests into REAL
+  over time. The C host/interpreter is a bootstrap/runtime compatibility layer,
+  not the desired long-term home for engine logic.
+- Keep C limited to platform drivers, render drivers, OS/file/process
+  primitives, memory-safety boundaries and low-level bindings that REAL calls.
+- Prefer extending REAL modules, the REAL VM/compiler and Red Stone Forge over
+  adding policy to `anima/src` or `arbiter/src`.
+- Treat the C-hosted interpreter as a compatibility oracle and migration
+  scaffold: as REAL implementations mature, the C path should become smaller
+  and less required for normal apps.
+
+## Testing policy: REAL tests first, C as matchup
+
+- Future REAL language, runtime, compiler, UI and library tests should be
+  written in REAL and run on the REAL path (interpreted, RVVM bytecode, and
+  native Red Stone Forge backends where supported).
+- Use the C-hosted interpreter as a **differential oracle/matchup**, not as the
+  only or primary test implementation. Compare both outputs where practical.
+- Add new expectations to REAL test files (for example under `tests/*.real`)
+  and keep the C harness only to run/cross-check them or to test C-only
+  surfaces.
+- Reserve C tests for C platform/render drivers, OS bindings, memory safety and
+  host integration. Avoid new tests whose only purpose is asserting C-hosted
+  interpreter behavior without a REAL counterpart.
+- When fixing a REAL/compiler/runtime bug, add or extend a REAL regression test
+  first and use the C path as the reference matchup when available.
+
+## RISC-V path 2: native REAL backend TODO
+
+Path 1 (cross-build the headless C engine for `riscv64` and run under QEMU) is
+in place. The native compiler path still needs:
+
+- [ ] Add RISC-V target selection to Red Stone Forge (`--target riscv64` /
+      architecture dispatch) while keeping x86-64 as the default. Keep the
+      shared reader/expander/core/resolve/IR/optimize/closure pipeline
+      architecture-neutral.
+- [ ] Implement RV64 code generation from closure-converted IR and the
+      portable ABI: calling convention, stack frames, tagged values, closures,
+      tail calls, boxed floats and runtime-helper calls.
+- [ ] Port the freestanding native runtime helpers and Linux RISC-V syscall
+      layer (`ecall`, generic RISC-V syscall numbers, argv capture from the
+      initial stack, mmap heap/GC, file/string/list/entity/float builtins,
+      handler stack).
+- [ ] Implement a RISC-V assembler/encoder (`compiler/redstoneforge/riscv_asm.real`
+      or equivalent):
+  - [ ] RV64 32-bit instruction encoding for the subset emitted by the backend
+        and runtime (start without compressed RVC instructions).
+  - [ ] Register/ABI names and pseudo-instructions (`li`, `la`, `mv`, `call`,
+        `ret`, branches, loads/stores).
+  - [ ] Labels, local labels and directives (`.text`, `.data`, `.rodata`,
+        `.bss`, `.byte`, `.quad`, `.align`, `.skip`), little-endian emission.
+  - [ ] Fixups for branch/JAL, PC-relative `auipc`/`addi` hi/lo pairs,
+        call/jump sequences and absolute 64-bit data pointers; handle branch
+        range limits with explicit long-branch sequences or trampolines.
+- [ ] Implement RISC-V ELF64 layout/emission:
+  - [ ] ELF64 header with `e_machine = EM_RISCV (243)`, RISC-V `e_flags`
+        (e.g. LP64D double-float ABI when the D extension is used), `ET_EXEC`
+        and entry `_start`.
+  - [ ] Program-header layout and alignment for text/rodata/data/bss,
+        including the zero-filled `.bss` memory tail and page alignment.
+  - [ ] Apply RISC-V relocations/fixups (JAL/branch immediates, U-type/I-type
+        hi/lo pairs, absolute 64-bit data relocations for dispatch tables).
+  - [ ] Generalize `compiler/redstoneforge/elf64.real` cleanly where practical
+        and keep x86-64 ELF bytes unchanged (golden tests).
+- [ ] Add REAL RISC-V tests such as `tests/rsfrg_riscv64_test.real` for
+      instruction encodings, fixups and ELF header/section layout bytes; use
+      the C-hosted interpreter as the output matchup.
+- [ ] Add QEMU-backed end-to-end tests that compile REAL to a RISC-V ELF with
+      Red Stone Forge, run it under `qemu-riscv64`, and compare program output
+      with the C-hosted/REAL oracle.
+- [ ] Wire the RISC-V backend into the `linux-riscv64` preset and docs while
+      preserving `RISCV64_CC`, `RISCV64_QEMU` and `RISCV64_SYSROOT` overrides.

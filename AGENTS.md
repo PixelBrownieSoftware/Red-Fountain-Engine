@@ -20,6 +20,12 @@ contributors. `CLAUDE.md` points here.
 4. **Ask before destructive or ambiguous changes.** Preserve user work and
    existing local changes. Prefer best practices and explain tradeoffs when a
    decision affects architecture, licensing or public release.
+5. **REAL tests first; C is the matchup.** Write future REAL language, runtime,
+   compiler, UI and library tests in REAL and run them on the REAL path. Use
+   the C-hosted interpreter as a differential oracle/matchup, not as the only
+   test implementation. Reserve C tests for C platform/render drivers, OS
+   bindings, memory safety and host integration. See `TODO.md` for the public
+   roadmap, including shrinking the C host and the native RISC-V backend tasks.
 
 ## Build and test pipeline
 
@@ -33,8 +39,9 @@ ctest --test-dir build/linux-debug --output-on-failure
 ./build/linux-debug/game
 ```
 
-Other presets: `linux-release`, `linux-x11`, `linux-headless`, `macos-debug`,
-`macos-release`, `windows-msvc`, `web`. SDL3/SDL3_ttf are resolved with CMake
+Other presets: `linux-release`, `linux-x11`, `linux-headless`,
+`linux-riscv64`, `macos-debug`, `macos-release`, `windows-msvc`, `web`.
+SDL3/SDL3_ttf are resolved with CMake
 FetchContent when not found locally. Platform/windowing backends are selected
 at configure time with `REDEN_PLATFORM_BACKEND=SDL` (default), `X11`, `WIN32`
 or `HEADLESS`; `REDEN_WITH_SDL=OFF` maps to `HEADLESS`. The `windows-wine`

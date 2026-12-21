@@ -688,6 +688,8 @@ Engine code is MIT licensed (`LICENSE`). DejaVu Sans is separately licensed
 `character-editor/assets/` artwork are original project assets included with
 the engine; confirm terms before redistributing them separately.
 
-See `REAL_REFERENCE.md` for the language/API reference and `AGENTS.md` for
-contributor and AI-agent workflows. Third-party licenses are retained with
-their respective files.
+See `REAL_REFERENCE.md` for the language/API reference, `AGENTS.md` for
+contributor and AI-agent workflows, and [`TODO.md`](TODO.md) for the public
+roadmap (including REAL-first testing with the C host as matchup and the
+RISC-V native backend TODO). Third-party licenses are retained with their
+respective files.
