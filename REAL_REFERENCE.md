@@ -735,9 +735,10 @@ Load only what a project uses:
   reads, plus top-level procedural macros (`defmacro`/`define-macro`) with
   `&rest`/`&optional`/destructuring parameters, `macroexpand`, `eval`, nested
   quasiquote, multiple values (`values`/`call-with-values`, including
-  `let-values`) and `define-module` with qualified exports/nested re-exports.
-  Local lexical macro definitions and TCO remain to port; the native compiler's
-  compile-time expander still rejects procedural macro definitions.
+  `let-values`), `define-module` with qualified exports/nested re-exports,
+  local expression-scoped macros and TCO for interpreted closure tail calls.
+  The native compiler's compile-time expander still rejects procedural macro
+  definitions.
 - `examples/lib/redstone_cli.real` provides the in-window Red Stone Forge CLI
   used by F1 → **Red Stone Forge**. It lazily loads the rsfrg compiler modules
   and builds an inverse-parser grammar over discovered `.real` sources,

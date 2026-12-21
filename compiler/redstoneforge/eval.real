@@ -1028,23 +1028,75 @@
 (define (rsfrg-eval-bind-params params args parent-env)
   (rsfrg-eval-bind-params-loop params args nil parent-env))
 
+(define (rsfrg-eval-inline-macro-def? expr)
+  (and (pair? expr)
+       (symbol? (car expr))
+       (or (equal? (car expr) 'defmacro)
+           (equal? (car expr) 'define-macro))))
+
+(define (rsfrg-eval-parse-inline-macro expr env)
+  (let ((head (car expr))
+        (first (nth 1 expr)))
+    (cond
+      ((pair? first)
+       (let ((name (car first))
+             (params (cdr first))
+             (body (cdr (cdr expr))))
+         (if (or (not (symbol? name)) (null? body))
+             (rsfrg-eval-fail "invalid local macro definition")
+             (list name
+                   (list rsfrg-eval-closure-marker params body env)))))
+      ((and (symbol? first)
+            (pair? (cdr expr))
+            (pair? (nth 2 expr)))
+       (let ((params (nth 2 expr))
+             (body (cdr (cdr (cdr expr)))))
+         (if (null? body)
+             (rsfrg-eval-fail "invalid local macro definition")
+             (list first
+                   (list rsfrg-eval-closure-marker params body env)))))
+      (else (rsfrg-eval-fail "invalid local macro definition")))))
+
+(define (rsfrg-eval-local-macro-value? value)
+  (and (pair? value) (equal? (car value) 'rsfrg-local-macro)))
+
 (define (rsfrg-eval-sequence exprs env)
   (cond
     ((null? exprs) nil)
+    ((rsfrg-eval-inline-macro-def? (car exprs))
+     (let* ((parsed (rsfrg-eval-parse-inline-macro (car exprs) env))
+            (name (nth 0 parsed))
+            (closure (nth 1 parsed))
+            (frame (list (cons name
+                          (rsfrg-eval-make-cell
+                            (list 'rsfrg-local-macro closure))))))
+       (if (null? (cdr exprs))
+           name
+           (rsfrg-eval-sequence (cdr exprs) (cons frame env)))))
     ((null? (cdr exprs)) (rsfrg-eval-expr (car exprs) env))
     (else
      (begin
        (rsfrg-eval-expr (car exprs) env)
        (rsfrg-eval-sequence (cdr exprs) env)))))
 
-(define (rsfrg-eval-apply-closure closure args)
+(define (rsfrg-eval-tail-call? value)
+  (and (pair? value) (equal? (car value) 'rsfrg-tail-call)))
+
+(define (rsfrg-eval-apply-closure-loop closure args)
   (if (not (rsfrg-eval-closure? closure))
       (rsfrg-eval-fail "value is not an interpreted closure"))
   (let ((params (nth 1 closure))
         (body (nth 2 closure))
         (env (nth 3 closure)))
     (let ((frame (rsfrg-eval-bind-params params args env)))
-      (rsfrg-eval-sequence body (cons frame env)))))
+      (let ((result (rsfrg-eval-tail-sequence body (cons frame env))))
+        (if (rsfrg-eval-tail-call? result)
+            (rsfrg-eval-apply-closure-loop
+              (nth 1 result) (nth 2 result))
+            result)))))
+
+(define (rsfrg-eval-apply-closure closure args)
+  (rsfrg-eval-apply-closure-loop closure args))
 
 (define (rsfrg-eval-apply-value value args)
   (cond
@@ -1128,8 +1180,14 @@
     (if (symbol? op)
         (let ((cell (rsfrg-eval-lookup-cell env op)))
           (if cell
-              (let ((args (rsfrg-eval-eval-args arg-exprs env)))
-                (rsfrg-eval-apply-value (rsfrg-eval-cell-ref cell) args))
+              (let ((value (rsfrg-eval-cell-ref cell)))
+                (if (rsfrg-eval-local-macro-value? value)
+                    (let* ((closure (nth 1 value))
+                           (expanded
+                             (rsfrg-eval-apply-closure closure arg-exprs)))
+                      (rsfrg-eval-expr expanded env))
+                    (let ((args (rsfrg-eval-eval-args arg-exprs env)))
+                      (rsfrg-eval-apply-value value args))))
               (if (rsfrg-eval-builtin? op)
                   (rsfrg-eval-apply-value op
                     (rsfrg-eval-eval-args arg-exprs env))
@@ -1145,6 +1203,90 @@
     ((null? params) #t)
     ((pair? params) (rsfrg-eval-proper-param-list? (cdr params)))
     (else #f)))
+
+(define (rsfrg-eval-tail-args exprs env)
+  (if (null? exprs)
+      nil
+      (cons (rsfrg-eval-expr (car exprs) env)
+            (rsfrg-eval-tail-args (cdr exprs) env))))
+
+(define (rsfrg-eval-tail-call expr env)
+  (let ((op (car expr))
+        (arg-exprs (cdr expr)))
+    (if (symbol? op)
+        (let ((cell (rsfrg-eval-lookup-cell env op)))
+          (if cell
+              (let ((value (rsfrg-eval-cell-ref cell)))
+                (if (rsfrg-eval-local-macro-value? value)
+                    (let* ((closure (nth 1 value))
+                           (expanded
+                             (rsfrg-eval-apply-closure closure arg-exprs)))
+                      (rsfrg-eval-tail-expr expanded env))
+                    (let ((args (rsfrg-eval-tail-args arg-exprs env)))
+                      (if (rsfrg-eval-closure? value)
+                          (list 'rsfrg-tail-call value args)
+                          (rsfrg-eval-apply-value value args)))))
+              (if (rsfrg-eval-builtin? op)
+                  (rsfrg-eval-apply-value op
+                    (rsfrg-eval-tail-args arg-exprs env))
+                  (rsfrg-eval-fail
+                    (string-append "unbound function: "
+                                   (rsfrg-eval-symbol-name op))))))
+        (let ((fn (rsfrg-eval-expr op env))
+              (args (rsfrg-eval-tail-args arg-exprs env)))
+          (if (rsfrg-eval-closure? fn)
+              (list 'rsfrg-tail-call fn args)
+              (rsfrg-eval-apply-value fn args))))))
+
+(define (rsfrg-eval-tail-begin exprs env)
+  (cond
+    ((null? exprs) nil)
+    ((null? (cdr exprs)) (rsfrg-eval-tail-expr (car exprs) env))
+    (else
+     (rsfrg-eval-expr (car exprs) env)
+     (rsfrg-eval-tail-begin (cdr exprs) env))))
+
+(define (rsfrg-eval-tail-sequence exprs env)
+  (cond
+    ((null? exprs) nil)
+    ((rsfrg-eval-inline-macro-def? (car exprs))
+     (let* ((parsed (rsfrg-eval-parse-inline-macro (car exprs) env))
+            (name (nth 0 parsed))
+            (closure (nth 1 parsed))
+            (frame (list (cons name
+                          (rsfrg-eval-make-cell
+                            (list 'rsfrg-local-macro closure))))))
+       (if (null? (cdr exprs))
+           name
+           (rsfrg-eval-tail-sequence (cdr exprs) (cons frame env)))))
+    ((null? (cdr exprs)) (rsfrg-eval-tail-expr (car exprs) env))
+    (else
+     (rsfrg-eval-expr (car exprs) env)
+     (rsfrg-eval-tail-sequence (cdr exprs) env))))
+
+(define (rsfrg-eval-tail-expr expr env)
+  (cond
+    ((not (pair? expr)) (rsfrg-eval-expr expr env))
+    ((and (symbol? (car expr)) (equal? (car expr) 'if))
+     (let* ((parts (cdr expr))
+            (test (nth 0 parts))
+            (then (nth 1 parts)))
+       (if (rsfrg-eval-expr test env)
+           (rsfrg-eval-tail-expr then env)
+           (if (pair? (cdr (cdr parts)))
+               (rsfrg-eval-tail-expr (nth 2 parts) env)
+               nil))))
+    ((and (symbol? (car expr)) (equal? (car expr) 'begin))
+     (rsfrg-eval-tail-begin (cdr expr) env))
+    ((and (symbol? (car expr))
+          (or (equal? (car expr) 'quote)
+              (equal? (car expr) 'quasiquote)
+              (equal? (car expr) 'lambda)
+              (equal? (car expr) 'set!)
+              (equal? (car expr) 'define)
+              (equal? (car expr) 'define-persistent)))
+     (rsfrg-eval-expr expr env))
+    (else (rsfrg-eval-tail-call expr env))))
 
 (define (rsfrg-eval-lambda-form expr env)
   (let ((parts (cdr expr)))
@@ -1727,6 +1869,7 @@
     (rsfrg-eval-run-forms-seq forms file)))
 
 (define (rsfrg-eval-run-program-nodes nodes file)
+  (set! rsfrg-expand-allow-inline-macros #t)
   (set! rsfrg-eval-stage nil)
   (set! rsfrg-eval-transaction-active #t)
   (let ((caught

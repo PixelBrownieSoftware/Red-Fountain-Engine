@@ -31,6 +31,9 @@
     `(let ((,name ,expression))
        (* ,name ,name))))
 
+(define (runtime-macro-loop n acc)
+  (if (= n 0) acc (runtime-macro-loop (- n 1) (+ acc 1))))
+
 (define (runtime-macro-helper-add a b) (+ a b))
 
 (defmacro (runtime-macro-use-helper value)
@@ -110,4 +113,12 @@
   (runtime-macro-check
     (equal? (nth 0 (try-eval '(runtime-macro-outer.inner.double 2))) #f)
     "nested module internal name leaked")
+  (runtime-macro-check
+    (= (let ((base 10))
+         (defmacro (local-add x) `(+ ,x ,base))
+         (local-add 5))
+       15)
+    "local lexical macro failed")
+  (runtime-macro-check (= (runtime-macro-loop 10000 0) 10000)
+    "tail-call optimization failed")
   (print "REAL-MACRO-PARITY-OK"))

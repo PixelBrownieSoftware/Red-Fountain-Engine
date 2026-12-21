@@ -1,6 +1,7 @@
 (load-file "compiler/redstoneforge/macro.real")
 
 (define rsfrg-expand-macros nil)
+(define rsfrg-expand-allow-inline-macros #f)
 
 ; REAL compiler rsfrg syntax expander.
 ;
@@ -417,11 +418,17 @@
                          file (+ depth 1))))
     ((or (equal? name 'unquote) (equal? name 'unquote-splicing))
      (rsfrg-expand-fail "unquote outside quasiquote" node file))
-    ((or (equal? name 'define-syntax)
-         (equal? name 'define-macro)
-         (equal? name 'defmacro))
+    ((equal? name 'define-syntax)
      (rsfrg-expand-fail "macro definitions are not supported by the rsfrg expander yet"
                      node file))
+    ((or (equal? name 'define-macro) (equal? name 'defmacro))
+     (if (not rsfrg-expand-allow-inline-macros)
+         (rsfrg-expand-fail
+           "macro definitions are not supported by the rsfrg expander yet"
+           node file)
+         (rsfrg-expand-list
+           (rsfrg-expand-map-nodes items file depth)
+           nil node)))
     ((equal? name 'cond)
      (rsfrg-expand-node
        (rsfrg-expand-cond-clauses (cdr items) node file)
