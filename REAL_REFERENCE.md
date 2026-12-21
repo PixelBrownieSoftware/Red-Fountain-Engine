@@ -493,6 +493,32 @@ interpreter-global functions.
   for the renderer's lifetime; no PNG asset is required.
   `colour-picker-sv-at` and `colour-picker-hue-at` translate pointer
   coordinates. The caller owns focus, drag state and applying a colour.
+- `examples/lib/html_ui.real`, loaded after `arbiter/real/ui.real` and
+  `examples/lib/text-ui.real`, provides lightweight HTML-like elements and
+  flow layout on the renderer-neutral draw commands. Build documents from
+  `(html-heading level content)`, `(html-paragraph content)`,
+  `(html-div blocks)`, `(html-list items)`, and inline `(html-text text)` /
+  `(html-span text)`, `(html-link id label)`, `(html-button id label)`,
+  `(html-code text)` and `(html-mark text)` elements. `(html-layout document
+  x y width scale)` wraps text and returns a layout; `(html-layout-blocks
+  layout)`, `(html-layout-segments layout)`, `(html-layout-height layout)`,
+  and the `html-block-*` / `html-segment-*` accessors expose geometry and
+  plain text. Create a stateful view with `(html-view-create)` and route
+  pointer events through `(html-on-mouse-move view layout mx my)`,
+  `(html-on-mouse-pressed view layout button mx my)` and
+  `(html-on-mouse-released view layout button mx my)`. Releasing a click on
+  an untouched link or button returns `(link id)` or `(button id)` (inspect
+  with `html-key-tag` / `html-key-id`); clicking elsewhere clears focus and
+  selection. `(html-focus-next view layout)` / `(html-focus-prev view layout)`
+  cycle clickable elements for host keyboard binding (Tab/Shift+Tab) and
+  `(html-activate-focused view)` returns the focused clickable key (Enter).
+  Dragging highlights text across blocks; `(html-selection-text view layout)`
+  returns code-point ranges as plain text, `(html-copy-selection view layout)`
+  copies via the platform clipboard, and `(html-clear-selection view)` clears
+  it. `(html-paint view layout)` draws elements, hover/active/focus and
+  selection highlights. This is a small passive layout/hit-test layer, not a
+  DOM, CSS parser or OS accessibility bridge. See
+  `examples/game/html_ui_demo.real` for an interactive demo.
 - `examples/lib/search-bar.real`, loaded after `input.real`, `ui.real`,
   `text-ui.real` and `editable-field.real`, provides a reusable search field:
   `(sbar-create max-bytes)`, `(sbar-text bar)`, `(sbar-set-text bar text)`,
@@ -698,9 +724,10 @@ Load only what a project uses:
   `(words rules sentence context ...)`.
 - `interactive-fiction/core.real`: a small reusable inverse-parser action
   controller. Its API is described below. It is not an Inform 7 interpreter.
-- `examples/game/ui_showcase.real` and `examples/game/turn_rpg.real` show
-  input, UI and inverse-parser use. `examples/game/source_demo.real` shows
-  REAL source manipulation.
+- `examples/game/ui_showcase.real`, `examples/game/html_ui_demo.real` and
+  `examples/game/turn_rpg.real` show input, UI (including clickable text,
+  selection and focus) and inverse-parser use.
+  `examples/game/source_demo.real` shows REAL source manipulation.
 
 ### UI models and drawing
 

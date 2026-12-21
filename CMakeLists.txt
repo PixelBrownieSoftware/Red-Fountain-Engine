@@ -320,6 +320,7 @@ set_tests_properties(ArbiterRedenCommandMenuTest PROPERTIES
 
 reden_add_real_test(CharacterEditorLogicTest character-editor/logic-test.real)
 reden_add_real_test(UIControlsGalleryTest tests/ui_controls_gallery.real)
+reden_add_real_test(HtmlUiTest tests/html_ui_test.real)
 reden_add_real_test(REALLanguageTest tests/real_language_test.real)
 reden_add_real_test(REALITYTest tests/reality_test.real)
 reden_add_real_test(RvasmArithmeticTest tests/rvasm_test.real)

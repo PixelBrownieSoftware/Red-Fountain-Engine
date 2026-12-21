@@ -1,0 +1,155 @@
+; examples/game/html_ui_demo.real
+; Interactive HTML-like REAL UI elements: headings, paragraphs, lists,
+; inline code/mark, clickable links, buttons, keyboard focus (Tab/Enter), and
+; drag-selected text with highlighting and Ctrl+C copy.
+; Run: ./build/linux-x11/game examples/game/html_ui_demo.real
+; or:  ./build/linux-debug/game examples/game/html_ui_demo.real
+
+(load-file "examples/lib/input.real")
+(load-file "examples/lib/html_ui.real")
+
+(define html-demo (entity-create "html-ui-demo"))
+(define html-demo-view (html-view-create))
+(define html-demo-status "Drag text to select · Ctrl+C copies · Click links or buttons")
+
+(define html-demo-doc
+  (list
+    (html-heading 1 "HTML-like REAL UI")
+    (html-paragraph
+      (list (html-text "This page is composed from REAL element records: a ")
+            (html-link "docs" "documentation link")
+            (html-text ", a ")
+            (html-code "html-button")
+            (html-text ", a ")
+            (html-mark "marked highlight")
+            (html-text ", and selectable paragraph text that wraps at the page width.")))
+    (html-div
+      (list
+        (html-heading 2 "Lists and links")
+        (html-list
+          (list
+            (list (html-text "Click ") (html-link "guide" "the guide link") (html-text " to activate it."))
+            (list (html-text "Drag across ") (html-mark "this highlighted span")
+                  (html-text " to select text."))
+            (list (html-text "Buttons are inline elements: ")
+                  (html-button "copy" "Copy selection")
+                  (html-text " and ")
+                  (html-button "clear" "Clear selection"))))))
+    (html-paragraph
+      (list (html-text "Selection is drawn by the same ")
+            (html-mark "renderer-neutral command buffer")
+            (html-text " used by every window backend.")))))
+
+(define html-demo-layout (html-layout html-demo-doc 48 112 820 1))
+
+(define (html-demo-set-status text)
+  (set! html-demo-status text))
+
+(define (html-demo-ctrl-held?)
+  (or (key-held? KEY-LCTRL) (key-held? KEY-RCTRL)))
+
+(define (html-demo-shift-held?)
+  (or (key-held? KEY-LSHIFT) (key-held? KEY-RSHIFT)))
+
+(define (html-demo-handle-click clicked)
+  (if (null? clicked)
+      nil
+      (let ((id (html-key-id clicked))
+            (tag (html-key-tag clicked)))
+        (if (equal? tag 'link)
+            (html-demo-set-status
+              (string-append "Activated link: " id))
+            (if (equal? id "copy")
+                (if (html-copy-selection html-demo-view html-demo-layout)
+                    (html-demo-set-status "Copied selected text to clipboard")
+                    (html-demo-set-status "Select some text first, then Copy"))
+                (if (equal? id "clear")
+                    (begin
+                      (html-clear-selection html-demo-view)
+                      (html-demo-set-status "Selection cleared"))
+                    (html-demo-set-status
+                      (string-append "Activated button: " id))))))))
+
+(define (on-mouse-move mx my)
+  (html-on-mouse-move html-demo-view html-demo-layout mx my))
+
+(define (on-mouse-button-pressed button mx my)
+  (html-on-mouse-pressed html-demo-view html-demo-layout button mx my))
+
+(define (on-mouse-button-released button mx my)
+  (html-demo-handle-click
+    (html-on-mouse-released html-demo-view html-demo-layout button mx my)))
+
+(define (html-demo-focus-message key)
+  (if (pair? key)
+      (string-append "Focused " (html-demo-key-label key)
+                     " · Enter/Space activates")
+      "No clickable element focused"))
+
+(define (on-key-pressed key)
+  (cond
+    ((= key KEY-ESCAPE)
+     (begin
+       (html-clear-selection html-demo-view)
+       (html-demo-set-status "Selection cleared")))
+    ((and (html-demo-ctrl-held?) (= key KEY-C))
+     (if (html-copy-selection html-demo-view html-demo-layout)
+         (html-demo-set-status "Copied selected text to clipboard")
+         (html-demo-set-status "Select some text first, then Ctrl+C")))
+    ((= key KEY-TAB)
+     (let ((focused (if (html-demo-shift-held?)
+                        (html-focus-prev html-demo-view html-demo-layout)
+                        (html-focus-next html-demo-view html-demo-layout))))
+       (html-demo-set-status (html-demo-focus-message focused))))
+    ((or (= key KEY-ENTER) (= key KEY-SPACE))
+     (let ((clicked (html-activate-focused html-demo-view)))
+       (if (null? clicked)
+           (html-demo-set-status "Tab to focus a link or button, then press Enter")
+           (html-demo-handle-click clicked))))
+    (else #t)))
+
+(define (on-text-input text) nil)
+(define (update) nil)
+
+(define (html-demo-describe-selection)
+  (let ((text (html-selection-text html-demo-view html-demo-layout)))
+    (if (= (string-byte-length text) 0)
+        "No text selected"
+        (string-append "Selected " (write-to-string (string-byte-length text))
+                       " bytes: " (string-take text 52)))))
+
+(define (html-demo-key-label key)
+  (if (pair? key)
+      (string-append (write-to-string (car key)) ":" (nth 1 key))
+      "none"))
+
+(define (render)
+  (let* ((size (display-size))
+         (content-height (html-layout-height html-demo-layout))
+         (panel-bottom (+ 112 content-height 14))
+         (info-y (+ panel-bottom 16))
+         (selection-y (+ info-y 22))
+         (status-y (+ selection-y 22)))
+    (draw-clear 14 16 22 255)
+    (draw-rect 28 86 880 (+ 40 content-height)
+      17 21 31 255 1)
+    (ui-draw-colored-text "HTML elements · clickable text · selection"
+      48 26 140 220 255 255 1.25)
+    (ui-draw-colored-text
+      "Hover links, drag text to highlight, Ctrl+C copies, Tab/Enter activates clickable elements."
+      48 62 170 188 210 255 0.9)
+    (html-paint html-demo-view html-demo-layout)
+    (let ((hover (html-hover-key html-demo-view))
+          (focus (html-focus-key html-demo-view)))
+      (ui-draw-colored-text
+        (string-append "Hover: " (html-demo-key-label hover)
+                       "   Focus: " (html-demo-key-label focus))
+        48 info-y
+        145 165 190 255 0.85))
+    (ui-draw-colored-text (html-demo-describe-selection)
+      48 selection-y
+      185 210 235 255 0.9)
+    (ui-draw-colored-text html-demo-status
+      48 status-y
+      190 205 225 255 0.95)
+    size))

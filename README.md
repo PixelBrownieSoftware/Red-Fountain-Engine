@@ -69,6 +69,7 @@ and rendering work.
 ```sh
 ./build/linux-debug/game                              # REAL project launcher
 ./build/linux-debug/game examples/game/ui_showcase.real
+./build/linux-debug/game examples/game/html_ui_demo.real
 ./build/linux-debug/game examples/game/turn_rpg.real
 ./build/linux-debug/game character-editor/main.real
 ./build/linux-debug/game examples/game/image_demo.real

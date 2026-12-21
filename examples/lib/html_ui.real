@@ -1,0 +1,670 @@
+; examples/lib/html_ui.real
+; Lightweight HTML-like UI elements, flow layout, hit testing, clickable text
+; (links/buttons) and text selection/highlighting on top of the renderer-neutral
+; draw primitives.
+;
+; Elements are passive REAL records. Hosts lay out a document into a layout
+; value, paint it with an html-view entity, and feed mouse events into the view.
+; Clicking a link/button returns a key (link id) or (button id); dragging text
+; highlights it and (html-selection-text view layout) returns the copied text.
+; Hosts can also cycle clickable elements with html-focus-next/prev and activate
+; the focused one with html-activate-focused.
+
+(load-file "arbiter/real/ui.real")
+(load-file "examples/lib/text-ui.real")
+
+; ============================ ELEMENTS ============================
+
+(define (html-span text) (list 'span text))
+(define (html-text text) (list 'span text))
+(define (html-link id label) (list 'link id label))
+(define (html-code text) (list 'code text))
+(define (html-mark text) (list 'mark text))
+(define (html-button id label) (list 'button id label))
+(define (html-heading level content) (list 'heading level content))
+(define (html-paragraph content) (list 'paragraph content))
+(define (html-div blocks) (list 'div blocks))
+(define (html-list items) (list 'list items))
+(define (html-document blocks) blocks)
+
+(define (html-link-key id) (list 'link id))
+(define (html-button-key id) (list 'button id))
+(define (html-key-tag key) (if (pair? key) (car key) nil))
+(define (html-key-id key) (if (pair? key) (nth 1 key) nil))
+
+(define (html-normalize-inline-item item)
+  (if (string? item) (list 'span item) item))
+
+(define (html-normalize-inline-items items)
+  (if (not (pair? items))
+      nil
+      (cons (html-normalize-inline-item (car items))
+            (html-normalize-inline-items (cdr items)))))
+
+(define (html-inline-items content)
+  (cond
+    ((null? content) nil)
+    ((string? content) (list (list 'span content)))
+    ((and (pair? content) (symbol? (car content))) (list content))
+    ((pair? content) (html-normalize-inline-items content))
+    (else nil)))
+
+(define (html-block-list content)
+  (cond
+    ((null? content) nil)
+    ((and (pair? content) (symbol? (car content))) (list content))
+    ((pair? content) content)
+    (else nil)))
+
+(define (html-run-tag run) (if (pair? run) (car run) 'span))
+
+(define (html-run-text run)
+  (cond
+    ((not (pair? run)) "")
+    ((equal? (car run) 'link) (nth 2 run))
+    ((equal? (car run) 'button) (nth 2 run))
+    ((or (equal? (car run) 'span) (equal? (car run) 'code)
+         (equal? (car run) 'mark))
+     (nth 1 run))
+    (else "")))
+
+(define (html-run-click-key run)
+  (cond
+    ((not (pair? run)) nil)
+    ((equal? (car run) 'link) (list 'link (nth 1 run)))
+    ((equal? (car run) 'button) (list 'button (nth 1 run)))
+    (else nil)))
+
+(define (html-inline-plain runs)
+  (if (null? runs)
+      ""
+      (string-append (html-run-text (car runs))
+                     (html-inline-plain (cdr runs)))))
+
+(define (html-list-item-runs item)
+  (cons (list 'span "• ") (html-inline-items item)))
+
+(define (html-heading-scale level)
+  (cond
+    ((<= level 1) 1.6)
+    ((= level 2) 1.35)
+    ((= level 3) 1.15)
+    ((= level 4) 1.05)
+    (else 1.0)))
+
+(define (html-flatten-list-items items)
+  (if (not (pair? items))
+      nil
+      (cons (list 'list-item (html-list-item-runs (car items)) 1)
+            (html-flatten-list-items (cdr items)))))
+
+(define (html-flatten-block block)
+  (if (not (and (pair? block) (symbol? (car block))))
+      nil
+      (let ((tag (car block)))
+        (cond
+          ((equal? tag 'paragraph)
+           (list (list 'paragraph (html-inline-items (nth 1 block)) 1)))
+          ((equal? tag 'heading)
+           (list (list 'heading (html-inline-items (nth 2 block))
+                       (html-heading-scale (nth 1 block)))))
+          ((equal? tag 'div)
+           (html-flatten-blocks (html-block-list (nth 1 block))))
+          ((equal? tag 'list)
+           (html-flatten-list-items (nth 1 block)))
+          (else nil)))))
+
+(define (html-flatten-blocks blocks)
+  (if (not (pair? blocks))
+      nil
+      (append (html-flatten-block (car blocks))
+              (html-flatten-blocks (cdr blocks)))))
+
+; ============================ LAYOUT ============================
+
+; Wrapping state: (lines-reversed, segments-reversed, cursor-x, line-y, text-offset)
+(define (html-break-line state x line-height scale line-step)
+  (let ((line (list x (nth 3 state) (- (nth 2 state) x)
+                    line-height scale (reverse (nth 1 state)))))
+    (list (cons line (nth 0 state)) nil x
+          (+ (nth 3 state) line-step) (nth 4 state))))
+
+(define (html-fit-chars text max-width scale count width)
+  (if (= (string-char-length text) 0)
+      count
+      (let ((ch (string-utf8-first-char text)))
+        (if (equal? ch "\n")
+            count
+            (let ((cw (string-width ch scale)))
+              (if (and (> count 0) (> (+ width cw) max-width))
+                  count
+                  (if (and (= count 0) (> cw max-width))
+                      1
+                      (html-fit-chars (string-utf8-rest text)
+                        max-width scale (+ count 1) (+ width cw)))))))))
+
+(define (html-layout-text-run run text state block-index x width line-height scale line-step)
+  (if (= (string-char-length text) 0)
+      state
+      (if (equal? (string-utf8-first-char text) "\n")
+          (let ((next (html-break-line state x line-height scale line-step)))
+            (html-layout-text-run run (string-utf8-rest text)
+              (list (nth 0 next) (nth 1 next) (nth 2 next)
+                    (nth 3 next) (+ (nth 4 next) 1))
+              block-index x width line-height scale line-step))
+          (let* ((first (string-utf8-first-char text))
+                 (first-width (string-width first scale))
+                 (line-used (- (nth 2 state) x))
+                 (state (if (and (not (null? (nth 1 state)))
+                                 (> (+ line-used first-width) width))
+                            (html-break-line state x line-height scale line-step)
+                            state))
+                 (avail (- (+ x width) (nth 2 state)))
+                 (fit (html-fit-chars text avail scale 0 0))
+                 (fit (if (= fit 0) 1 fit))
+                 (chunk (string-take text fit))
+                 (chunk-width (string-width chunk scale))
+                 (seg-x (nth 2 state))
+                 (seg-y (nth 3 state))
+                 (offset (nth 4 state))
+                 (seg (list (html-run-tag run) chunk seg-x seg-y
+                            chunk-width line-height block-index offset
+                            (+ offset fit) (html-run-click-key run) scale))
+                 (next (list (nth 0 state) (cons seg (nth 1 state))
+                             (+ seg-x chunk-width) seg-y (+ offset fit))))
+            (html-layout-text-run run (string-drop text fit) next
+              block-index x width line-height scale line-step)))))
+
+(define (html-layout-button-run run text state block-index x width line-height scale line-step)
+  (let* ((text-width (string-width text scale))
+         (seg-width (+ text-width 16))
+         (line-used (- (nth 2 state) x))
+         (state (if (and (not (null? (nth 1 state)))
+                         (> (+ line-used seg-width) width))
+                    (html-break-line state x line-height scale line-step)
+                    state))
+         (seg-x (nth 2 state))
+         (seg-y (nth 3 state))
+         (offset (nth 4 state))
+         (chars (string-char-length text))
+         (seg (list 'button text seg-x seg-y seg-width line-height
+                    block-index offset (+ offset chars)
+                    (html-run-click-key run) scale)))
+    (list (nth 0 state) (cons seg (nth 1 state))
+          (+ seg-x seg-width) seg-y (+ offset chars))))
+
+(define (html-layout-runs runs state block-index x width line-height scale line-step)
+  (if (null? runs)
+      state
+      (let ((run (car runs)))
+        (let ((next (if (equal? (html-run-tag run) 'button)
+                        (html-layout-button-run run (html-run-text run)
+                          state block-index x width line-height scale line-step)
+                        (html-layout-text-run run (html-run-text run)
+                          state block-index x width line-height scale line-step))))
+          (html-layout-runs (cdr runs) next block-index x width
+                            line-height scale line-step)))))
+
+(define (html-layout-job job x y width scale index)
+  (let* ((tag (nth 0 job))
+         (runs (nth 1 job))
+         (block-scale (* scale (nth 2 job)))
+         (lh (line-height block-scale))
+         (line-gap (* 4 scale))
+         (step (+ lh line-gap))
+         (initial (list nil nil x y 0))
+         (state (html-layout-runs runs initial index x width lh block-scale step))
+         (state (if (null? (nth 1 state))
+                    state
+                    (html-break-line state x lh block-scale step)))
+         (lines (reverse (nth 0 state)))
+         (plain (html-inline-plain runs))
+         (height (if (null? lines) 0 (- (nth 3 state) y line-gap)))
+         (block (list 'block index tag x y width height plain lines))
+         (after (+ y height (if (equal? tag 'list-item)
+                                (* 6 scale) (* 10 scale)))))
+    (list block after)))
+
+(define (html-layout-jobs jobs x y width scale index acc)
+  (if (null? jobs)
+      (reverse acc)
+      (let* ((result (html-layout-job (car jobs) x y width scale index))
+             (block (car result))
+             (next-y (nth 1 result)))
+        (html-layout-jobs (cdr jobs) x next-y width scale
+                          (+ index 1) (cons block acc)))))
+
+(define (html-layout document x y width scale)
+  (if (<= scale 0)
+      nil
+      (html-layout-jobs
+        (html-flatten-blocks (html-block-list document))
+        x y width scale 0 nil)))
+
+(define (html-layout-blocks layout) layout)
+
+(define (html-block-index block) (nth 1 block))
+(define (html-block-tag block) (nth 2 block))
+(define (html-block-x block) (nth 3 block))
+(define (html-block-y block) (nth 4 block))
+(define (html-block-width block) (nth 5 block))
+(define (html-block-height block) (nth 6 block))
+(define (html-block-plain-text block) (nth 7 block))
+(define (html-block-lines block) (nth 8 block))
+
+(define (html-segment-tag seg) (nth 0 seg))
+(define (html-segment-text seg) (nth 1 seg))
+(define (html-segment-x seg) (nth 2 seg))
+(define (html-segment-y seg) (nth 3 seg))
+(define (html-segment-width seg) (nth 4 seg))
+(define (html-segment-height seg) (nth 5 seg))
+(define (html-segment-block seg) (nth 6 seg))
+(define (html-segment-start seg) (nth 7 seg))
+(define (html-segment-end seg) (nth 8 seg))
+(define (html-segment-key seg) (nth 9 seg))
+
+(define (html-layout-segments layout)
+  (html-block-segments-flat layout))
+
+(define (html-block-segments-flat blocks)
+  (if (null? blocks)
+      nil
+      (append (html-line-segments-all (nth 8 (car blocks)))
+              (html-block-segments-flat (cdr blocks)))))
+
+(define (html-line-segments-all lines)
+  (if (null? lines)
+      nil
+      (append (nth 5 (car lines)) (html-line-segments-all (cdr lines)))))
+
+(define (html-layout-height layout)
+  (if (null? layout)
+      0
+      (let ((block (car layout)))
+        (if (null? (cdr layout))
+            (+ (nth 4 block) (nth 6 block))
+            (html-layout-height (cdr layout))))))
+
+; ============================ VIEW / SELECTION ============================
+
+(define (html-view-create)
+  (let ((view (entity-create "html-view")))
+    (entity-set view "hover" nil)
+    (entity-set view "active" nil)
+    (entity-set view "focus" nil)
+    (entity-set view "anchor-block" nil)
+    (entity-set view "anchor-offset" 0)
+    (entity-set view "focus-block" nil)
+    (entity-set view "focus-offset" 0)
+    (entity-set view "dragging" #f)
+    (entity-set view "drag-moved" #f)
+    view))
+
+(define (html-hover-key view) (entity-get view "hover"))
+(define (html-active-key view) (entity-get view "active"))
+(define (html-focus-key view) (entity-get view "focus"))
+
+(define (html-selection view)
+  (let ((ab (entity-get view "anchor-block"))
+        (fb (entity-get view "focus-block")))
+    (if (or (null? ab) (null? fb))
+        nil
+        (list ab (entity-get view "anchor-offset")
+              fb (entity-get view "focus-offset")))))
+
+(define (html-set-selection view anchor-block anchor-offset focus-block focus-offset)
+  (entity-set view "anchor-block" anchor-block)
+  (entity-set view "anchor-offset" anchor-offset)
+  (entity-set view "focus-block" focus-block)
+  (entity-set view "focus-offset" focus-offset)
+  view)
+
+(define (html-clear-selection view)
+  (entity-set view "anchor-block" nil)
+  (entity-set view "anchor-offset" 0)
+  (entity-set view "focus-block" nil)
+  (entity-set view "focus-offset" 0)
+  view)
+
+(define (html-selection-ordered view)
+  (let ((selection (html-selection view)))
+    (if (null? selection)
+        nil
+        (let ((ab (nth 0 selection)) (ao (nth 1 selection))
+              (fb (nth 2 selection)) (fo (nth 3 selection)))
+          (if (or (< ab fb) (and (= ab fb) (<= ao fo)))
+              (list ab ao fb fo)
+              (list fb fo ab ao))))))
+
+(define (html-selection-range-for-block ordered block-index block-length)
+  (if (null? ordered)
+      nil
+      (let ((sb (nth 0 ordered)) (so (nth 1 ordered))
+            (eb (nth 2 ordered)) (eo (nth 3 ordered)))
+        (cond
+          ((or (< block-index sb) (> block-index eb)) nil)
+          ((and (= sb eb) (= block-index sb))
+           (if (< so eo) (list so eo) nil))
+          ((= block-index sb)
+           (if (< so block-length) (list so block-length) nil))
+          ((= block-index eb)
+           (if (> eo 0) (list 0 eo) nil))
+          (else
+           (if (> block-length 0) (list 0 block-length) nil))))))
+
+(define (html-block-selection-range view block)
+  (html-selection-range-for-block
+    (html-selection-ordered view)
+    (nth 1 block)
+    (string-char-length (nth 7 block))))
+
+; ============================ HIT TESTING ============================
+
+(define (html-hit-segments segments block-index mx my)
+  (if (null? segments)
+      nil
+      (let ((seg (car segments)))
+        (if (and (>= mx (nth 2 seg)) (< mx (+ (nth 2 seg) (nth 4 seg)))
+                 (>= my (nth 3 seg)) (< my (+ (nth 3 seg) (nth 5 seg))))
+            (let* ((tag (nth 0 seg))
+                   (text (nth 1 seg))
+                   (sx (nth 2 seg))
+                   (sw (nth 4 seg))
+                   (seg-scale (nth 10 seg))
+                   (text-x (if (equal? tag 'button) (+ sx 8) sx))
+                   (offset (+ (nth 7 seg)
+                              (ui-text-offset-at text text-x sw seg-scale mx))))
+              (list block-index offset (nth 9 seg) tag))
+            (html-hit-segments (cdr segments) block-index mx my)))))
+
+(define (html-hit-lines lines block-index mx my)
+  (if (null? lines)
+      nil
+      (let ((line (car lines)))
+        (if (and (>= my (nth 1 line))
+                 (< my (+ (nth 1 line) (nth 3 line))))
+            (html-hit-segments (nth 5 line) block-index mx my)
+            (html-hit-lines (cdr lines) block-index mx my)))))
+
+(define (html-hit-blocks blocks mx my)
+  (if (null? blocks)
+      nil
+      (let ((block (car blocks)))
+        (if (and (>= my (nth 4 block))
+                 (< my (+ (nth 4 block) (nth 6 block))))
+            (let ((hit (html-hit-lines (nth 8 block)
+                                       (nth 1 block) mx my)))
+              (if (null? hit)
+                  (html-hit-blocks (cdr blocks) mx my)
+                  hit))
+            (html-hit-blocks (cdr blocks) mx my)))))
+
+(define (html-hit-test layout mx my)
+  (if (null? layout)
+      nil
+      (html-hit-blocks layout mx my)))
+
+; ============================ FOCUS NAVIGATION ============================
+
+(define (html-key-in-list key keys)
+  (if (null? keys)
+      #f
+      (if (equal? key (car keys))
+          #t
+          (html-key-in-list key (cdr keys)))))
+
+(define (html-collect-click-keys segments acc)
+  (if (null? segments)
+      acc
+      (let ((key (nth 9 (car segments))))
+        (html-collect-click-keys (cdr segments)
+          (if (and (pair? key) (not (html-key-in-list key acc)))
+              (cons key acc)
+              acc)))))
+
+(define (html-click-keys layout)
+  (reverse (html-collect-click-keys (html-layout-segments layout) nil)))
+
+(define (html-key-index key keys index)
+  (if (null? keys)
+      nil
+      (if (equal? key (car keys))
+          index
+          (html-key-index key (cdr keys) (+ index 1)))))
+
+(define (html-focus-step-index current count direction)
+  (if (<= count 0)
+      nil
+      (if (null? current)
+          (if (equal? direction "prev") (- count 1) 0)
+          (if (equal? direction "prev")
+              (if (= current 0) (- count 1) (- current 1))
+              (if (= (+ current 1) count) 0 (+ current 1))))))
+
+(define (html-focus-step view layout direction)
+  (let* ((keys (html-click-keys layout))
+         (count (length keys))
+         (focus (entity-get view "focus"))
+         (current (if (pair? focus) (html-key-index focus keys 0) nil))
+         (next-index (html-focus-step-index current count direction))
+         (next (if (null? next-index) nil (nth next-index keys))))
+    (entity-set view "focus" next)
+    next))
+
+(define (html-focus-next view layout)
+  (html-focus-step view layout "next"))
+
+(define (html-focus-prev view layout)
+  (html-focus-step view layout "prev"))
+
+(define (html-activate-focused view)
+  (let ((focus (entity-get view "focus")))
+    (if (pair? focus)
+        (begin
+          (html-clear-selection view)
+          focus)
+        nil)))
+
+(define (html-hit-block hit) (if (pair? hit) (nth 0 hit) nil))
+(define (html-hit-offset hit) (if (pair? hit) (nth 1 hit) nil))
+(define (html-hit-key hit) (if (pair? hit) (nth 2 hit) nil))
+(define (html-hit-tag hit) (if (pair? hit) (nth 3 hit) nil))
+
+; ============================ EVENTS ============================
+
+(define (html-on-mouse-move view layout mx my)
+  (let ((hit (html-hit-test layout mx my)))
+    (if (entity-get view "dragging")
+        (if (null? hit)
+            nil
+            (let ((hb (html-hit-block hit))
+                  (ho (html-hit-offset hit)))
+              (if (or (not (= hb (entity-get view "focus-block")))
+                      (not (= ho (entity-get view "focus-offset"))))
+                  (begin
+                    (entity-set view "focus-block" hb)
+                    (entity-set view "focus-offset" ho)
+                    (entity-set view "drag-moved" #t)
+                    #t)
+                  nil)))
+        (begin
+          (entity-set view "hover" (if (null? hit) nil (html-hit-key hit)))
+          #t))))
+
+(define (html-on-mouse-pressed view layout button mx my)
+  (if (not (= button MOUSE-LEFT))
+      nil
+      (let ((hit (html-hit-test layout mx my)))
+        (if (null? hit)
+            (begin
+              (html-clear-selection view)
+              (entity-set view "hover" nil)
+              (entity-set view "active" nil)
+              (entity-set view "focus" nil)
+              (entity-set view "dragging" #f)
+              (entity-set view "drag-moved" #f)
+              #t)
+            (let ((block (html-hit-block hit))
+                  (offset (html-hit-offset hit))
+                  (key (html-hit-key hit)))
+              (html-set-selection view block offset block offset)
+              (entity-set view "hover" key)
+              (entity-set view "active" key)
+              (entity-set view "dragging" #t)
+              (entity-set view "drag-moved" #f)
+              (entity-set view "focus" key)
+              #t)))))
+
+(define (html-on-mouse-released view layout button mx my)
+  (if (not (= button MOUSE-LEFT))
+      nil
+      (let* ((hit (html-hit-test layout mx my))
+             (hit-key (if (null? hit) nil (html-hit-key hit)))
+             (active (entity-get view "active"))
+             (moved (entity-get view "drag-moved"))
+             (clicked (if (and active (not moved)
+                               (equal? active hit-key))
+                          active nil)))
+        (entity-set view "dragging" #f)
+        (entity-set view "active" nil)
+        (entity-set view "drag-moved" #f)
+        (entity-set view "hover" hit-key)
+        (if clicked
+            (begin
+              (html-clear-selection view)
+              clicked)
+            nil))))
+
+(define (html-join-strings items separator)
+  (cond
+    ((null? items) "")
+    ((null? (cdr items)) (car items))
+    (else (string-append (car items) separator
+                         (html-join-strings (cdr items) separator)))))
+
+(define (html-selection-parts blocks view acc)
+  (if (null? blocks)
+      acc
+      (let* ((block (car blocks))
+             (range (html-block-selection-range view block)))
+        (if (null? range)
+            (html-selection-parts (cdr blocks) view acc)
+            (let* ((text (nth 7 block))
+                   (start (car range))
+                   (end (nth 1 range))
+                   (piece (string-take (string-drop text start) (- end start))))
+              (html-selection-parts (cdr blocks) view (cons piece acc)))))))
+
+(define (html-selection-text view layout)
+  (let ((ordered (html-selection-ordered view)))
+    (if (null? ordered)
+        ""
+        (html-join-strings
+          (reverse (html-selection-parts layout view nil)) "\n"))))
+
+(define (html-copy-selection view layout)
+  (let ((text (html-selection-text view layout)))
+    (if (> (string-byte-length text) 0)
+        (begin
+          (clipboard-set-text text)
+          #t)
+        #f)))
+
+; ============================ PAINT ============================
+
+(define (html-segment-selection-range seg range)
+  (if (null? range)
+      nil
+      (let ((ss (nth 7 seg))
+            (se (nth 8 seg))
+            (rs (car range))
+            (re (nth 1 range)))
+        (let ((start (if (> ss rs) ss rs))
+              (end (if (< se re) se re)))
+          (if (< start end) (list start end) nil)))))
+
+(define (html-draw-segment view seg range)
+  (let* ((tag (nth 0 seg))
+         (text (nth 1 seg))
+         (sx (nth 2 seg))
+         (sy (nth 3 seg))
+         (sw (nth 4 seg))
+         (sh (nth 5 seg))
+         (key (nth 9 seg))
+         (scale (nth 10 seg))
+         (hover (and (pair? key) (equal? key (entity-get view "hover"))))
+         (active (and (pair? key) (equal? key (entity-get view "active"))))
+         (focused (and (pair? key) (equal? key (entity-get view "focus"))))
+         (text-x (if (equal? tag 'button) (+ sx 8) sx)))
+    (if (equal? tag 'mark)
+        (draw-rect sx sy sw sh 255 230 120 255 1)
+        (if (equal? tag 'code)
+            (draw-rect sx sy sw sh 30 36 48 255 1)
+            (if (equal? tag 'button)
+                (draw-rect sx sy sw sh
+                  (if active 40
+                      (if hover 80 50))
+                  (if active 60 (if hover 105 70))
+                  (if active 85 (if hover 145 95)) 255 1)
+                nil)))
+    (let ((sr (html-segment-selection-range seg range)))
+      (if (not (null? sr))
+          (let* ((local-start (- (car sr) (nth 7 seg)))
+                 (local-end (- (nth 1 sr) (nth 7 seg)))
+                 (prefix (string-take text local-start))
+                 (selected (string-take (string-drop text local-start)
+                                        (- local-end local-start)))
+                 (px (+ text-x (string-width prefix scale)))
+                 (pw (string-width selected scale)))
+            (draw-rect px sy pw sh 55 75 110 180 1))
+          nil))
+    (let ((color
+            (cond
+              ((equal? tag 'link)
+               (if active (list 255 205 120)
+                   (if hover (list 255 255 255) (list 120 200 255))))
+              ((equal? tag 'button) (list 245 248 255))
+              ((equal? tag 'code) (list 255 205 150))
+              ((equal? tag 'mark) (list 30 30 30))
+              (else (list 222 228 238)))))
+      (draw-text text text-x sy
+        (car color) (nth 1 color) (nth 2 color) 255 scale))
+    (if (equal? tag 'link)
+        (let ((line-color
+                (if active (list 255 205 120)
+                    (if hover (list 255 255 255) (list 90 165 225)))))
+          (draw-rect text-x (+ sy sh -2) (if (equal? tag 'button) (- sw 16) sw)
+                     (if focused 2 1)
+                     (car line-color) (nth 1 line-color) (nth 2 line-color)
+                     255 1))
+        nil)
+    (if (and (equal? tag 'button) focused)
+        (draw-rect sx sy sw sh 120 200 255 255 0)
+        nil)
+    #t))
+
+(define (html-draw-lines lines view range)
+  (if (null? lines)
+      nil
+      (begin
+        (html-draw-segments (nth 5 (car lines)) view range)
+        (html-draw-lines (cdr lines) view range))))
+
+(define (html-draw-segments segments view range)
+  (if (null? segments)
+      nil
+      (begin
+        (html-draw-segment view (car segments) range)
+        (html-draw-segments (cdr segments) view range))))
+
+(define (html-draw-blocks blocks view)
+  (if (null? blocks)
+      nil
+      (let* ((block (car blocks))
+             (range (html-block-selection-range view block)))
+        (html-draw-lines (nth 8 block) view range)
+        (html-draw-blocks (cdr blocks) view))))
+
+(define (html-paint view layout)
+  (html-draw-blocks layout view)
+  #t)

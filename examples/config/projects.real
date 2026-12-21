@@ -3,6 +3,7 @@
 ; folder containing manifest.real.
 (define engine-example-project-files
   (list "examples/game/ui_showcase.real"
+        "examples/game/html_ui_demo.real"
         "character-editor/main.real"
         "examples/game/image_demo.real"
         "examples/game/ui_controls_gallery.real"
