@@ -109,10 +109,12 @@ builds `build/linux-headless-release/bin/real-runtime-native`, a freestanding
 x86-64 ELF that loads `arbiter/real/runtime.real` via the pure-REAL evaluator
 and runs the same headless bootstrap without the C interpreter. The native seed
 now includes headless host services for environment lookup, directory listing,
-file read/write/delete, config/cache paths, manifest world discovery and
-passive-data discovery, so the launcher/world workbench can run headlessly.
+file read/write/delete, config/cache paths, manifest world discovery,
+passive-data discovery, isolated project-test execution, source forms/spans and
+F1 source viewer line reads, so the launcher/world workbench can run headlessly.
 The parity tests compare the legacy C path, `--real-runtime`, and the native
-seed on the same REAL bootstrap and launcher fixtures.
+seed on the same REAL bootstrap and launcher fixtures, including passing and
+failing world tests with structured error node/span diagnostics.
 
 F1 opens the global command overlay in the launcher and any project. Escape
 closes the overlay; Escape with it closed quits. The overlay includes an

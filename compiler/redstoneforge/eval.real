@@ -24,6 +24,8 @@
 (define rsfrg-eval-globals nil)
 (define rsfrg-eval-stage nil)
 (define rsfrg-eval-transaction-active #f)
+(define rsfrg-eval-isolated #f)
+(define rsfrg-eval-project-root "")
 
 ; ------------------------------------------------------------- error helpers
 
@@ -179,12 +181,14 @@
                           (rsfrg-eval-dispatch-cell index))))))))))
 
 (define (rsfrg-eval-sync-dispatch! name value)
-  (let ((index (rsfrg-eval-dispatch-index name)))
-    (if (null? index)
-        #t
-        (begin
-          (dispatch-set! index (rsfrg-eval-externalize value))
-          #t))))
+  (if rsfrg-eval-isolated
+      #t
+      (let ((index (rsfrg-eval-dispatch-index name)))
+        (if (null? index)
+            #t
+            (begin
+              (dispatch-set! index (rsfrg-eval-externalize value))
+              #t)))))
 
 (define (rsfrg-eval-stage-put name value define-flag)
   (let ((entry (list name (rsfrg-eval-make-cell value) define-flag)))
@@ -251,11 +255,38 @@
 (define (rsfrg-eval-path-join directory name)
   (if (or (not (string? directory)) (= (string-byte-length directory) 0))
       name
-      (let ((last (string-byte-code directory
-                    (- (string-byte-length directory) 1))))
-        (if (or (= last 47) (= last 92))
-            (string-append directory name)
-            (string-append directory "/" name)))))
+      (if (or (and (> (string-byte-length name) 0)
+                   (= (string-byte-code name 0) 47))
+              (and (> (string-byte-length name) 1)
+                   (= (string-byte-code name 1) 58)))
+          name
+          (let ((last (string-byte-code directory
+                        (- (string-byte-length directory) 1))))
+            (if (or (= last 47) (= last 92))
+                (string-append directory name)
+                (string-append directory "/" name))))))
+
+(define (rsfrg-eval-project-path path)
+  (if (and (string? rsfrg-eval-project-root)
+           (> (string-byte-length rsfrg-eval-project-root) 0))
+      (rsfrg-eval-path-join rsfrg-eval-project-root path)
+      path))
+
+(define (rsfrg-eval-path-dirname path)
+  (let ((index (- (string-byte-length path) 1)))
+    (let ((found (rsfrg-eval-path-last-separator path index)))
+      (cond
+        ((< found 0) ".")
+        ((= found 0) "/")
+        (else (string-byte-slice path 0 found))))))
+
+(define (rsfrg-eval-path-last-separator path index)
+  (if (< index 0)
+      -1
+      (let ((code (string-byte-code path index)))
+        (if (or (= code 47) (= code 92))
+            index
+            (rsfrg-eval-path-last-separator path (- index 1))))))
 
 (define (rsfrg-eval-config-directory)
   (let ((override (getenv "REDEN_CONFIG_DIR")))
@@ -284,6 +315,71 @@
                       (rsfrg-eval-path-join home ".cache")
                       "RedFountainEngine")
                     ".redenfountain-cache")))))))
+
+; ---------------------------------------------------- source forms/spans
+
+(define (rsfrg-eval-source-forms nodes)
+  (if (not (pair? nodes))
+      nil
+      (cons (list (rsfrg-node-start (car nodes))
+                  (rsfrg-node-end (car nodes)))
+            (rsfrg-eval-source-forms (cdr nodes)))))
+
+(define (rsfrg-eval-node-span node depth acc)
+  (let ((start (rsfrg-node-start node))
+        (end (rsfrg-node-end node))
+        (kind (rsfrg-node-kind node))
+        (data (rsfrg-node-data node)))
+    (cond
+      ((equal? kind 'list)
+       (let* ((items (car data))
+              (tail (cdr data))
+              (next (cons (list start end depth) acc))
+              (next (rsfrg-eval-source-list-spans items (+ depth 1) next)))
+         (if (rsfrg-node? tail)
+             (rsfrg-eval-node-span tail (+ depth 1) next)
+             next)))
+      ((or (equal? kind 'quote) (equal? kind 'quasiquote)
+           (equal? kind 'unquote) (equal? kind 'unquote-splicing))
+       (rsfrg-eval-node-span data depth
+         (cons (list start end depth) acc)))
+      (else
+       (cons (list start end depth) acc)))))
+
+(define (rsfrg-eval-source-list-spans items depth acc)
+  (if (not (pair? items))
+      acc
+      (rsfrg-eval-source-list-spans (cdr items) depth
+        (rsfrg-eval-node-span (car items) depth acc))))
+
+(define (rsfrg-eval-source-spans-loop nodes acc)
+  (if (not (pair? nodes))
+      acc
+      (rsfrg-eval-source-spans-loop (cdr nodes)
+        (rsfrg-eval-node-span (car nodes) 0 acc))))
+
+(define (rsfrg-eval-span-less? a b)
+  (let ((sa (nth 0 a)) (sb (nth 0 b)))
+    (if (= sa sb)
+        (< (nth 2 a) (nth 2 b))
+        (< sa sb))))
+
+(define (rsfrg-eval-insert-span span spans)
+  (cond
+    ((not (pair? spans)) (list span))
+    ((rsfrg-eval-span-less? span (car spans)) (cons span spans))
+    (else (cons (car spans)
+                (rsfrg-eval-insert-span span (cdr spans))))))
+
+(define (rsfrg-eval-sort-spans spans sorted)
+  (if (not (pair? spans))
+      sorted
+      (rsfrg-eval-sort-spans (cdr spans)
+        (rsfrg-eval-insert-span (car spans) sorted))))
+
+(define (rsfrg-eval-source-spans nodes)
+  (rsfrg-eval-sort-spans
+    (rsfrg-eval-source-spans-loop nodes nil) nil))
 
 ; ---------------------------------------------------------------- builtins
 
@@ -473,6 +569,8 @@
       (equal? name 'engine-cache-path)
       (equal? name 'engine-source-stamp)
       (equal? name 'input-text-mode)
+      (equal? name 'source-forms) (equal? name 'source-spans)
+      (equal? name 'engine-run-project-test)
       (equal? name 'error)))
 
 (define (rsfrg-eval-call-builtin name args)
@@ -705,7 +803,8 @@
            (rsfrg-eval-split-lines-result text 0 0 (string-byte-length text) nil))))
     ((equal? name 'project-file)
      (rsfrg-eval-expect-count args 1 name)
-     (project-file (rsfrg-eval-expect-string (car args) name)))
+     (rsfrg-eval-project-path
+       (rsfrg-eval-expect-string (car args) name)))
     ((equal? name 'string-split-lines)
      (rsfrg-eval-expect-count args 1 name)
      (string-split-lines (rsfrg-eval-expect-string (car args) name)))
@@ -723,6 +822,25 @@
        (if (nth 0 read)
            (map rsfrg->datum (nth 1 read))
            (rsfrg-eval-fail (rsfrg-eval-result-message read)))))
+    ((equal? name 'source-forms)
+     (rsfrg-eval-expect-count args 1 name)
+     (let ((read (rsfrg-r-read-all-result
+                   (rsfrg-eval-expect-string (car args) name))))
+       (if (nth 0 read)
+           (rsfrg-eval-source-forms (nth 1 read))
+           nil)))
+    ((equal? name 'source-spans)
+     (rsfrg-eval-expect-count args 1 name)
+     (let ((read (rsfrg-r-read-all-result
+                   (rsfrg-eval-expect-string (car args) name))))
+       (if (nth 0 read)
+           (rsfrg-eval-source-spans (nth 1 read))
+           nil)))
+    ((equal? name 'engine-run-project-test)
+     (rsfrg-eval-expect-count args 2 name)
+     (rsfrg-eval-run-project-test-result
+       (rsfrg-eval-expect-string (car args) name)
+       (rsfrg-eval-expect-string (nth 1 args) name)))
     ((equal? name 'try-eval)
      (rsfrg-eval-expect-count args 1 name)
      (let ((caught
@@ -1104,7 +1222,9 @@
   (let ((updates (rsfrg-eval-prepare-updates rsfrg-eval-stage))
         (new-globals (rsfrg-eval-commit-globals
                        rsfrg-eval-stage rsfrg-eval-globals)))
-    (rsfrg-eval-apply-updates updates)
+    (if rsfrg-eval-isolated
+        #t
+        (rsfrg-eval-apply-updates updates))
     (set! rsfrg-eval-globals new-globals)
     (set! rsfrg-eval-stage nil)
     #t))
@@ -1196,6 +1316,120 @@
 
 (define (rsfrg-latch-reload-file path)
   (rsfrg-eval-file-result path))
+
+(define (rsfrg-eval-set-project-root root)
+  (set! rsfrg-eval-project-root (if (string? root) root ""))
+  #t)
+
+(define (rsfrg-eval-test-restore saved-globals saved-stage saved-isolated saved-root)
+  (set! rsfrg-eval-globals saved-globals)
+  (set! rsfrg-eval-stage saved-stage)
+  (set! rsfrg-eval-isolated saved-isolated)
+  (set! rsfrg-eval-project-root saved-root)
+  #t)
+
+(define (rsfrg-eval-test-update-result path line column)
+  (let ((cell (rsfrg-eval-lookup-cell nil 'update)))
+    (if (not cell)
+        (list #t "passed" "test" path 0 0)
+        (let ((caught
+                (catch-result 'rsfrg-eval-error
+                  (lambda ()
+                    (rsfrg-eval-apply-value
+                      (rsfrg-eval-cell-ref cell) nil)))))
+          (if (nth 0 caught)
+              (list #t "passed" "test" path 0 0)
+              (list #f
+                    (if (string? (nth 1 caught))
+                        (nth 1 caught)
+                        (rsfrg-eval-result-message caught))
+                    "runtime" path line column))))))
+
+(define (rsfrg-eval-node-items node)
+  (if (rsfrg-node-list? node)
+      (car (rsfrg-node-data node))
+      nil))
+
+(define (rsfrg-eval-node-named? node name)
+  (and (rsfrg-node? node)
+       (rsfrg-node-atom? node)
+       (symbol? (rsfrg-node-data node))
+       (equal? (rsfrg-node-data node) name)))
+
+(define (rsfrg-eval-update-definition? node)
+  (let ((items (rsfrg-eval-node-items node)))
+    (if (and (>= (length items) 2)
+             (rsfrg-eval-node-named? (car items) 'define))
+        (let ((target (nth 1 items)))
+          (or (rsfrg-eval-node-named? target 'update)
+              (and (rsfrg-node-list? target)
+                   (let ((parts (rsfrg-eval-node-items target)))
+                     (and (pair? parts)
+                          (rsfrg-eval-node-named? (car parts) 'update))))))
+        #f)))
+
+(define (rsfrg-eval-update-position-loop nodes)
+  (cond
+    ((not (pair? nodes)) (list 1 1))
+    ((rsfrg-eval-update-definition? (car nodes))
+     (list (rsfrg-node-line (car nodes))
+           (rsfrg-node-column (car nodes))))
+    (else (rsfrg-eval-update-position-loop (cdr nodes)))))
+
+(define (rsfrg-eval-update-position nodes)
+  (rsfrg-eval-update-position-loop nodes))
+
+(define (rsfrg-eval-test-run-loaded path)
+  (let ((loaded (rsfrg-load-source-result path)))
+    (if (not (nth 0 loaded))
+        (list #f (rsfrg-eval-result-message loaded) "io" path 0 0)
+        (let ((expanded (rsfrg-expand-syntax-list-result
+                          (rsfrg-eval-filter-macro-defs (nth 1 loaded))
+                          path)))
+          (if (not (nth 0 expanded))
+              (list #f (rsfrg-eval-result-message expanded)
+                    "syntax" path 1 1)
+              (let* ((nodes (nth 1 expanded))
+                     (position (rsfrg-eval-update-position nodes))
+                     (ran (rsfrg-eval-run-forms
+                            (rsfrg-eval-nodes-to-data nodes))))
+                (if (not (nth 0 ran))
+                    (list #f
+                          (if (string? (nth 1 ran))
+                              (nth 1 ran)
+                              (rsfrg-eval-result-message ran))
+                          "runtime" path
+                          (nth 0 position) (nth 1 position))
+                    (rsfrg-eval-test-update-result
+                      path (nth 0 position) (nth 1 position)))))))))
+
+(define (rsfrg-eval-test-file-result path root)
+  (let ((saved-globals rsfrg-eval-globals)
+        (saved-stage rsfrg-eval-stage)
+        (saved-isolated rsfrg-eval-isolated)
+        (saved-root rsfrg-eval-project-root))
+    (set! rsfrg-eval-isolated #t)
+    (set! rsfrg-eval-project-root (if (string? root) root ""))
+    (let ((result (rsfrg-eval-test-run-loaded path)))
+      (rsfrg-eval-test-restore
+        saved-globals saved-stage saved-isolated saved-root)
+      result)))
+
+(define (rsfrg-eval-run-project-test-result spec test-path)
+  (let* ((trimmed (rsfrg-eval-strip-trailing-slash spec))
+         (manifest (if (file-directory? trimmed)
+                       (rsfrg-eval-path-join trimmed "manifest.real")
+                       trimmed))
+         (root (rsfrg-eval-path-dirname manifest))
+         (full-test (rsfrg-eval-path-join root test-path)))
+    (rsfrg-eval-test-file-result full-test root)))
+
+(define (rsfrg-eval-strip-trailing-slash path)
+  (let ((length (string-byte-length path)))
+    (if (and (> length 1)
+             (= (string-byte-code path (- length 1)) 47))
+        (rsfrg-eval-strip-trailing-slash (string-byte-slice path 0 (- length 1)))
+        path)))
 
 ; Call a latched/global REAL closure from native bootstrap code without opening
 ; an outer top-level transaction. Nested load-file calls can then commit their

@@ -23,14 +23,48 @@
 (define (engine-current-project)
   runtime-native-project)
 
+(define (runtime-native-manifest-path path)
+  (if (file-directory? path)
+      (runtime-path-join path "manifest.real")
+      path))
+
+(define (runtime-native-last-slash path index)
+  (cond
+    ((< index 0) -1)
+    ((or (= (string-byte-code path index) 47)
+         (= (string-byte-code path index) 92)) index)
+    (else (runtime-native-last-slash path (- index 1)))))
+
+(define (runtime-native-parent-dir path)
+  (let ((slash (runtime-native-last-slash path
+                 (- (string-byte-length path) 1))))
+    (cond
+      ((< slash 0) ".")
+      ((= slash 0) "/")
+      (else (string-byte-slice path 0 slash)))))
+
+(define (runtime-native-project-root path)
+  (if (file-directory? path)
+      path
+      (if (and (> (string-byte-length path) 13)
+               (equal? (string-byte-drop path (- (string-byte-length path) 13))
+                       "/manifest.real"))
+          (runtime-native-parent-dir path)
+          "")))
+
 (define (launch-project path)
   (let ((result (rsfrg-eval-file-result path)))
     (if (nth 0 result)
-        #t
+        (begin
+          (rsfrg-eval-set-project-root (runtime-native-project-root path))
+          #t)
         (begin
           (print "RUNTIME-NATIVE-LAUNCH-ERR")
           (print (nth 1 result))
           #f))))
+
+(define (engine-run-project-test manifest test-path)
+  (rsfrg-eval-run-project-test-result manifest test-path))
 
 (define (engine-load-file path)
   (let ((result (rsfrg-eval-file-result path)))

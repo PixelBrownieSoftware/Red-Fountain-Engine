@@ -1,5 +1,7 @@
 ; REAL headless launcher/world-workbench parity fixture.
 ; Runs through the C-hosted bootstrap oracle and the native REAL runtime seed.
+(define (display-size) (list 1280 720))
+(define (display-mouse-pos) (list 0 0))
 (define (runtime-launcher-check condition message)
   (if condition #t (error message)))
 
@@ -16,6 +18,12 @@
     ((null? worlds) nil)
     ((equal? (ww-world-id (car worlds)) id) (car worlds))
     (else (runtime-launcher-find-world (cdr worlds) id))))
+
+(define (runtime-launcher-index-of item items index)
+  (cond
+    ((null? items) nil)
+    ((equal? item (car items)) index)
+    (else (runtime-launcher-index-of item (cdr items) (+ index 1)))))
 
 (define (update)
   (runtime-launcher-check
@@ -74,7 +82,28 @@
       (> (length (de-sections)) 0)
       "passive data editor did not parse fixture sections")
     (runtime-launcher-check (data-editor-close)
-      "passive data editor did not close"))
+      "passive data editor did not close")
+    (let ((passing (ww-run-test world "tests/test.real")))
+      (runtime-launcher-check
+        (and (pair? passing) (nth 2 passing))
+        "passing fixture test did not pass through test runner")
+      (runtime-launcher-check
+        (equal? (nth 1 passing) "tests/test.real")
+        "passing fixture result named wrong test"))
+    (let ((failing (ww-run-test world "tests/fail.real")))
+      (runtime-launcher-check
+        (and (pair? failing) (not (nth 2 failing)))
+        "failing fixture test unexpectedly passed")
+      (runtime-launcher-check
+        (equal? (nth 3 failing) "expected fixture failure")
+        "failing fixture message mismatch")
+      (runtime-launcher-check
+        (and (> (nth 6 failing) 0) (> (nth 7 failing) 0))
+        "failing fixture lacked error line/column")
+      (runtime-launcher-check
+        (and (> (nth 9 failing) (nth 8 failing))
+             (> (string-byte-length (nth 10 failing)) 0))
+        "failing fixture lacked error node/span")))
   (engine-command-refresh-menu)
   (let ((menu (entity-get engine-command-state "menu")))
     (runtime-launcher-check
@@ -83,4 +112,18 @@
     (runtime-launcher-check
       (runtime-launcher-has? "Red Stone Forge" (nth 1 menu))
       "Red Stone Forge missing from F1 menu"))
+  (engine-source-viewer-open)
+  (let* ((files (entity-get engine-command-state "source-files"))
+         (compiler-index (runtime-launcher-index-of
+                           "compiler/real_expr_compiler.real" files 0)))
+    (runtime-launcher-check
+      (not (null? files))
+      "F1 source viewer found no REAL files")
+    (runtime-launcher-check (number? compiler-index)
+      "F1 source viewer missed compiler source")
+    (engine-source-viewer-select-file compiler-index)
+    (runtime-launcher-check
+      (> (length (entity-get engine-command-state "source-lines")) 0)
+      "F1 source viewer did not read source lines"))
+  (engine-source-viewer-close)
   (print "REAL-LAUNCHER-PARITY-OK"))

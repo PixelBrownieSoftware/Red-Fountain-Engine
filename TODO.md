@@ -29,9 +29,12 @@
       env/dirs/files/config/cache, manifest world discovery, passive data
       discovery, action menus, F1 command state and launcher parity tests
       (C legacy, C `--real-runtime`, and native seed).
+- [x] Native headless project-test runner isolation, failing-test structured
+      error node/span diagnostics (`source-forms`/`source-spans`), and F1 source
+      viewer coverage.
 - [ ] Grow the REAL runtime host shims/evaluator into full interpreter/VM,
-      reload, compiled-project/test-runner bridge and windowed host
-      equivalents; then freeze/archive the C interpreter as legacy.
+      reload, compiled-project bridge and windowed host equivalents; then
+      freeze/archive the C interpreter as legacy.
 
 ## Testing policy: REAL tests first, C as matchup
 
