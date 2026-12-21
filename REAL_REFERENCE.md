@@ -355,6 +355,25 @@ interpreter-global functions.
   prompt and reads one line from stdin, stripping CR/LF and returning `nil` on
   EOF. They are available in all host modes; `--cli`/`--arc` (the Arbiter Reden
   Command) loads the project and calls top-level `(console-main)` once.
+- `arbiter/real/cli_menu.real` adds reusable line-oriented menus for the
+  Arbiter Reden Command (loading `inverse_parser.real` and
+  `interactive-fiction/core.real`):
+  - Options are `(id label [alias ...])` records. `cli-menu-format-options`
+    renders numbered lines (including multi-digit numbers).
+    `cli-menu-resolve options line config` returns `(selected id)`, `(cancel)`,
+    `(help)`, or `(error message)` and accepts a number, exact ID/label/alias,
+    or unique prefix; config entries include `(case-insensitive #t/#f)`,
+    `(prompt "> ")`, `(help "...")` and `(command-prefix "Command: ")`.
+  - `cli-menu-select` / `cli-menu-select-config` prompt until a valid choice
+    or EOF (`nil`), returning `"@cancel"` for cancellation and printing
+    validation errors before re-prompting. `cli-menu-select-refresh` /
+    `cli-menu-select-refresh-config` take a zero-arg options provider and
+    refresh/redisplay if options change after input (stale-option guard).
+  - `cli-menu-controller` / `cli-menu-controller-config` run an
+    interactive-fiction controller menu loop with multi-slot completion,
+    numbered/prefix selection, `@back`, `@execute`, cancellation/EOF, help,
+    handler-message output and stale-menu refresh; `?`/`help`, `@back` and
+    `@execute` are recognized shortcuts when not shadowed by an option ID.
 - `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `floor` are host math functions. `floor` accepts one finite number (the rsfrg native runtime supports fixnum and boxed binary64 float numbers and implements `floor`/`sqrt` for both).
   `random-u32` is seeded by the game host. Headless supports `--seed`,
   `--step-us`, `--duration-us`, `(simulation-time-us)` and
@@ -739,7 +758,8 @@ neither a natural-language parser nor a serializer.
 ### Interactive-fiction controller
 
 Load `arbiter/real/inverse_parser.real` followed by
-`interactive-fiction/core.real`. Create
+`interactive-fiction/core.real` (or load `arbiter/real/cli_menu.real`, which
+loads both and provides the console menu loop). Create
 `(if-controller world actions targets)`, where `world` is caller-owned,
 actions are `(id label arity target-predicate handler)` and targets are
 `(id label)`. Arity is 0 or 1. Predicates and handlers both receive

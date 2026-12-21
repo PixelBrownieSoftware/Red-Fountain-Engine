@@ -96,6 +96,21 @@ when the hook is missing, and rejects `--headless`/simulation options. It is a
 basic line-oriented interface: no ANSI/TUI, raw mode or live reload while the
 loop is running. `--headless` remains the deterministic tick runner.
 
+For numbered menus and inverse-parser commands, load
+`arbiter/real/cli_menu.real` (it loads `inverse_parser.real` and
+`interactive-fiction/core.real`). It provides formatted `(id label [alias ...])`
+menus, numbers (including multi-digit), ID/label/alias prefixes, optional
+`(case-insensitive #f)`, help (`?`/`help`), `@back`/`@execute`/`@cancel`,
+validation re-prompting, dynamic stale-option refresh
+(`cli-menu-select-refresh-config`), and a controller loop:
+
+```lisp
+(load-file "arbiter/real/cli_menu.real")
+(define (console-main)
+  (cli-menu-controller-config controller
+    (list (list 'prompt "> "))))
+```
+
 ## REAL compiler and VM bootstrap
 
 RedFountainEngine has a self-hosting REAL-in-REAL compiler path:

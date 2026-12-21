@@ -235,6 +235,12 @@ add_test(NAME ArbiterRedenCommandTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli_
     $<TARGET_FILE:game>)
 set_tests_properties(ArbiterRedenCommandTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+reden_add_real_test(ArbiterRedenCommandMenuLogicTest tests/cli_menu_test.real)
+set_tests_properties(ArbiterRedenCommandMenuLogicTest PROPERTIES TIMEOUT 30)
+add_test(NAME ArbiterRedenCommandMenuTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli_menu_test.sh"
+    $<TARGET_FILE:game>)
+set_tests_properties(ArbiterRedenCommandMenuTest PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
 
 reden_add_real_test(CharacterEditorLogicTest character-editor/logic-test.real)
 reden_add_real_test(UIControlsGalleryTest tests/ui_controls_gallery.real)

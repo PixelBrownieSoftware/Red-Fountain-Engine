@@ -1,0 +1,388 @@
+; Reusable line-oriented menu helpers for the Arbiter Reden Command.
+;
+; Designed for arbiter/real/inverse_parser.real and the interactive-fiction
+; controller. Options are (id label [alias ...]) records. C provides only
+; console-read-line/console-write; rendering, validation, aliases, help,
+; stale-option refresh and controller dispatch are REAL policy here.
+;
+; Config is a list of (key value) pairs:
+;   (case-insensitive #t)   ASCII case-insensitive IDs/labels/aliases (default #t)
+;   (prompt "> ")           input prompt (default "> ")
+;   (help "...")            help text shown for "?" / "help"
+;   (command-prefix "Command: ") heading prefix for controller menus
+
+(load-file "arbiter/real/inverse_parser.real")
+(load-file "interactive-fiction/core.real")
+
+; ------------------------------------------------------------------ text/config
+
+(define (cli-menu-value-text value)
+  (if (string? value) value (write-to-string value)))
+
+(define (cli-menu-write-line value)
+  (console-write (cli-menu-value-text value))
+  (console-write "\n"))
+
+(define (cli-menu-config-entry config key)
+  (cond
+    ((null? config) #f)
+    ((pair? config)
+     (let ((entry (car config)))
+       (if (and (pair? entry) (equal? (car entry) key))
+           entry
+           (cli-menu-config-entry (cdr config) key))))
+    (else #f)))
+
+(define (cli-menu-config-get config key default)
+  (let ((entry (cli-menu-config-entry config key)))
+    (if entry
+        (let ((rest (cdr entry)))
+          (if (pair? rest) (car rest) rest))
+        default)))
+
+(define (cli-menu-config-bool config key default)
+  (let ((value (cli-menu-config-get config key default)))
+    (if (if (equal? value #t) #t (equal? value #f))
+        value
+        default)))
+
+(define (cli-menu-config-string config key default)
+  (let ((value (cli-menu-config-get config key default)))
+    (if (string? value) value default)))
+
+; --------------------------------------------------------------- string helpers
+
+(define (cli-menu-lower-code code)
+  (if (and (>= code 65) (<= code 90)) (+ code 32) code))
+
+(define (cli-menu-byte-same? left right insensitive)
+  (if insensitive
+      (= (cli-menu-lower-code left) (cli-menu-lower-code right))
+      (= left right)))
+
+(define (cli-menu-string-equal-loop left right index length insensitive)
+  (if (>= index length)
+      #t
+      (if (cli-menu-byte-same? (string-byte-code left index)
+                               (string-byte-code right index) insensitive)
+          (cli-menu-string-equal-loop left right (+ index 1) length insensitive)
+          #f)))
+
+(define (cli-menu-string-equal? left right insensitive)
+  (let ((left-length (string-byte-length left))
+        (right-length (string-byte-length right)))
+    (if (not (= left-length right-length))
+        #f
+        (cli-menu-string-equal-loop left right 0 left-length insensitive))))
+
+(define (cli-menu-prefix-loop text prefix index length insensitive)
+  (if (>= index length)
+      #t
+      (if (cli-menu-byte-same? (string-byte-code text index)
+                               (string-byte-code prefix index) insensitive)
+          (cli-menu-prefix-loop text prefix (+ index 1) length insensitive)
+          #f)))
+
+(define (cli-menu-starts-with? text prefix insensitive)
+  (let ((text-length (string-byte-length text))
+        (prefix-length (string-byte-length prefix)))
+    (if (> prefix-length text-length)
+        #f
+        (cli-menu-prefix-loop text prefix 0 prefix-length insensitive))))
+
+(define (cli-menu-space-code? code)
+  (or (= code 32) (= code 9) (= code 10) (= code 13)))
+
+(define (cli-menu-trim-left text index length)
+  (if (and (< index length)
+           (cli-menu-space-code? (string-byte-code text index)))
+      (cli-menu-trim-left text (+ index 1) length)
+      index))
+
+(define (cli-menu-trim-right text index)
+  (if (and (> index 0)
+           (cli-menu-space-code? (string-byte-code text (- index 1))))
+      (cli-menu-trim-right text (- index 1))
+      index))
+
+(define (cli-menu-trim text)
+  (if (not (string? text))
+      ""
+      (let* ((length (string-byte-length text))
+             (start (cli-menu-trim-left text 0 length))
+             (end (cli-menu-trim-right text length)))
+        (if (>= start end)
+            ""
+            (string-byte-slice text start end)))))
+
+; ------------------------------------------------------------ options/matching
+
+(define (cli-menu-format-options-loop options index acc)
+  (if (null? options)
+      acc
+      (let ((option (car options)))
+        (cli-menu-format-options-loop
+          (cdr options) (+ index 1)
+          (string-append
+            acc
+            (write-to-string index)
+            ". "
+            (cli-menu-value-text
+              (if (pair? option)
+                  (if (pair? (cdr option)) (nth 1 option) option)
+                  option))
+            "\n")))))
+
+(define (cli-menu-format-options options)
+  (cli-menu-format-options-loop options 1 ""))
+
+(define (cli-menu-write-options options)
+  (console-write (cli-menu-format-options options)))
+
+(define (cli-menu-value-matches? value text exact? insensitive)
+  (cond
+    ((string? value)
+     (if exact?
+         (cli-menu-string-equal? value text insensitive)
+         (cli-menu-starts-with? value text insensitive)))
+    ((pair? value)
+     (cli-menu-values-match? value text exact? insensitive))
+    (else #f)))
+
+(define (cli-menu-values-match? values text exact? insensitive)
+  (cond
+    ((null? values) #f)
+    ((pair? values)
+     (if (or (cli-menu-value-matches? (car values) text exact? insensitive)
+             (cli-menu-values-match? (cdr values) text exact? insensitive))
+         #t
+         #f))
+    (else (cli-menu-value-matches? values text exact? insensitive))))
+
+(define (cli-menu-option-matches? option text exact? insensitive)
+  (if (not (and (pair? option) (pair? (cdr option))))
+      #f
+      (let ((terms (cons (nth 0 option)
+                         (cons (nth 1 option)
+                               (if (pair? (cdr (cdr option)))
+                                   (cdr (cdr option))
+                                   nil)))))
+        (cli-menu-values-match? terms text exact? insensitive))))
+
+(define (cli-menu-find-matches options text exact? insensitive acc)
+  (cond
+    ((null? options) (reverse acc))
+    ((pair? options)
+     (if (cli-menu-option-matches? (car options) text exact? insensitive)
+         (cli-menu-find-matches (cdr options) text exact? insensitive
+           (cons (car options) acc))
+         (cli-menu-find-matches (cdr options) text exact? insensitive acc)))
+    (else (reverse acc))))
+
+(define (cli-menu-match-labels matches)
+  (if (null? matches)
+      ""
+      (let ((option (car matches))
+            (rest (cdr matches)))
+        (string-append
+          (cli-menu-value-text (nth 0 option))
+          " ("
+          (cli-menu-value-text (nth 1 option))
+          ")"
+          (if (null? rest)
+              ""
+              (string-append ", " (cli-menu-match-labels rest)))))))
+
+(define (cli-menu-ambiguous-message matches)
+  (string-append
+    "Ambiguous choice: "
+    (cli-menu-match-labels matches)
+    ". Enter a number or more characters."))
+
+(define (cli-menu-digits? text)
+  (let ((length (string-byte-length text)))
+    (if (= length 0)
+        #f
+        (cli-menu-digits-loop? text 0 length))))
+
+(define (cli-menu-digits-loop? text index length)
+  (if (>= index length)
+      #t
+      (let ((code (string-byte-code text index)))
+        (if (and (>= code 48) (<= code 57))
+            (cli-menu-digits-loop? text (+ index 1) length)
+            #f))))
+
+(define (cli-menu-parse-number-loop text index length total)
+  (if (>= index length)
+      total
+      (let ((next (+ (* total 10)
+                     (- (string-byte-code text index) 48))))
+        (if (> next 100000000)
+            #f
+            (cli-menu-parse-number-loop text (+ index 1) length next)))))
+
+(define (cli-menu-parse-number text)
+  (if (cli-menu-digits? text)
+      (cli-menu-parse-number-loop text 0 (string-byte-length text) 0)
+      #f))
+
+(define (cli-menu-resolve options line config)
+  (let ((text (cli-menu-trim line))
+        (insensitive (cli-menu-config-bool config 'case-insensitive #t)))
+    (cond
+      ((= (string-byte-length text) 0)
+       (list 'error "Please enter a choice or '?' for help."))
+      ((equal? text "@cancel")
+       (list 'cancel))
+      ((or (equal? text "cancel") (equal? text "quit") (equal? text "q"))
+       (list 'cancel))
+      (else
+       (let ((exact (cli-menu-find-matches options text #t insensitive nil)))
+         (cond
+           ((and (pair? exact) (null? (cdr exact)))
+            (list 'selected (nth 0 (car exact))))
+           ((pair? exact)
+            (list 'error (cli-menu-ambiguous-message exact)))
+           ((or (equal? text "@execute") (equal? text "execute"))
+            (list 'selected "@execute"))
+           ((or (equal? text "@back") (equal? text "back"))
+            (list 'selected "@back"))
+           ((or (equal? text "?") (equal? text "help"))
+            (list 'help))
+           ((cli-menu-digits? text)
+            (let ((index (cli-menu-parse-number text)))
+              (if (not index)
+                  (list 'error (string-append "Unknown option number: " text))
+                  (if (or (< index 1) (> index (length options)))
+                      (list 'error
+                            (string-append
+                              "Choose a number from 1 to "
+                              (write-to-string (length options))
+                              "."))
+                      (list 'selected (nth 0 (nth (- index 1) options)))))))
+           (else
+            (let ((matches (cli-menu-find-matches options text #f insensitive nil)))
+              (cond
+                ((null? matches)
+                 (list 'error (string-append "Unknown option: " text)))
+                ((null? (cdr matches))
+                 (list 'selected (nth 0 (car matches))))
+                (else
+                 (list 'error (cli-menu-ambiguous-message matches))))))))))))
+
+; ------------------------------------------------------------------- IO loops
+
+(define (cli-menu-prompt config)
+  (cli-menu-config-string config 'prompt "> "))
+
+(define (cli-menu-help-text config)
+  (cli-menu-config-string config 'help
+    "Enter a number, option ID, or prefix. '?' shows help; '@back' goes back; '@execute' commits; '@cancel' stops."))
+
+(define (cli-menu-select-refresh-config provider config)
+  (let ((shown (provider)))
+    (if (null? shown)
+        (begin
+          (cli-menu-write-line "No options available.")
+          "@cancel")
+        (begin
+          (cli-menu-write-options shown)
+          (let ((line (console-read-line (cli-menu-prompt config))))
+            (if (null? line)
+                nil
+                (let ((fresh (provider)))
+                  (if (not (equal? fresh shown))
+                      (begin
+                        (cli-menu-write-line "Options changed; refreshing.")
+                        (cli-menu-select-refresh-config provider config))
+                      (let ((result
+                              (cli-menu-resolve fresh (cli-menu-trim line) config)))
+                        (cond
+                          ((equal? (car result) 'selected)
+                           (nth 1 result))
+                          ((equal? (car result) 'cancel)
+                           "@cancel")
+                          ((equal? (car result) 'help)
+                           (cli-menu-write-line (cli-menu-help-text config))
+                           (cli-menu-select-refresh-config provider config))
+                          (else
+                           (cli-menu-write-line (nth 1 result))
+                           (cli-menu-select-refresh-config provider config))))))))))))
+
+(define (cli-menu-select-refresh provider)
+  (cli-menu-select-refresh-config provider nil))
+
+(define (cli-menu-select-config options config)
+  (cli-menu-select-refresh-config (lambda () options) config))
+
+(define (cli-menu-select options)
+  (cli-menu-select-config options nil))
+
+; ---------------------------------------------------- interactive-fiction menu
+
+(define (cli-menu-controller-heading command-text config)
+  (string-append
+    (cli-menu-config-string config 'command-prefix "Command: ")
+    (cli-menu-value-text command-text)))
+
+(define (cli-menu-controller-loop controller config)
+  (let ((options (if-options controller))
+        (command-text (if-command-text controller)))
+    (if (null? options)
+        (begin
+          (cli-menu-write-line "No options available.")
+          #t)
+        (begin
+          (cli-menu-write-line (cli-menu-controller-heading command-text config))
+          (cli-menu-write-options options)
+          (let ((line (console-read-line (cli-menu-prompt config))))
+            (if (null? line)
+                #t
+                (let ((fresh-options (if-options controller))
+                      (fresh-command (if-command-text controller)))
+                  (if (not (and (equal? fresh-options options)
+                                (equal? fresh-command command-text)))
+                      (begin
+                        (cli-menu-write-line "Options changed; refreshing.")
+                        (cli-menu-controller-loop controller config))
+                      (let ((result
+                              (cli-menu-resolve fresh-options
+                                (cli-menu-trim line) config)))
+                        (cond
+                          ((equal? (car result) 'selected)
+                           (cli-menu-controller-select
+                             controller (nth 1 result) config))
+                          ((equal? (car result) 'cancel) #t)
+                          ((equal? (car result) 'help)
+                           (cli-menu-write-line (cli-menu-help-text config))
+                           (cli-menu-controller-loop controller config))
+                          (else
+                           (cli-menu-write-line (nth 1 result))
+                           (cli-menu-controller-loop controller config))))))))))))
+
+(define (cli-menu-controller-select controller id config)
+  (cond
+    ((equal? id "@cancel") #t)
+    ((equal? id "@execute")
+     (let ((message (if-choose controller "@execute")))
+       (if (not (null? message))
+           (cli-menu-write-line message)
+           #t)
+       (cli-menu-controller-loop controller config)))
+    ((equal? id "@back")
+     (if-choose controller "@back")
+     (cli-menu-controller-loop controller config))
+    (else
+     (if-choose controller id)
+     (cli-menu-controller-loop controller config))))
+
+(define (cli-menu-controller-config controller config)
+  (if (null? controller)
+      (begin
+        (cli-menu-write-line "No interactive-fiction controller provided.")
+        #f)
+      (cli-menu-controller-loop controller config)))
+
+(define (cli-menu-controller controller)
+  (cli-menu-controller-config controller nil))

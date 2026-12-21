@@ -1,0 +1,86 @@
+; Pure logic checks for the Arbiter Reden Command inverse-parser menu helper.
+(load-file "arbiter/real/cli_menu.real")
+
+(define failures 0)
+(define (check condition code)
+  (if condition
+      #t
+      (begin
+        (print (list 'FAIL code))
+        (set! failures (+ failures 1))
+        #f)))
+
+(define (make-options count acc)
+  (if (= count 0)
+      acc
+      (make-options (- count 1)
+        (cons (list (string-append "opt" (write-to-string count))
+                    (string-append "Choice " (write-to-string count)))
+              acc))))
+
+(define options
+  (append (make-options 11 nil)
+          (list (list "opt12" "Choice 12" "pickme"))))
+
+(define letters
+  (list (list "alpha" "Alpha" "a")
+        (list "beta" "Beta" "b")))
+
+(define (expected-format count index acc)
+  (if (> index count)
+      acc
+      (expected-format count (+ index 1)
+        (string-append acc
+          (write-to-string index) ". Choice " (write-to-string index) "\n"))))
+
+(check (equal? (cli-menu-format-options options)
+               (expected-format 12 1 "")) 1)
+(check (equal? (cli-menu-format-options (list (list "a" "A")))
+               "1. A\n") 2)
+
+(define (result-of opts input config)
+  (cli-menu-resolve opts input config))
+
+(check (equal? (result-of options "1" nil) '(selected "opt1")) 10)
+(check (equal? (result-of options "12" nil) '(selected "opt12")) 11)
+(check (equal? (result-of options "opt3" nil) '(selected "opt3")) 12)
+(check (equal? (result-of options "Choice 3" nil) '(selected "opt3")) 13)
+(check (equal? (result-of options "pickme" nil) '(selected "opt12")) 14)
+(check (equal? (result-of options "pick" nil) '(selected "opt12")) 15)
+(check (equal? (result-of options " 3 " nil) '(selected "opt3")) 16)
+
+(check (equal? (result-of letters "ALPH" nil) '(selected "alpha")) 20)
+(check (equal? (result-of letters "A" nil) '(selected "alpha")) 21)
+(check (equal? (result-of letters "ALPH" '((case-insensitive #f)))
+               '(error "Unknown option: ALPH")) 22)
+(check (equal? (result-of letters "alpha" '((case-insensitive #f)))
+               '(selected "alpha")) 23)
+(check (equal? (result-of letters "a" '((case-insensitive #f)))
+               '(selected "alpha")) 24)
+
+(check (equal? (result-of (list (list "go" "Go") (list "grab" "Grab")) "g" nil)
+               '(error "Ambiguous choice: go (Go), grab (Grab). Enter a number or more characters.")) 30)
+(check (equal? (result-of (list (list "go" "Go") (list "grab" "Grab")) "gr" nil)
+               '(selected "grab")) 31)
+
+(check (equal? (result-of options "@cancel" nil) '(cancel)) 40)
+(check (equal? (result-of options "cancel" nil) '(cancel)) 41)
+(check (equal? (result-of options "quit" nil) '(cancel)) 42)
+(check (equal? (result-of options "q" nil) '(cancel)) 43)
+(check (equal? (result-of options "?" nil) '(help)) 44)
+(check (equal? (result-of options "help" nil) '(help)) 45)
+(check (equal? (result-of options "@back" nil) '(selected "@back")) 46)
+(check (equal? (result-of options "@execute" nil) '(selected "@execute")) 47)
+
+(check (equal? (car (result-of options "0" nil)) 'error) 50)
+(check (equal? (nth 1 (result-of options "13" nil))
+               "Choose a number from 1 to 12.") 51)
+(check (equal? (car (result-of options "" nil)) 'error) 52)
+(check (equal? (car (result-of options "   " nil)) 'error) 53)
+(check (equal? (result-of options "nope" nil)
+               '(error "Unknown option: nope")) 54)
+(check (equal? (car (result-of options "1000000000" nil)) 'error) 55)
+
+(if (= failures 0)
+    (print "CLI-MENU-OK")
+    (exit 1))
