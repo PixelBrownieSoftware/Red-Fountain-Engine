@@ -53,6 +53,26 @@ Before building or configuring:
   dependencies. Any additional network download or dependency needs explicit
   user approval first (see below).
 
+## Running the app for the user
+
+The user may say **"run please"** instead of typing launch commands. When they
+do:
+
+- Build the requested backend if it is missing or stale, then launch from the
+  repository root so `load-file`, config and font paths resolve.
+- Default **"run please"** on Linux: build/run `build/linux-x11/game` in the
+  background with stdout/stderr redirected to an ignored log such as
+  `build/run.log`, and report the PID and log path.
+- **"run SDL please"**: use `build/linux-debug/game`.
+- **"run headless please"**: use `build/linux-headless-release/game --headless`
+  with the requested ticks/project; do not open a window.
+- **"run --cli please"** / **"run ARC please"**: use the headless release host
+  with `--cli`.
+- **"stop please"**: stop the game process launched for the user and confirm.
+- If the user names a `.real` file or project, pass it as the launch argument.
+- If a graphical launch fails (for example no `DISPLAY`), report the error from
+  the log instead of silently falling back to headless unless asked.
+
 ## World/project creation workflow
 
 When the user asks to create a new world/project:
