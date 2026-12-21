@@ -46,6 +46,12 @@ bool renderer_2d_begin_frame(Renderer2D *r);
 bool renderer_2d_end_frame(Renderer2D *r);
 bool renderer_2d_present(Renderer2D *r);
 
+/* Scissor/clip stack (screen-space rectangles; pushed clips intersect). */
+bool renderer_2d_push_clip(Renderer2D *r, float x, float y,
+                           float width, float height);
+bool renderer_2d_pop_clip(Renderer2D *r);
+bool renderer_2d_reset_clip(Renderer2D *r);
+
 /* Clear the screen. */
 bool renderer_2d_clear(Renderer2D *r, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);
 

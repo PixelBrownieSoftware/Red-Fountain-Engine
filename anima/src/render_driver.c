@@ -234,6 +234,36 @@ bool render_command_buffer_push_texture_region(RenderCommandBuffer *buffer,
     return true;
 }
 
+bool render_command_buffer_push_clip(RenderCommandBuffer *buffer,
+                                     float x, float y,
+                                     float width, float height) {
+    RenderCommand *command =
+        render_command_buffer_append(buffer, RENDER_COMMAND_PUSH_CLIP);
+    if (!command) return false;
+    command->data.clip.x = x;
+    command->data.clip.y = y;
+    command->data.clip.width = width;
+    command->data.clip.height = height;
+    return true;
+}
+
+bool render_command_buffer_pop_clip(RenderCommandBuffer *buffer) {
+    return render_command_buffer_append(buffer, RENDER_COMMAND_POP_CLIP) != NULL;
+}
+
+bool render_command_buffer_push_transform(RenderCommandBuffer *buffer,
+                                          RenderTransform2D transform) {
+    RenderCommand *command =
+        render_command_buffer_append(buffer, RENDER_COMMAND_PUSH_TRANSFORM);
+    if (!command) return false;
+    command->data.transform = transform;
+    return true;
+}
+
+bool render_command_buffer_pop_transform(RenderCommandBuffer *buffer) {
+    return render_command_buffer_append(buffer, RENDER_COMMAND_POP_TRANSFORM) != NULL;
+}
+
 /* ============================ DEVICE ============================ */
 
 struct RenderDevice {
@@ -385,6 +415,37 @@ bool render_device_draw_texture_region(RenderDevice *device, uint32_t texture,
         width, height, flip_x, flip_y, rotation);
 }
 
+bool render_device_push_clip(RenderDevice *device, float x, float y,
+                             float width, float height) {
+    if (!device || !device->driver) return false;
+    return render_command_buffer_push_clip(&device->commands, x, y, width, height);
+}
+
+bool render_device_pop_clip(RenderDevice *device) {
+    if (!device || !device->driver) return false;
+    return render_command_buffer_pop_clip(&device->commands);
+}
+
+bool render_device_push_transform(RenderDevice *device, float tx, float ty,
+                                  float rotation, float scale_x, float scale_y) {
+    if (!device || !device->driver) return false;
+    float c = cosf(rotation);
+    float sn = sinf(rotation);
+    RenderTransform2D transform;
+    transform.a = c * scale_x;
+    transform.b = sn * scale_x;
+    transform.c = -sn * scale_y;
+    transform.d = c * scale_y;
+    transform.e = tx;
+    transform.f = ty;
+    return render_command_buffer_push_transform(&device->commands, transform);
+}
+
+bool render_device_pop_transform(RenderDevice *device) {
+    if (!device || !device->driver) return false;
+    return render_command_buffer_pop_transform(&device->commands);
+}
+
 bool render_device_texture_valid(RenderDevice *device, uint32_t texture) {
     if (!device || !device->driver) return false;
     if (device->driver->texture_valid)
@@ -466,32 +527,107 @@ bool render_device_set_size(RenderDevice *device, int width, int height) {
 
 /* ============================ SDL ADAPTER ============================ */
 
+#define SDL_TRANSFORM_STACK_MAX 64
+
+typedef struct {
+    Renderer2D *renderer;
+    RenderTransform2D transform;
+    RenderTransform2D stack[SDL_TRANSFORM_STACK_MAX];
+    int stack_depth;
+} SdlDriverState;
+
+static void sdl_transform_identity(RenderTransform2D *m) {
+    m->a = 1.0f; m->b = 0.0f;
+    m->c = 0.0f; m->d = 1.0f;
+    m->e = 0.0f; m->f = 0.0f;
+}
+
+static RenderTransform2D sdl_transform_multiply(const RenderTransform2D *a,
+                                                const RenderTransform2D *b) {
+    RenderTransform2D out;
+    out.a = a->a * b->a + a->c * b->b;
+    out.b = a->b * b->a + a->d * b->b;
+    out.c = a->a * b->c + a->c * b->d;
+    out.d = a->b * b->c + a->d * b->d;
+    out.e = a->a * b->e + a->c * b->f + a->e;
+    out.f = a->b * b->e + a->d * b->f + a->f;
+    return out;
+}
+
+static void sdl_transform_point(const RenderTransform2D *m, float x, float y,
+                                float *out_x, float *out_y) {
+    *out_x = m->a * x + m->c * y + m->e;
+    *out_y = m->b * x + m->d * y + m->f;
+}
+
+static void sdl_transform_bbox(const RenderTransform2D *m,
+                               float x, float y, float w, float h,
+                               float *min_x, float *min_y,
+                               float *max_x, float *max_y) {
+    float cx[4] = {x, x + w, x + w, x};
+    float cy[4] = {y, y, y + h, y + h};
+    for (int i = 0; i < 4; i++) {
+        float px, py;
+        sdl_transform_point(m, cx[i], cy[i], &px, &py);
+        if (i == 0) { *min_x = *max_x = px; *min_y = *max_y = py; }
+        else {
+            if (px < *min_x) *min_x = px;
+            if (px > *max_x) *max_x = px;
+            if (py < *min_y) *min_y = py;
+            if (py > *max_y) *max_y = py;
+        }
+    }
+}
+
+static float sdl_transform_scale_x(const RenderTransform2D *m) {
+    return sqrtf(m->a * m->a + m->b * m->b);
+}
+
+static float sdl_transform_scale_y(const RenderTransform2D *m) {
+    return sqrtf(m->c * m->c + m->d * m->d);
+}
+
+static Renderer2D *sdl_renderer(void *state) {
+    SdlDriverState *driver = state;
+    return driver ? driver->renderer : NULL;
+}
+
 static bool sdl_driver_available(void *state) {
-    return state != NULL && renderer_2d_available();
+    return sdl_renderer(state) != NULL && renderer_2d_available();
 }
 
 static bool sdl_driver_init(void *state, int width, int height,
                             const char *title) {
-    return renderer_2d_init((Renderer2D *)state, width, height, title);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer && renderer_2d_init(renderer, width, height, title);
 }
 
 static void sdl_driver_shutdown(void *state) {
-    renderer_2d_shutdown((Renderer2D *)state);
+    Renderer2D *renderer = sdl_renderer(state);
+    if (renderer) renderer_2d_shutdown(renderer);
 }
 
 static void sdl_driver_destroy(void *state) {
-    Renderer2D *renderer = (Renderer2D *)state;
-    renderer_2d_destroy(&renderer);
+    SdlDriverState *driver = state;
+    if (!driver) return;
+    if (driver->renderer) renderer_2d_destroy(&driver->renderer);
+    free(driver);
 }
 
 static bool sdl_driver_begin_frame(void *state) {
-    return renderer_2d_begin_frame((Renderer2D *)state);
+    SdlDriverState *driver = state;
+    if (!driver || !driver->renderer) return false;
+    sdl_transform_identity(&driver->transform);
+    driver->stack_depth = 0;
+    renderer_2d_reset_clip(driver->renderer);
+    return renderer_2d_begin_frame(driver->renderer);
 }
 
 static bool sdl_driver_execute(void *state,
                                const RenderCommandBuffer *commands) {
-    Renderer2D *renderer = (Renderer2D *)state;
-    if (!renderer || !commands) return false;
+    SdlDriverState *driver = state;
+    if (!driver || !driver->renderer || !commands) return false;
+    Renderer2D *renderer = driver->renderer;
     bool ok = true;
     for (size_t i = 0; i < commands->count; i++) {
         const RenderCommand *command = &commands->commands[i];
@@ -503,61 +639,111 @@ static bool sdl_driver_execute(void *state,
                     command->data.clear.red, command->data.clear.green,
                     command->data.clear.blue, command->data.clear.alpha);
                 break;
-            case RENDER_COMMAND_RECT:
-                step = renderer_2d_draw_rect(
-                    renderer,
-                    command->data.rect.x, command->data.rect.y,
-                    command->data.rect.width, command->data.rect.height,
-                    command->data.rect.red, command->data.rect.green,
-                    command->data.rect.blue, command->data.rect.alpha,
-                    command->data.rect.filled);
+            case RENDER_COMMAND_RECT: {
+                const RenderRectCommand *rc = &command->data.rect;
+                float min_x, min_y, max_x, max_y;
+                sdl_transform_bbox(&driver->transform,
+                                   rc->x, rc->y, rc->width, rc->height,
+                                   &min_x, &min_y, &max_x, &max_y);
+                step = isfinite(min_x) && isfinite(min_y) &&
+                       isfinite(max_x) && isfinite(max_y) &&
+                       renderer_2d_draw_rect(
+                           renderer, min_x, min_y, max_x - min_x,
+                           max_y - min_y, rc->red, rc->green, rc->blue,
+                           rc->alpha, rc->filled);
                 break;
-            case RENDER_COMMAND_LINE:
-                step = renderer_2d_draw_line(
-                    renderer,
-                    command->data.line.x1, command->data.line.y1,
-                    command->data.line.x2, command->data.line.y2,
-                    command->data.line.thickness,
-                    command->data.line.red, command->data.line.green,
-                    command->data.line.blue, command->data.line.alpha);
+            }
+            case RENDER_COMMAND_LINE: {
+                const RenderLineCommand *lc = &command->data.line;
+                float x1, y1, x2, y2;
+                sdl_transform_point(&driver->transform, lc->x1, lc->y1, &x1, &y1);
+                sdl_transform_point(&driver->transform, lc->x2, lc->y2, &x2, &y2);
+                float det = driver->transform.a * driver->transform.d -
+                            driver->transform.b * driver->transform.c;
+                float scale = isfinite(det) ? sqrtf(fabsf(det)) : 1.0f;
+                if (scale < 1e-4f) scale = 1.0f;
+                step = renderer_2d_draw_line(renderer, x1, y1, x2, y2,
+                                             lc->thickness * scale,
+                                             lc->red, lc->green, lc->blue,
+                                             lc->alpha);
                 break;
+            }
             case RENDER_COMMAND_TEXT: {
                 const char *text = render_command_text(commands, command);
                 Renderer2DTexture font = renderer_2d_font_texture(renderer);
+                const RenderTextCommand *tc = &command->data.text;
+                float tx, ty;
+                sdl_transform_point(&driver->transform, tc->x, tc->y, &tx, &ty);
+                float det = driver->transform.a * driver->transform.d -
+                            driver->transform.b * driver->transform.c;
+                float scale = isfinite(det) ? sqrtf(fabsf(det)) : 1.0f;
+                if (scale < 1e-4f) scale = 1.0f;
                 step = text && font != RENDERER2D_TEXTURE_INVALID &&
-                       renderer_2d_draw_text(
-                           renderer, font, text,
-                           command->data.text.x, command->data.text.y,
-                           command->data.text.red, command->data.text.green,
-                           command->data.text.blue, command->data.text.alpha,
-                           command->data.text.scale);
+                       renderer_2d_draw_text(renderer, font, text,
+                                             tx, ty,
+                                             tc->red, tc->green, tc->blue,
+                                             tc->alpha, tc->scale * scale);
                 break;
             }
-            case RENDER_COMMAND_TEXTURE:
+            case RENDER_COMMAND_TEXTURE: {
+                const RenderTextureCommand *tc = &command->data.texture;
+                float cx, cy;
+                sdl_transform_point(&driver->transform, tc->x, tc->y, &cx, &cy);
+                float angle = atan2f(driver->transform.b, driver->transform.a);
+                float sx = sdl_transform_scale_x(&driver->transform);
+                float sy = sdl_transform_scale_y(&driver->transform);
                 step = renderer_2d_draw_texture(
-                    renderer,
-                    (Renderer2DTexture)command->data.texture.texture,
-                    command->data.texture.x, command->data.texture.y,
-                    command->data.texture.width, command->data.texture.height,
-                    command->data.texture.rotation,
-                    command->data.texture.scale_x,
-                    command->data.texture.scale_y);
+                    renderer, (Renderer2DTexture)tc->texture,
+                    cx, cy, tc->width, tc->height,
+                    tc->rotation + angle,
+                    tc->scale_x * sx, tc->scale_y * sy);
                 break;
-            case RENDER_COMMAND_TEXTURE_REGION:
+            }
+            case RENDER_COMMAND_TEXTURE_REGION: {
+                const RenderTextureRegionCommand *r = &command->data.texture_region;
+                float cx, cy;
+                sdl_transform_point(&driver->transform,
+                                    r->x + r->width / 2.0f,
+                                    r->y + r->height / 2.0f, &cx, &cy);
+                float angle = atan2f(driver->transform.b, driver->transform.a);
+                float sx = sdl_transform_scale_x(&driver->transform);
+                float sy = sdl_transform_scale_y(&driver->transform);
+                float w = r->width * sx;
+                float h = r->height * sy;
                 step = renderer_2d_draw_texture_region_rotated(
-                    renderer,
-                    (Renderer2DTexture)command->data.texture_region.texture,
-                    command->data.texture_region.sx,
-                    command->data.texture_region.sy,
-                    command->data.texture_region.sw,
-                    command->data.texture_region.sh,
-                    command->data.texture_region.x,
-                    command->data.texture_region.y,
-                    command->data.texture_region.width,
-                    command->data.texture_region.height,
-                    command->data.texture_region.flip_x,
-                    command->data.texture_region.flip_y,
-                    command->data.texture_region.rotation);
+                    renderer, (Renderer2DTexture)r->texture,
+                    r->sx, r->sy, r->sw, r->sh,
+                    cx - w / 2.0f, cy - h / 2.0f, w, h,
+                    r->flip_x, r->flip_y, r->rotation + angle);
+                break;
+            }
+            case RENDER_COMMAND_PUSH_CLIP: {
+                float min_x, min_y, max_x, max_y;
+                sdl_transform_bbox(&driver->transform,
+                                   command->data.clip.x,
+                                   command->data.clip.y,
+                                   command->data.clip.width,
+                                   command->data.clip.height,
+                                   &min_x, &min_y, &max_x, &max_y);
+                step = renderer_2d_push_clip(renderer, min_x, min_y,
+                                             max_x - min_x, max_y - min_y);
+                break;
+            }
+            case RENDER_COMMAND_POP_CLIP:
+                step = renderer_2d_pop_clip(renderer);
+                break;
+            case RENDER_COMMAND_PUSH_TRANSFORM:
+                if (driver->stack_depth >= SDL_TRANSFORM_STACK_MAX) {
+                    step = false;
+                } else {
+                    driver->stack[driver->stack_depth++] = driver->transform;
+                    driver->transform = sdl_transform_multiply(
+                        &driver->transform, &command->data.transform);
+                }
+                break;
+            case RENDER_COMMAND_POP_TRANSFORM:
+                if (driver->stack_depth > 0)
+                    driver->transform = driver->stack[--driver->stack_depth];
                 break;
             default:
                 step = false;
@@ -569,72 +755,87 @@ static bool sdl_driver_execute(void *state,
 }
 
 static bool sdl_driver_end_frame(void *state) {
-    return renderer_2d_end_frame((Renderer2D *)state);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer && renderer_2d_end_frame(renderer);
 }
 
 static bool sdl_driver_present(void *state) {
-    return renderer_2d_present((Renderer2D *)state);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer && renderer_2d_present(renderer);
 }
 
 static bool sdl_driver_measure_text(void *state, const char *text,
                                     float scale, float *width, float *height) {
-    return renderer_2d_measure_text((Renderer2D *)state, text, scale,
-                                    width, height);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer && renderer_2d_measure_text(renderer, text, scale,
+                                                width, height);
 }
 
 static bool sdl_driver_mouse_pos(void *state, int *mx, int *my) {
-    return renderer_2d_mouse_pos((Renderer2D *)state, mx, my);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer && renderer_2d_mouse_pos(renderer, mx, my);
 }
 
 static bool sdl_driver_set_cursor(void *state, int cursor) {
-    if (cursor < 0 || cursor >= RENDERER2D_CURSOR_COUNT) return false;
-    return renderer_2d_set_cursor((Renderer2D *)state,
-                                  (Renderer2DCursor)cursor);
+    Renderer2D *renderer = sdl_renderer(state);
+    if (!renderer || cursor < 0 || cursor >= RENDERER2D_CURSOR_COUNT)
+        return false;
+    return renderer_2d_set_cursor(renderer, (Renderer2DCursor)cursor);
 }
 
 static void sdl_driver_get_size(void *state, int *width, int *height) {
-    renderer_2d_size((Renderer2D *)state, width, height);
+    Renderer2D *renderer = sdl_renderer(state);
+    if (!renderer) { if (width) *width = 0; if (height) *height = 0; return; }
+    renderer_2d_size(renderer, width, height);
 }
 
 static bool sdl_driver_set_size(void *state, int width, int height) {
-    return renderer_2d_set_size((Renderer2D *)state, width, height);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer && renderer_2d_set_size(renderer, width, height);
 }
 
 static uint32_t sdl_driver_load_texture(void *state, const char *path) {
-    return (uint32_t)renderer_2d_load_texture((Renderer2D *)state, path);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer ? (uint32_t)renderer_2d_load_texture(renderer, path) : 0;
 }
 
 static uint32_t sdl_driver_load_palette_texture(void *state, const char *path,
                                                 const RenderColorSwap *swaps,
                                                 unsigned int count) {
-    if (count > 64) return 0;
+    Renderer2D *renderer = sdl_renderer(state);
+    if (!renderer || count > 64) return 0;
     Renderer2DColorSwap converted[64];
     for (unsigned int i = 0; i < count; i++) {
         memcpy(converted[i].from, swaps[i].from, 3);
         memcpy(converted[i].to, swaps[i].to, 3);
     }
     return (uint32_t)renderer_2d_load_palette_texture(
-        (Renderer2D *)state, path, converted, count);
+        renderer, path, converted, count);
 }
 
 static uint32_t sdl_driver_gradient_atlas(void *state) {
-    return (uint32_t)renderer_2d_gradient_atlas((Renderer2D *)state);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer ? (uint32_t)renderer_2d_gradient_atlas(renderer) : 0;
 }
 
 static void sdl_driver_free_texture(void *state, uint32_t texture) {
-    renderer_2d_free_texture((Renderer2D *)state, (Renderer2DTexture)texture);
+    Renderer2D *renderer = sdl_renderer(state);
+    if (renderer)
+        renderer_2d_free_texture(renderer, (Renderer2DTexture)texture);
 }
 
 static bool sdl_driver_texture_valid(void *state, uint32_t texture) {
-    return renderer_2d_texture_valid((Renderer2D *)state,
-                                     (Renderer2DTexture)texture);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer && renderer_2d_texture_valid(renderer,
+                                                 (Renderer2DTexture)texture);
 }
 
 static bool sdl_driver_texture_size(void *state, uint32_t texture,
                                     int *width, int *height) {
-    return renderer_2d_texture_size((Renderer2D *)state,
-                                    (Renderer2DTexture)texture,
-                                    width, height);
+    Renderer2D *renderer = sdl_renderer(state);
+    return renderer && renderer_2d_texture_size(renderer,
+                                                (Renderer2DTexture)texture,
+                                                width, height);
 }
 
 static const RenderDriver render_driver_sdl = {
@@ -663,9 +864,17 @@ static const RenderDriver render_driver_sdl = {
 RenderDevice *render_device_create_sdl(void) {
     Renderer2D *renderer = renderer_2d_create();
     if (!renderer) return NULL;
-    RenderDevice *device = render_device_create(&render_driver_sdl, renderer);
+    SdlDriverState *state = calloc(1, sizeof(*state));
+    if (!state) {
+        renderer_2d_destroy(&renderer);
+        return NULL;
+    }
+    state->renderer = renderer;
+    sdl_transform_identity(&state->transform);
+    RenderDevice *device = render_device_create(&render_driver_sdl, state);
     if (!device) {
         renderer_2d_destroy(&renderer);
+        free(state);
         return NULL;
     }
     return device;
@@ -682,14 +891,21 @@ RenderDevice *render_device_create_sdl_attached(void *native_window,
         renderer_2d_destroy(&renderer);
         return NULL;
     }
-    RenderDevice *device = render_device_create(&render_driver_sdl, renderer);
+    SdlDriverState *state = calloc(1, sizeof(*state));
+    if (!state) {
+        renderer_2d_destroy(&renderer);
+        return NULL;
+    }
+    state->renderer = renderer;
+    sdl_transform_identity(&state->transform);
+    RenderDevice *device = render_device_create(&render_driver_sdl, state);
     if (!device) {
         renderer_2d_destroy(&renderer);
+        free(state);
         return NULL;
     }
     return device;
 }
-
 
 /* ============================ SOFTWARE ADAPTER ============================ */
 
@@ -702,6 +918,12 @@ typedef struct {
     int height;
 } SoftwareTexture;
 
+#define SOFTWARE_MAX_STACK 64
+
+typedef struct {
+    int x0, y0, x1, y1;
+} SoftwareClip;
+
 typedef struct {
     int width;
     int height;
@@ -713,6 +935,14 @@ typedef struct {
     bool available;
     RenderSoftwarePresenter presenter;
     void *presenter_user;
+    RenderSoftwareCursorCallback cursor_callback;
+    void *cursor_user;
+    RenderTransform2D transform;
+    RenderTransform2D transform_stack[SOFTWARE_MAX_STACK];
+    int transform_depth;
+    SoftwareClip clip;
+    SoftwareClip clip_stack[SOFTWARE_MAX_STACK];
+    int clip_depth;
 } SoftwareDriverState;
 
 static void software_clear_textures(SoftwareDriverState *s) {
@@ -721,6 +951,22 @@ static void software_clear_textures(SoftwareDriverState *s) {
         free(s->textures[i].pixels);
         memset(&s->textures[i], 0, sizeof(s->textures[i]));
     }
+}
+
+static void software_reset_draw_state(SoftwareDriverState *s) {
+    if (!s) return;
+    s->transform.a = 1.0f;
+    s->transform.b = 0.0f;
+    s->transform.c = 0.0f;
+    s->transform.d = 1.0f;
+    s->transform.e = 0.0f;
+    s->transform.f = 0.0f;
+    s->transform_depth = 0;
+    s->clip.x0 = 0;
+    s->clip.y0 = 0;
+    s->clip.x1 = s->width;
+    s->clip.y1 = s->height;
+    s->clip_depth = 0;
 }
 
 static bool software_resize(SoftwareDriverState *s, int width, int height) {
@@ -734,14 +980,50 @@ static bool software_resize(SoftwareDriverState *s, int width, int height) {
     s->pixels = pixels;
     s->width = width;
     s->height = height;
+    software_reset_draw_state(s);
     return true;
+}
+
+static void software_transform_point(const RenderTransform2D *m,
+                                     float x, float y,
+                                     float *out_x, float *out_y) {
+    *out_x = m->a * x + m->c * y + m->e;
+    *out_y = m->b * x + m->d * y + m->f;
+}
+
+static float software_determinant(const RenderTransform2D *m) {
+    return m->a * m->d - m->b * m->c;
+}
+
+static bool software_inverse_point(const RenderTransform2D *m,
+                                   float det, float x, float y,
+                                   float *out_x, float *out_y) {
+    if (!isfinite(det) || fabsf(det) < 1e-7f) return false;
+    float dx = x - m->e;
+    float dy = y - m->f;
+    *out_x = (m->d * dx - m->c * dy) / det;
+    *out_y = (-m->b * dx + m->a * dy) / det;
+    return true;
+}
+
+static RenderTransform2D software_transform_multiply(const RenderTransform2D *a,
+                                                     const RenderTransform2D *b) {
+    RenderTransform2D out;
+    out.a = a->a * b->a + a->c * b->b;
+    out.b = a->b * b->a + a->d * b->b;
+    out.c = a->a * b->c + a->c * b->d;
+    out.d = a->b * b->c + a->d * b->d;
+    out.e = a->a * b->e + a->c * b->f + a->e;
+    out.f = a->b * b->e + a->d * b->f + a->f;
+    return out;
 }
 
 static void software_put_pixel(SoftwareDriverState *s, int x, int y,
                                uint8_t red, uint8_t green,
                                uint8_t blue, uint8_t alpha) {
-    if (!s || !s->pixels || x < 0 || y < 0 ||
-        x >= s->width || y >= s->height || alpha == 0)
+    if (!s || !s->pixels || alpha == 0 || x < s->clip.x0 || y < s->clip.y0 ||
+        x >= s->clip.x1 || y >= s->clip.y1 || x < 0 || y < 0 ||
+        x >= s->width || y >= s->height)
         return;
     uint8_t *p = s->pixels + ((size_t)y * (size_t)s->width + (size_t)x) * 4;
     if (alpha >= 255) {
@@ -768,6 +1050,7 @@ static bool software_init(void *raw, int width, int height, const char *title) {
     SoftwareDriverState *s = raw;
     if (!s) return false;
     if (!software_resize(s, width, height)) return false;
+    software_reset_draw_state(s);
     s->available = true;
     return true;
 }
@@ -781,6 +1064,7 @@ static void software_shutdown(void *raw) {
     s->width = 0;
     s->height = 0;
     s->available = false;
+    software_reset_draw_state(s);
 }
 
 static void software_destroy(void *raw) {
@@ -791,7 +1075,10 @@ static void software_destroy(void *raw) {
 }
 
 static bool software_begin_frame(void *raw) {
-    return software_available(raw);
+    SoftwareDriverState *s = raw;
+    if (!software_available(s)) return false;
+    software_reset_draw_state(s);
+    return true;
 }
 
 static bool software_end_frame(void *raw) {
@@ -806,39 +1093,54 @@ static bool software_present(void *raw) {
     return true;
 }
 
-static void software_draw_rect_impl(SoftwareDriverState *s,
-                                    float x, float y, float width, float height,
-                                    uint8_t red, uint8_t green,
-                                    uint8_t blue, uint8_t alpha,
-                                    bool filled) {
-    if (!s || !s->pixels || width <= 0.0f || height <= 0.0f ||
-        !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height))
-        return;
-    int x0 = (int)floorf(x);
-    int y0 = (int)floorf(y);
-    int x1 = (int)ceilf(x + width);
-    int y1 = (int)ceilf(y + height);
-    if (filled) {
-        for (int py = y0; py < y1; py++)
-            for (int px = x0; px < x1; px++)
-                software_put_pixel(s, px, py, red, green, blue, alpha);
-        return;
+static void software_fill_local_rect(SoftwareDriverState *s,
+                                     float x, float y, float width, float height,
+                                     uint8_t red, uint8_t green,
+                                     uint8_t blue, uint8_t alpha) {
+    if (!s || width <= 0.0f || height <= 0.0f) return;
+    float det = software_determinant(&s->transform);
+    if (!isfinite(det) || fabsf(det) < 1e-7f) return;
+    float corners_x[4] = {x, x + width, x + width, x};
+    float corners_y[4] = {y, y, y + height, y + height};
+    float min_x = 0, max_x = 0, min_y = 0, max_y = 0;
+    for (int i = 0; i < 4; i++) {
+        float sx, sy;
+        software_transform_point(&s->transform, corners_x[i], corners_y[i], &sx, &sy);
+        if (i == 0) { min_x = max_x = sx; min_y = max_y = sy; }
+        else {
+            if (sx < min_x) min_x = sx;
+            if (sx > max_x) max_x = sx;
+            if (sy < min_y) min_y = sy;
+            if (sy > max_y) max_y = sy;
+        }
     }
-    for (int px = x0; px < x1; px++) {
-        software_put_pixel(s, px, y0, red, green, blue, alpha);
-        software_put_pixel(s, px, y1 - 1, red, green, blue, alpha);
-    }
-    for (int py = y0; py < y1; py++) {
-        software_put_pixel(s, x0, py, red, green, blue, alpha);
-        software_put_pixel(s, x1 - 1, py, red, green, blue, alpha);
+    int ix0 = (int)floorf(min_x);
+    int iy0 = (int)floorf(min_y);
+    int ix1 = (int)ceilf(max_x);
+    int iy1 = (int)ceilf(max_y);
+    if (ix0 < s->clip.x0) ix0 = s->clip.x0;
+    if (iy0 < s->clip.y0) iy0 = s->clip.y0;
+    if (ix1 > s->clip.x1) ix1 = s->clip.x1;
+    if (iy1 > s->clip.y1) iy1 = s->clip.y1;
+    for (int py = iy0; py < iy1; py++) {
+        for (int px = ix0; px < ix1; px++) {
+            float lx, ly;
+            if (!software_inverse_point(&s->transform, det,
+                                        (float)px + 0.5f, (float)py + 0.5f,
+                                        &lx, &ly))
+                continue;
+            if (lx < x || lx >= x + width || ly < y || ly >= y + height)
+                continue;
+            software_put_pixel(s, px, py, red, green, blue, alpha);
+        }
     }
 }
 
-static void software_draw_line_impl(SoftwareDriverState *s,
-                                    float x1, float y1, float x2, float y2,
-                                    float thickness,
-                                    uint8_t red, uint8_t green,
-                                    uint8_t blue, uint8_t alpha) {
+static void software_draw_line_screen(SoftwareDriverState *s,
+                                      float x1, float y1, float x2, float y2,
+                                      float thickness,
+                                      uint8_t red, uint8_t green,
+                                      uint8_t blue, uint8_t alpha) {
     if (!s || !s->pixels || thickness <= 0.0f ||
         !isfinite(x1) || !isfinite(y1) || !isfinite(x2) ||
         !isfinite(y2) || !isfinite(thickness))
@@ -862,6 +1164,53 @@ static void software_draw_line_impl(SoftwareDriverState *s,
     }
 }
 
+static void software_draw_rect_impl(SoftwareDriverState *s,
+                                    float x, float y, float width, float height,
+                                    uint8_t red, uint8_t green,
+                                    uint8_t blue, uint8_t alpha,
+                                    bool filled) {
+    if (!s || !s->pixels || width <= 0.0f || height <= 0.0f ||
+        !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height))
+        return;
+    if (filled) {
+        software_fill_local_rect(s, x, y, width, height, red, green, blue, alpha);
+        return;
+    }
+    float det = software_determinant(&s->transform);
+    if (!isfinite(det) || fabsf(det) < 1e-7f) return;
+    float thickness = sqrtf(fabsf(det));
+    if (thickness < 1.0f) thickness = 1.0f;
+    float cx[4] = {x, x + width, x + width, x};
+    float cy[4] = {y, y, y + height, y + height};
+    float sx[4], sy[4];
+    for (int i = 0; i < 4; i++)
+        software_transform_point(&s->transform, cx[i], cy[i], &sx[i], &sy[i]);
+    for (int i = 0; i < 4; i++) {
+        int j = (i + 1) % 4;
+        software_draw_line_screen(s, sx[i], sy[i], sx[j], sy[j], thickness,
+                                  red, green, blue, alpha);
+    }
+}
+
+static void software_draw_line_impl(SoftwareDriverState *s,
+                                    float x1, float y1, float x2, float y2,
+                                    float thickness,
+                                    uint8_t red, uint8_t green,
+                                    uint8_t blue, uint8_t alpha) {
+    if (!s || !s->pixels || thickness <= 0.0f ||
+        !isfinite(x1) || !isfinite(y1) || !isfinite(x2) ||
+        !isfinite(y2) || !isfinite(thickness))
+        return;
+    float det = software_determinant(&s->transform);
+    float scale = isfinite(det) ? sqrtf(fabsf(det)) : 1.0f;
+    if (scale < 1e-4f) scale = 1.0f;
+    float tx1, ty1, tx2, ty2;
+    software_transform_point(&s->transform, x1, y1, &tx1, &ty1);
+    software_transform_point(&s->transform, x2, y2, &tx2, &ty2);
+    software_draw_line_screen(s, tx1, ty1, tx2, ty2, thickness * scale,
+                              red, green, blue, alpha);
+}
+
 static void software_draw_text_impl(SoftwareDriverState *s, const char *text,
                                     float x, float y, float scale,
                                     uint8_t red, uint8_t green,
@@ -878,13 +1227,10 @@ static void software_draw_text_impl(SoftwareDriverState *s, const char *text,
             unsigned char bits = reden_font_8x8[index][row];
             for (int col = 0; col < REDEN_FONT_W; col++) {
                 if (!(bits & (0x80 >> col))) continue;
-                int px0 = (int)floorf(x + (float)i * advance + (float)col * scale);
-                int py0 = (int)floorf(y + (float)row * scale);
-                int px1 = (int)ceilf(x + (float)i * advance + (float)(col + 1) * scale);
-                int py1 = (int)ceilf(y + (float)(row + 1) * scale);
-                for (int py = py0; py < py1; py++)
-                    for (int px = px0; px < px1; px++)
-                        software_put_pixel(s, px, py, red, green, blue, alpha);
+                float gx = x + (float)i * advance + (float)col * scale;
+                float gy = y + (float)row * scale;
+                software_fill_local_rect(s, gx, gy, scale, scale,
+                                         red, green, blue, alpha);
             }
         }
     }
@@ -899,20 +1245,22 @@ static void software_blit_rect(SoftwareDriverState *s, const SoftwareTexture *te
         dst_w <= 0.0f || dst_h <= 0.0f || src_w <= 0.0f || src_h <= 0.0f ||
         !isfinite(rotation))
         return;
+    float det = software_determinant(&s->transform);
+    if (!isfinite(det) || fabsf(det) < 1e-7f) return;
     float c = cosf(rotation);
     float sn = sinf(rotation);
     float corners_x[4] = {dst_x, dst_x + dst_w, dst_x + dst_w, dst_x};
     float corners_y[4] = {dst_y, dst_y, dst_y + dst_h, dst_y + dst_h};
-    float min_x = 0.0f, max_x = 0.0f, min_y = 0.0f, max_y = 0.0f;
+    float min_x = 0, max_x = 0, min_y = 0, max_y = 0;
     for (int i = 0; i < 4; i++) {
         float rx = corners_x[i] - center_x;
         float ry = corners_y[i] - center_y;
-        float px = center_x + rx * c - ry * sn;
-        float py = center_y + rx * sn + ry * c;
-        if (i == 0) {
-            min_x = max_x = px;
-            min_y = max_y = py;
-        } else {
+        float lx = center_x + rx * c - ry * sn;
+        float ly = center_y + rx * sn + ry * c;
+        float px, py;
+        software_transform_point(&s->transform, lx, ly, &px, &py);
+        if (i == 0) { min_x = max_x = px; min_y = max_y = py; }
+        else {
             if (px < min_x) min_x = px;
             if (px > max_x) max_x = px;
             if (py < min_y) min_y = py;
@@ -923,14 +1271,23 @@ static void software_blit_rect(SoftwareDriverState *s, const SoftwareTexture *te
     int iy0 = (int)floorf(min_y);
     int ix1 = (int)ceilf(max_x);
     int iy1 = (int)ceilf(max_y);
+    if (ix0 < s->clip.x0) ix0 = s->clip.x0;
+    if (iy0 < s->clip.y0) iy0 = s->clip.y0;
+    if (ix1 > s->clip.x1) ix1 = s->clip.x1;
+    if (iy1 > s->clip.y1) iy1 = s->clip.y1;
     int src_iw = (int)src_w;
     int src_ih = (int)src_h;
     if (src_iw <= 0) src_iw = 1;
     if (src_ih <= 0) src_ih = 1;
     for (int py = iy0; py < iy1; py++) {
         for (int px = ix0; px < ix1; px++) {
-            float dx = (float)px + 0.5f - center_x;
-            float dy = (float)py + 0.5f - center_y;
+            float user_x, user_y;
+            if (!software_inverse_point(&s->transform, det,
+                                        (float)px + 0.5f, (float)py + 0.5f,
+                                        &user_x, &user_y))
+                continue;
+            float dx = user_x - center_x;
+            float dy = user_y - center_y;
             float lx = dx * c + dy * sn;
             float ly = -dx * sn + dy * c;
             float gx = center_x + lx;
@@ -954,6 +1311,61 @@ static void software_blit_rect(SoftwareDriverState *s, const SoftwareTexture *te
             software_put_pixel(s, px, py, sp[0], sp[1], sp[2], sp[3]);
         }
     }
+}
+
+static bool software_push_clip(SoftwareDriverState *s,
+                               float x, float y, float width, float height) {
+    if (s->clip_depth >= SOFTWARE_MAX_STACK) return false;
+    float corners_x[4] = {x, x + width, x + width, x};
+    float corners_y[4] = {y, y, y + height, y + height};
+    float min_x = 0, max_x = 0, min_y = 0, max_y = 0;
+    for (int i = 0; i < 4; i++) {
+        float sx, sy;
+        software_transform_point(&s->transform, corners_x[i], corners_y[i], &sx, &sy);
+        if (i == 0) { min_x = max_x = sx; min_y = max_y = sy; }
+        else {
+            if (sx < min_x) min_x = sx;
+            if (sx > max_x) max_x = sx;
+            if (sy < min_y) min_y = sy;
+            if (sy > max_y) max_y = sy;
+        }
+    }
+    int x0 = (int)floorf(min_x);
+    int y0 = (int)floorf(min_y);
+    int x1 = (int)ceilf(max_x);
+    int y1 = (int)ceilf(max_y);
+    if (x0 < s->clip.x0) x0 = s->clip.x0;
+    if (y0 < s->clip.y0) y0 = s->clip.y0;
+    if (x1 > s->clip.x1) x1 = s->clip.x1;
+    if (y1 > s->clip.y1) y1 = s->clip.y1;
+    if (x1 < x0) x1 = x0;
+    if (y1 < y0) y1 = y0;
+    s->clip_stack[s->clip_depth++] = s->clip;
+    s->clip.x0 = x0;
+    s->clip.y0 = y0;
+    s->clip.x1 = x1;
+    s->clip.y1 = y1;
+    return true;
+}
+
+static bool software_pop_clip(SoftwareDriverState *s) {
+    if (s->clip_depth <= 0) return true;
+    s->clip = s->clip_stack[--s->clip_depth];
+    return true;
+}
+
+static bool software_push_transform(SoftwareDriverState *s,
+                                    RenderTransform2D transform) {
+    if (s->transform_depth >= SOFTWARE_MAX_STACK) return false;
+    s->transform_stack[s->transform_depth++] = s->transform;
+    s->transform = software_transform_multiply(&s->transform, &transform);
+    return true;
+}
+
+static bool software_pop_transform(SoftwareDriverState *s) {
+    if (s->transform_depth <= 0) return true;
+    s->transform = s->transform_stack[--s->transform_depth];
+    return true;
 }
 
 static bool software_execute(void *raw, const RenderCommandBuffer *commands) {
@@ -1018,7 +1430,7 @@ static bool software_execute(void *raw, const RenderCommandBuffer *commands) {
                 if (r->texture == 0 || r->texture > SOFTWARE_MAX_TEXTURES ||
                     !s->textures[r->texture - 1].valid ||
                     r->sx < 0 || r->sy < 0 || r->sw <= 0 || r->sh <= 0 ||
-                    r->x < 0 || r->y < 0 || r->width <= 0 || r->height <= 0 ||
+                    r->width <= 0 || r->height <= 0 ||
                     !isfinite(r->rotation)) { ok = false; break; }
                 const SoftwareTexture *tex = &s->textures[r->texture - 1];
                 if (r->sx + r->sw > tex->width || r->sy + r->sh > tex->height) {
@@ -1032,6 +1444,23 @@ static bool software_execute(void *raw, const RenderCommandBuffer *commands) {
                                    r->flip_x, r->flip_y, r->rotation);
                 break;
             }
+            case RENDER_COMMAND_PUSH_CLIP:
+                if (!software_push_clip(s, command->data.clip.x,
+                                        command->data.clip.y,
+                                        command->data.clip.width,
+                                        command->data.clip.height))
+                    ok = false;
+                break;
+            case RENDER_COMMAND_POP_CLIP:
+                if (!software_pop_clip(s)) ok = false;
+                break;
+            case RENDER_COMMAND_PUSH_TRANSFORM:
+                if (!software_push_transform(s, command->data.transform))
+                    ok = false;
+                break;
+            case RENDER_COMMAND_POP_TRANSFORM:
+                if (!software_pop_transform(s)) ok = false;
+                break;
             default:
                 ok = false;
                 break;
@@ -1061,6 +1490,8 @@ static bool software_set_cursor(void *raw, int cursor) {
     SoftwareDriverState *s = raw;
     if (!s || cursor < 0 || cursor >= 6) return false;
     s->cursor = cursor;
+    if (s->cursor_callback)
+        s->cursor_callback(s->cursor_user, cursor);
     return true;
 }
 
@@ -1287,6 +1718,15 @@ void render_device_software_set_mouse(RenderDevice *device, int x, int y) {
     if (!s) return;
     s->mouse_x = x;
     s->mouse_y = y;
+}
+
+void render_device_software_set_cursor_callback(
+    RenderDevice *device, RenderSoftwareCursorCallback callback, void *user) {
+    if (!render_device_is_software(device)) return;
+    SoftwareDriverState *s = device->state;
+    if (!s) return;
+    s->cursor_callback = callback;
+    s->cursor_user = user;
 }
 
 /* ============================ RECORDING ADAPTER ============================ */

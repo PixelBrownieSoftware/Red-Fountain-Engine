@@ -97,6 +97,76 @@ static int check_software(void) {
     CHECK(capture.first[0] == 10 && capture.first[1] == 20 &&
           capture.first[2] == 30 && capture.first[3] == 255);
 
+    /* Clip stack: pushes intersect and pop restores. */
+    CHECK(render_device_begin_frame(device));
+    CHECK(render_device_clear(device, 0, 0, 0, 255));
+    CHECK(render_device_push_clip(device, 10, 10, 10, 10));
+    CHECK(render_device_draw_rect(device, 0, 0, 64, 64, 255, 0, 0, 255, true));
+    CHECK(render_device_pop_clip(device));
+    CHECK(render_device_draw_rect(device, 30, 30, 2, 2, 0, 255, 0, 255, true));
+    CHECK(render_device_end_frame(device));
+    CHECK(render_device_software_pixel(device, 9, 9, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 10, 10, px));
+    CHECK(px[0] == 255 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 19, 19, px));
+    CHECK(px[0] == 255 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 20, 20, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 31, 31, px));
+    CHECK(px[0] == 0 && px[1] == 255 && px[2] == 0);
+
+    /* Translate + scale transform stack, nested transforms and rotation. */
+    CHECK(render_device_begin_frame(device));
+    CHECK(render_device_clear(device, 0, 0, 0, 255));
+    CHECK(render_device_push_transform(device, 10, 20, 0, 2, 1));
+    CHECK(render_device_draw_rect(device, 1, 1, 3, 2, 10, 20, 30, 255, true));
+    CHECK(render_device_pop_transform(device));
+    CHECK(render_device_push_transform(device, 32, 32, 1.5707963f, 1, 1));
+    CHECK(render_device_draw_rect(device, -4, -1, 8, 2, 200, 0, 0, 255, true));
+    CHECK(render_device_pop_transform(device));
+    CHECK(render_device_end_frame(device));
+    CHECK(render_device_software_pixel(device, 12, 21, px));
+    CHECK(px[0] == 10 && px[1] == 20 && px[2] == 30);
+    CHECK(render_device_software_pixel(device, 17, 22, px));
+    CHECK(px[0] == 10 && px[1] == 20 && px[2] == 30);
+    CHECK(render_device_software_pixel(device, 18, 21, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 12, 23, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 31, 28, px));
+    CHECK(px[0] == 200 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 32, 35, px));
+    CHECK(px[0] == 200 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 30, 32, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0);
+
+    /* Clip under transform + transformed texture blit. */
+    CHECK(render_device_begin_frame(device));
+    CHECK(render_device_clear(device, 0, 0, 0, 255));
+    CHECK(render_device_push_transform(device, 10, 10, 0, 2, 2));
+    CHECK(render_device_push_clip(device, 0, 0, 2, 2));
+    CHECK(render_device_draw_rect(device, 0, 0, 10, 10, 0, 0, 255, 255, true));
+    CHECK(render_device_pop_clip(device));
+    CHECK(render_device_draw_texture_region(device, atlas,
+                                            255, 256, 1, 1,
+                                            3, 3, 2, 2,
+                                            false, false, 0));
+    CHECK(render_device_pop_transform(device));
+    CHECK(render_device_end_frame(device));
+    CHECK(render_device_software_pixel(device, 10, 10, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 255);
+    CHECK(render_device_software_pixel(device, 13, 13, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 255);
+    CHECK(render_device_software_pixel(device, 14, 14, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 16, 16, px));
+    CHECK(px[0] == 255 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 19, 19, px));
+    CHECK(px[0] == 255 && px[1] == 0 && px[2] == 0);
+    CHECK(render_device_software_pixel(device, 20, 16, px));
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0);
+
     int width = 0, height = 0;
     CHECK(render_device_set_size(device, 32, 16));
     render_device_get_size(device, &width, &height);

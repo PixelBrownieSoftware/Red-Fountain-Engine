@@ -264,6 +264,11 @@ add_executable(platform_driver_test tests/platform_driver_test.c)
 target_link_libraries(platform_driver_test PRIVATE anima)
 add_test(NAME PlatformDriverTest COMMAND platform_driver_test)
 
+add_executable(draw_stack_bindings_test tests/draw_stack_bindings_test.c)
+target_link_libraries(draw_stack_bindings_test PRIVATE anima arbiter)
+target_include_directories(draw_stack_bindings_test PRIVATE anima/include arbiter/include)
+add_test(NAME DrawStackBindingsTest COMMAND draw_stack_bindings_test)
+
 if(REDEN_PLATFORM_BACKEND STREQUAL "X11")
     add_executable(x11_platform_test tests/x11_platform_test.c)
     target_link_libraries(x11_platform_test PRIVATE anima)

@@ -567,6 +567,68 @@ static lisp_value *builtin_renderer_draw_line(lisp_env *env, lisp_value *args) {
         number_to_u8_val(blue), number_to_u8_val(alpha)));
 }
 
+static lisp_value *builtin_draw_push_clip(lisp_env *env, lisp_value *args) {
+    RenderDevice *r = renderer_from_env(env);
+    if (!r) { lisp_transaction_error("draw-push-clip: no renderer"); return lisp_nil(); }
+    lisp_value *cur = args;
+    double v[4] = {0};
+    for (int i = 0; i < 4; i++) {
+        if (cur->type != LISP_CONS || cur->data.cons.car->type != LISP_NUMBER) {
+            lisp_transaction_error("draw-push-clip expects (x y width height)");
+            return lisp_nil();
+        }
+        v[i] = cur->data.cons.car->data.number;
+        cur = cur->data.cons.cdr;
+    }
+    if (cur->type != LISP_NIL) {
+        lisp_transaction_error("draw-push-clip expects (x y width height)");
+        return lisp_nil();
+    }
+    if (v[2] <= 0 || v[3] <= 0) {
+        lisp_transaction_error("draw-push-clip width and height must be positive");
+        return lisp_nil();
+    }
+    return lisp_bool(render_device_push_clip(r, (float)v[0], (float)v[1],
+                                               (float)v[2], (float)v[3]));
+}
+
+static lisp_value *builtin_draw_pop_clip(lisp_env *env, lisp_value *args) {
+    (void)args;
+    RenderDevice *r = renderer_from_env(env);
+    if (!r) { lisp_transaction_error("draw-pop-clip: no renderer"); return lisp_nil(); }
+    return lisp_bool(render_device_pop_clip(r));
+}
+
+static lisp_value *builtin_draw_push_transform(lisp_env *env, lisp_value *args) {
+    RenderDevice *r = renderer_from_env(env);
+    if (!r) { lisp_transaction_error("draw-push-transform: no renderer"); return lisp_nil(); }
+    double v[5] = {0, 0, 0, 1, 1};
+    lisp_value *cur = args;
+    int count = 0;
+    while (cur->type == LISP_CONS && count < 5) {
+        if (cur->data.cons.car->type != LISP_NUMBER) {
+            lisp_transaction_error("draw-push-transform expects numbers");
+            return lisp_nil();
+        }
+        v[count++] = cur->data.cons.car->data.number;
+        cur = cur->data.cons.cdr;
+    }
+    if (count < 2 || cur->type != LISP_NIL) {
+        lisp_transaction_error("draw-push-transform expects (tx ty [rotation [scale-x [scale-y]]])");
+        return lisp_nil();
+    }
+    return lisp_bool(render_device_push_transform(r, (float)v[0], (float)v[1],
+                                                   (float)v[2], (float)v[3],
+                                                   (float)v[4]));
+}
+
+static lisp_value *builtin_draw_pop_transform(lisp_env *env, lisp_value *args) {
+    (void)args;
+    RenderDevice *r = renderer_from_env(env);
+    if (!r) { lisp_transaction_error("draw-pop-transform: no renderer"); return lisp_nil(); }
+    return lisp_bool(render_device_pop_transform(r));
+}
+
 static lisp_value *builtin_renderer_size(lisp_env *env, lisp_value *args) {
     (void)args;
     RenderDevice *r = renderer_from_env(env);
@@ -657,6 +719,14 @@ void renderer_bindings_register(lisp_env *env) {
     lisp_env_define(env, "draw-texture-region",
                     lisp_builtin(builtin_renderer_draw_texture_region,
                                  "draw-texture-region"));
+    lisp_env_define(env, "draw-push-clip",
+                    lisp_builtin(builtin_draw_push_clip, "draw-push-clip"));
+    lisp_env_define(env, "draw-pop-clip",
+                    lisp_builtin(builtin_draw_pop_clip, "draw-pop-clip"));
+    lisp_env_define(env, "draw-push-transform",
+                    lisp_builtin(builtin_draw_push_transform, "draw-push-transform"));
+    lisp_env_define(env, "draw-pop-transform",
+                    lisp_builtin(builtin_draw_pop_transform, "draw-pop-transform"));
     lisp_env_define(env, "draw-image",
                     lisp_builtin(builtin_renderer_draw_texture, "draw-image"));
     lisp_env_define(env, "draw-image-region",

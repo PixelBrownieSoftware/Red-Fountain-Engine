@@ -26,8 +26,23 @@ typedef enum {
     RENDER_COMMAND_LINE,
     RENDER_COMMAND_TEXT,
     RENDER_COMMAND_TEXTURE,
-    RENDER_COMMAND_TEXTURE_REGION
+    RENDER_COMMAND_TEXTURE_REGION,
+    RENDER_COMMAND_PUSH_CLIP,
+    RENDER_COMMAND_POP_CLIP,
+    RENDER_COMMAND_PUSH_TRANSFORM,
+    RENDER_COMMAND_POP_TRANSFORM
 } RenderCommandKind;
+
+typedef struct {
+    float x;
+    float y;
+    float width;
+    float height;
+} RenderClipCommand;
+
+typedef struct {
+    float a, b, c, d, e, f;
+} RenderTransform2D;
 
 typedef struct {
     uint8_t red;
@@ -107,6 +122,8 @@ typedef struct {
         RenderTextCommand text;
         RenderTextureCommand texture;
         RenderTextureRegionCommand texture_region;
+        RenderClipCommand clip;
+        RenderTransform2D transform;
     } data;
 } RenderCommand;
 
@@ -156,6 +173,13 @@ bool render_command_buffer_push_texture_region(RenderCommandBuffer *buffer,
                                                float width, float height,
                                                bool flip_x, bool flip_y,
                                                float rotation);
+bool render_command_buffer_push_clip(RenderCommandBuffer *buffer,
+                                     float x, float y,
+                                     float width, float height);
+bool render_command_buffer_pop_clip(RenderCommandBuffer *buffer);
+bool render_command_buffer_push_transform(RenderCommandBuffer *buffer,
+                                          RenderTransform2D transform);
+bool render_command_buffer_pop_transform(RenderCommandBuffer *buffer);
 
 typedef struct {
     uint8_t from[3];
@@ -206,6 +230,7 @@ RenderDevice *render_device_create_recording(int width, int height);
 /* Custom CPU/software renderer: RGBA8888 framebuffer + embedded 8x8 font. */
 typedef void (*RenderSoftwarePresenter)(void *user, const uint8_t *pixels,
                                         int width, int height);
+typedef void (*RenderSoftwareCursorCallback)(void *user, int cursor);
 RenderDevice *render_device_create_software(int width, int height);
 bool render_device_is_software(const RenderDevice *device);
 const uint8_t *render_device_software_pixels(const RenderDevice *device);
@@ -215,6 +240,8 @@ void render_device_software_set_presenter(RenderDevice *device,
                                           RenderSoftwarePresenter presenter,
                                           void *user);
 void render_device_software_set_mouse(RenderDevice *device, int x, int y);
+void render_device_software_set_cursor_callback(
+    RenderDevice *device, RenderSoftwareCursorCallback callback, void *user);
 void render_device_destroy(RenderDevice **device);
 
 const char *render_device_driver_name(const RenderDevice *device);
@@ -252,6 +279,12 @@ bool render_device_draw_texture_region(RenderDevice *device, uint32_t texture,
                                        float sx, float sy, float sw, float sh,
                                        float x, float y, float width, float height,
                                        bool flip_x, bool flip_y, float rotation);
+bool render_device_push_clip(RenderDevice *device, float x, float y,
+                             float width, float height);
+bool render_device_pop_clip(RenderDevice *device);
+bool render_device_push_transform(RenderDevice *device, float tx, float ty,
+                                  float rotation, float scale_x, float scale_y);
+bool render_device_pop_transform(RenderDevice *device);
 
 bool render_device_texture_valid(RenderDevice *device, uint32_t texture);
 bool render_device_texture_size(RenderDevice *device, uint32_t texture,

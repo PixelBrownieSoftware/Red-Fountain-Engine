@@ -56,6 +56,10 @@ struct Renderer2D {
     SDL_Window *window;
     bool owns_window;
     SDL_Renderer *renderer;
+    SDL_Rect clip_rect;
+    bool clip_active;
+    SDL_Rect clip_stack[64];
+    int clip_depth;
     SDL_Texture *textures[RENDERER2D_MAX_TEXTURES];
     uint32_t texture_count;
     Renderer2DTexture font_texture;
@@ -198,6 +202,22 @@ static Renderer2DTexture stub_gradient_atlas(Renderer2D *r) {
     return RENDERER2D_TEXTURE_INVALID;
 }
 
+static bool stub_push_clip(Renderer2D *r, float x, float y,
+                           float width, float height) {
+    (void)r; (void)x; (void)y; (void)width; (void)height;
+    return false;
+}
+
+static bool stub_pop_clip(Renderer2D *r) {
+    (void)r;
+    return false;
+}
+
+static bool stub_reset_clip(Renderer2D *r) {
+    (void)r;
+    return false;
+}
+
 #else /* REDEN_HAVE_SDL3 */
 
 static const double renderer_pi = 3.14159265358979323846;
@@ -208,6 +228,8 @@ static Renderer2D *sdl_create(void) {
     r->available = false;
     r->window = NULL;
     r->renderer = NULL;
+    r->clip_active = false;
+    r->clip_depth = 0;
     r->texture_count = 0;
     r->active_cursor = -1;
     for (uint32_t i = 0; i < RENDERER2D_MAX_TEXTURES; i++)
@@ -299,6 +321,9 @@ static bool sdl_init(Renderer2D *r, int width, int height, const char *title) {
     }
 #endif
     SDL_SetRenderDrawBlendMode(r->renderer, SDL_BLENDMODE_BLEND);
+    r->clip_active = false;
+    r->clip_depth = 0;
+    SDL_SetRenderClipRect(r->renderer, NULL);
 
 #ifdef REDEN_HAVE_TTF
     if (TTF_Init()) {
@@ -368,7 +393,10 @@ static void sdl_shutdown(Renderer2D *r) {
         }
     }
     r->active_cursor = -1;
+    r->clip_active = false;
+    r->clip_depth = 0;
     if (r->renderer) {
+        SDL_SetRenderClipRect(r->renderer, NULL);
         SDL_DestroyRenderer(r->renderer);
         r->renderer = NULL;
     }
@@ -400,6 +428,58 @@ static bool sdl_clear(Renderer2D *r, uint8_t red, uint8_t green, uint8_t blue, u
     if (!r || !r->available || !r->renderer) return false;
     return SDL_SetRenderDrawColor(r->renderer, red, green, blue, alpha) &&
            SDL_RenderClear(r->renderer);
+}
+
+static bool sdl_apply_clip(Renderer2D *r) {
+    if (!r || !r->renderer) return false;
+    if (!r->clip_active)
+        return SDL_SetRenderClipRect(r->renderer, NULL);
+    return SDL_SetRenderClipRect(r->renderer, &r->clip_rect);
+}
+
+static bool sdl_push_clip(Renderer2D *r, float x, float y,
+                          float width, float height) {
+    if (!r || !r->available || !r->renderer ||
+        !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height) ||
+        width <= 0.0f || height <= 0.0f)
+        return false;
+    if (r->clip_depth >= 64) return false;
+    int x0 = (int)floorf(x);
+    int y0 = (int)floorf(y);
+    int x1 = (int)ceilf(x + width);
+    int y1 = (int)ceilf(y + height);
+    if (r->clip_active) {
+        if (x0 < r->clip_rect.x) x0 = r->clip_rect.x;
+        if (y0 < r->clip_rect.y) y0 = r->clip_rect.y;
+        int cx1 = r->clip_rect.x + r->clip_rect.w;
+        int cy1 = r->clip_rect.y + r->clip_rect.h;
+        if (x1 > cx1) x1 = cx1;
+        if (y1 > cy1) y1 = cy1;
+    }
+    if (x1 < x0) x1 = x0;
+    if (y1 < y0) y1 = y0;
+    r->clip_stack[r->clip_depth++] = r->clip_rect;
+    r->clip_rect.x = x0;
+    r->clip_rect.y = y0;
+    r->clip_rect.w = x1 - x0;
+    r->clip_rect.h = y1 - y0;
+    r->clip_active = true;
+    return sdl_apply_clip(r);
+}
+
+static bool sdl_pop_clip(Renderer2D *r) {
+    if (!r || !r->available || !r->renderer) return false;
+    if (r->clip_depth <= 0) return true;
+    r->clip_rect = r->clip_stack[--r->clip_depth];
+    r->clip_active = r->clip_depth > 0;
+    return sdl_apply_clip(r);
+}
+
+static bool sdl_reset_clip(Renderer2D *r) {
+    if (!r || !r->renderer) return false;
+    r->clip_depth = 0;
+    r->clip_active = false;
+    return sdl_apply_clip(r);
 }
 
 static Renderer2DTexture sdl_load_palette_texture(Renderer2D *r, const char *path,
@@ -955,6 +1035,31 @@ bool renderer_2d_present(Renderer2D *r) {
     return stub_present(r);
 #else
     return sdl_present(r);
+#endif
+}
+
+bool renderer_2d_push_clip(Renderer2D *r, float x, float y,
+                           float width, float height) {
+#ifndef REDEN_HAVE_SDL3
+    return stub_push_clip(r, x, y, width, height);
+#else
+    return sdl_push_clip(r, x, y, width, height);
+#endif
+}
+
+bool renderer_2d_pop_clip(Renderer2D *r) {
+#ifndef REDEN_HAVE_SDL3
+    return stub_pop_clip(r);
+#else
+    return sdl_pop_clip(r);
+#endif
+}
+
+bool renderer_2d_reset_clip(Renderer2D *r) {
+#ifndef REDEN_HAVE_SDL3
+    return stub_reset_clip(r);
+#else
+    return sdl_reset_clip(r);
 #endif
 }
 

@@ -56,10 +56,11 @@ the attached platform window through the generic draw command buffer.
 
 The custom `X11` backend does not depend on SDL or Xlib development headers: it
 loads `libX11.so.6` at runtime and pairs with the built-in CPU/software
-`RenderDriver` (RGBA framebuffer, embedded bitmap font, textures, text and
-gradient atlas). The `linux-x11` preset builds and tests this stack. X11
-clipboard integration and full cursor-shape application are not implemented
-yet; ordinary windowing, keyboard/mouse input, text input and rendering work.
+`RenderDriver` (RGBA framebuffer, embedded bitmap font, textures, text,
+gradient atlas, clip and affine-transform stacks). The `linux-x11` preset
+builds and tests this stack. X11 clipboard selection, cursor shapes and
+UTF-8/XIM text input are supported; ordinary windowing, keyboard/mouse input
+and rendering work.
 
 ## Running
 

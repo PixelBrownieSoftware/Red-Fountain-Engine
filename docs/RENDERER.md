@@ -100,16 +100,21 @@ changing REAL.
 `linux-x11` selects the custom X11 + software pair:
 - `platform_x11.c` loads `libX11.so.6` at runtime via `dlopen`, creates the
   window and translates X11 keyboard/mouse/window/client events to neutral
-  input. Clipboard remains unavailable and text input is basic ASCII.
+  input. It implements CLIPBOARD selection ownership and requests
+  (`UTF8_STRING`/`TEXT`/`STRING`/`TARGETS`), Xcursor font shapes for the
+  cursor API, and XIM/Xutf8 text input (falling back to XLookupString when no
+  input method is available).
 - The software `RenderDriver` (`render_device_create_software()`) draws into a
-  CPU RGBA8888 framebuffer (matched-size, rotation, alpha blending, embedded
-  8x8 font, textures, palette swaps, gradient atlas). The X11 platform installs
-  a presenter callback that converts and sends the framebuffer with
+  CPU RGBA8888 framebuffer (clear, rects, lines, alpha blending, embedded 8x8
+  font, textures, texture regions, palette swaps, gradient atlas, nested
+  screen-space clip stack and full affine transform stack). The X11 platform
+  installs a presenter callback that converts and sends the framebuffer with
   `XPutImage`. The same driver is usable offscreen for pixel tests and exposes
   `render_device_software_pixels()` / `render_device_software_pixel()`.
 - `tests/x11_platform_test.c` checks X11 window creation, software rendering,
-  presenter execution, platform services and shutdown (skips cleanly if no X11
-  display is available).
+  presenter execution, clip/transform pixels, clipboard, cursor, text-input
+  mode, platform services and shutdown (skips cleanly if no X11 display is
+  available).
 
 ### SDL3 adapter
 
@@ -140,6 +145,16 @@ intended path for golden draw-list tests and future headless recording. See
 
 ## REAL primitives
 
+The command buffer also carries nested clip and transform stacks:
+`RENDER_COMMAND_PUSH_CLIP`/`POP_CLIP` and
+`RENDER_COMMAND_PUSH_TRANSFORM`/`POP_TRANSFORM`. Pushed clips intersect with
+the current clip (transformed clip rectangles use their screen-space bounding
+box); pushed transforms compose a 2D affine matrix
+`x' = a*x + c*y + e, y' = b*x + d*y + f`. The software renderer implements
+exact affine geometry and clipping in its rasterizer; the SDL adapter applies
+the SDL clip stack and maps transforms onto its primitives (rotated rectangles
+use their bounding box and text rotation is approximated).
+
 Generic draw primitives are registered by `renderer_bindings_register()`:
 
 - `(display-available?)` — `#t` when the active driver is available
@@ -153,6 +168,9 @@ Generic draw primitives are registered by `renderer_bindings_register()`:
 - `(draw-text text x y r g b a scale)`
 - `(draw-texture handle x y width height [rotation scale-x scale-y])`
 - `(draw-texture-region handle sx sy sw sh x y width height [flip-x flip-y rotation])`
+- `(draw-push-clip x y width height)` / `(draw-pop-clip)` — nested clip stack
+- `(draw-push-transform tx ty [rotation [scale-x [scale-y]]])` /
+  `(draw-pop-transform)` — nested affine translate/rotate/scale stack
 - `(measure-text text scale)` — `(width height)` from the active driver
 - `(display-mouse-pos)`, `(display-size)`, `(display-set-size width height)`,
   `(display-set-cursor name)`
@@ -312,5 +330,7 @@ without opening a window.
 - No word wrapping or text alignment in C — REAL handles layout
 - No per-character color — whole string is one color
 - No batched draw-call submission yet; the command buffer preserves order
-- No keyboard/gamepad input builtins yet
+- SDL adapter rotation for filled rectangles/text is approximate; the software
+  renderer has exact affine geometry
+- X11 gamepad support is not wired yet (keyboard/mouse/window input works)
 - No focus/navigation system

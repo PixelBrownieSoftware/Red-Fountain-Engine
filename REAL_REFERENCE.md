@@ -400,12 +400,13 @@ interpreter-global functions.
   a string such as `"key-pressed"`, `"mouse-button-pressed"` or
   `"window-resized"` followed by numeric or text details. Input and clipboard
   access require the interactive backend.
-- `(input-text-mode #t)` starts SDL committed text input for the focused window;
-  pass `#f` on blur. `(input-text)` returns this frame's UTF-8 committed text
-  and `(key-repeated? code)` reports repeat edges. Overflow and unavailable
-  text input report errors. `KEY-LGUI` and `KEY-RGUI` identify Command/Super.
-  Browser system-clipboard paste was unavailable in the tested build; IME
-  composition and a native accessibility bridge are not implemented.
+- `(input-text-mode #t)` starts platform committed text input for the focused
+  window (SDL text input or X11 XIM/UTF-8); pass `#f` on blur. `(input-text)`
+  returns this frame's UTF-8 committed text and `(key-repeated? code)` reports
+  repeat edges. Overflow and unavailable text input report errors. `KEY-LGUI`
+  and `KEY-RGUI` identify Command/Super. Browser system-clipboard paste was
+  unavailable in the tested build; a native accessibility bridge is not
+  implemented.
 - Renderer primitives are renderer/driver-agnostic: REAL enqueues commands into
   a C-side command buffer and the active driver executes them at frame end.
   The window/event/input platform backend (`SDL`, `X11` or `HEADLESS`) and
@@ -413,9 +414,12 @@ interpreter-global functions.
   generic draw names are `(draw-clear r g b a)`,
   `(draw-rect x y w h r g b a filled)`,
   `(draw-line x1 y1 x2 y2 r g b a [thickness])`,
-  `(draw-text text x y r g b a scale)`, `(draw-texture handle x y width height)`
-  and `(draw-texture-region handle sx sy sw sh x y width height)`. Frame/lifecycle
-  helpers for explicit hosts are `(display-begin-frame)`, `(display-end-frame)`,
+  `(draw-text text x y r g b a scale)`, `(draw-texture handle x y width height)`,
+  `(draw-texture-region handle sx sy sw sh x y width height)`,
+  `(draw-push-clip x y width height)` / `(draw-pop-clip)` (nested clip stack),
+  and `(draw-push-transform tx ty [rotation [scale-x [scale-y]]])` /
+  `(draw-pop-transform)` (nested affine translate/rotate/scale stack).
+  Frame/lifecycle helpers for explicit hosts are `(display-begin-frame)` / `(display-end-frame)`,
   `(display-present)`, `(display-submit)`, `(display-init width height title)`,
   `(display-shutdown)` and `(display-available?)`. Driver capabilities use
   `(measure-text text scale)`, `(display-mouse-pos)`, `(display-size)`,

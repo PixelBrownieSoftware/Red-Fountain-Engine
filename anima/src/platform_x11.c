@@ -2,12 +2,14 @@
 #include "platform_driver.h"
 #include "input_manager.h"
 #include <dlfcn.h>
+#include <locale.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /*
  * PLATFORM_X11.C
@@ -27,6 +29,7 @@ typedef XID Window;
 typedef XID Drawable;
 typedef XID GContext;
 typedef XID Atom;
+typedef XID Cursor;
 typedef unsigned long Time;
 typedef unsigned long KeySym;
 typedef int Bool;
@@ -144,6 +147,51 @@ typedef struct {
     } data;
 } XClientMessageEvent;
 
+typedef struct {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display *display;
+    Window window;
+    Atom selection;
+    Time time;
+} XSelectionClearEvent;
+
+typedef struct {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display *display;
+    Window owner;
+    Window requestor;
+    Atom selection;
+    Atom target;
+    Atom property;
+    Time time;
+} XSelectionRequestEvent;
+
+typedef struct {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display *display;
+    Window requestor;
+    Atom selection;
+    Atom target;
+    Atom property;
+    Time time;
+} XSelectionEvent;
+
+typedef struct {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display *display;
+    Window window;
+    int mode;
+    int detail;
+} XFocusChangeEvent;
+
 typedef union {
     int type;
     XAnyEvent any;
@@ -153,6 +201,10 @@ typedef union {
     XExposeEvent expose;
     XConfigureEvent configure;
     XClientMessageEvent client;
+    XSelectionClearEvent selection_clear;
+    XSelectionRequestEvent selection_request;
+    XSelectionEvent selection;
+    XFocusChangeEvent focus;
     long padding[32];
 } XEvent;
 
@@ -173,6 +225,17 @@ typedef union {
 #define X11_EXPOSE          12
 #define X11_CONFIGURE_NOTIFY 22
 #define X11_CLIENT_MESSAGE  33
+#define X11_FOCUS_IN        9
+#define X11_FOCUS_OUT       10
+#define X11_SELECTION_CLEAR 29
+#define X11_SELECTION_REQUEST 30
+#define X11_SELECTION_NOTIFY 31
+
+#define X11_NONE 0
+#define X11_CURRENT_TIME 0
+#define X11_XA_ATOM 4
+#define X11_XA_STRING 31
+#define X11_PROP_MODE_REPLACE 0
 
 #define X11_ZPIXMAP 2
 #define X11_LSB_FIRST 0
@@ -239,6 +302,28 @@ typedef struct {
     int (*XNextEvent)(Display *, XEvent *);
     int (*XLookupString)(XKeyEvent *, char *, int, KeySym *, void *);
     int (*XConnectionNumber)(Display *);
+    int (*XSetSelectionOwner)(Display *, Atom, Window, Time);
+    Window (*XGetSelectionOwner)(Display *, Atom);
+    int (*XConvertSelection)(Display *, Atom, Atom, Atom, Window, Time);
+    int (*XSendEvent)(Display *, Window, Bool, long, XEvent *);
+    int (*XChangeProperty)(Display *, Window, Atom, Atom, int, int,
+                           const unsigned char *, int);
+    int (*XGetWindowProperty)(Display *, Window, Atom, long, long, Bool,
+                              Atom, Atom *, int *, unsigned long *,
+                              unsigned long *, unsigned char **);
+    int (*XDeleteProperty)(Display *, Window, Atom);
+    int (*XFree)(void *);
+    Cursor (*XCreateFontCursor)(Display *, unsigned int);
+    int (*XDefineCursor)(Display *, Window, Cursor);
+    int (*XFreeCursor)(Display *, Cursor);
+    int (*Xutf8LookupString)(void *, XKeyEvent *, char *, int, KeySym *, void **);
+    void *(*XOpenIM)(Display *, void *, char *, char *);
+    int (*XCloseIM)(void *);
+    void *(*XCreateIC)(void *, ...);
+    void (*XDestroyIC)(void *);
+    void (*XSetICFocus)(void *);
+    void (*XUnsetICFocus)(void *);
+    char *(*XSetLocaleModifiers)(const char *);
 } X11Api;
 
 static X11Api x11_api;
@@ -279,6 +364,25 @@ static bool x11_load_api(void) {
     X11_LOAD_SYMBOL(XNextEvent, "XNextEvent");
     X11_LOAD_SYMBOL(XLookupString, "XLookupString");
     X11_LOAD_SYMBOL(XConnectionNumber, "XConnectionNumber");
+    X11_LOAD_SYMBOL(XSetSelectionOwner, "XSetSelectionOwner");
+    X11_LOAD_SYMBOL(XGetSelectionOwner, "XGetSelectionOwner");
+    X11_LOAD_SYMBOL(XConvertSelection, "XConvertSelection");
+    X11_LOAD_SYMBOL(XSendEvent, "XSendEvent");
+    X11_LOAD_SYMBOL(XChangeProperty, "XChangeProperty");
+    X11_LOAD_SYMBOL(XGetWindowProperty, "XGetWindowProperty");
+    X11_LOAD_SYMBOL(XDeleteProperty, "XDeleteProperty");
+    X11_LOAD_SYMBOL(XFree, "XFree");
+    X11_LOAD_SYMBOL(XCreateFontCursor, "XCreateFontCursor");
+    X11_LOAD_SYMBOL(XDefineCursor, "XDefineCursor");
+    X11_LOAD_SYMBOL(XFreeCursor, "XFreeCursor");
+    X11_LOAD_SYMBOL(Xutf8LookupString, "Xutf8LookupString");
+    X11_LOAD_SYMBOL(XOpenIM, "XOpenIM");
+    X11_LOAD_SYMBOL(XCloseIM, "XCloseIM");
+    X11_LOAD_SYMBOL(XCreateIC, "XCreateIC");
+    X11_LOAD_SYMBOL(XDestroyIC, "XDestroyIC");
+    X11_LOAD_SYMBOL(XSetICFocus, "XSetICFocus");
+    X11_LOAD_SYMBOL(XUnsetICFocus, "XUnsetICFocus");
+    X11_LOAD_SYMBOL(XSetLocaleModifiers, "XSetLocaleModifiers");
     x11_api.loaded = true;
     return true;
 }
@@ -290,6 +394,15 @@ typedef struct {
     Window window;
     GContext gc;
     Atom wm_delete;
+    Atom clipboard_atom;
+    Atom utf8_atom;
+    Atom text_atom;
+    Atom targets_atom;
+    Atom clipboard_property;
+    char *clipboard_text;
+    bool clipboard_owned;
+    Display *clipboard_display;
+    Window clipboard_window;
     XImage *image;
     void *visual;
     int screen;
@@ -300,6 +413,10 @@ typedef struct {
     int image_height;
     bool initialized;
     bool text_input_enabled;
+    void *im;
+    void *ic;
+    Cursor cursors[6];
+    int current_cursor;
     RenderDevice *render_device;
 } X11PlatformState;
 
@@ -404,14 +521,60 @@ static void x11_present_surface(void *user, const uint8_t *pixels,
 
 static void *x11_create_state(void) {
     if (!x11_load_api()) return NULL;
-    return calloc(1, sizeof(X11PlatformState));
+    X11PlatformState *state = calloc(1, sizeof(X11PlatformState));
+    if (state) state->current_cursor = -1;
+    return state;
+}
+
+static void x11_apply_cursor(X11PlatformState *state, int shape) {
+    if (!state || !state->display || !state->window) return;
+    if (shape < 0 || shape >= 6) return;
+    if (shape == state->current_cursor) return;
+    static const unsigned int glyphs[6] = {
+        68,   /* left_ptr / default */
+        108,  /* sb_h_double_arrow / ew-resize */
+        116,  /* sb_v_double_arrow / ns-resize */
+        134,  /* top_left_corner / nwse-resize */
+        136,  /* top_right_corner / nesw-resize */
+        52,   /* fleur / move */
+    };
+    if (!state->cursors[shape])
+        state->cursors[shape] = x11_api.XCreateFontCursor(state->display,
+                                                           glyphs[shape]);
+    if (state->cursors[shape] &&
+        x11_api.XDefineCursor(state->display, state->window,
+                              state->cursors[shape])) {
+        state->current_cursor = shape;
+        x11_api.XFlush(state->display);
+    }
+}
+
+static void x11_cursor_callback(void *user, int cursor) {
+    x11_apply_cursor((X11PlatformState *)user, cursor);
 }
 
 static void x11_shutdown(void *raw) {
     X11PlatformState *state = raw;
     if (!state) return;
     x11_destroy_image(state);
+    for (int i = 0; i < 6; i++) {
+        if (state->cursors[i] && state->display)
+            x11_api.XFreeCursor(state->display, state->cursors[i]);
+        state->cursors[i] = 0;
+    }
+    state->current_cursor = -1;
+    free(state->clipboard_text);
+    state->clipboard_text = NULL;
+    state->clipboard_owned = false;
     if (state->display) {
+        if (state->ic) {
+            x11_api.XDestroyIC(state->ic);
+            state->ic = NULL;
+        }
+        if (state->im) {
+            x11_api.XCloseIM(state->im);
+            state->im = NULL;
+        }
         if (state->gc) {
             x11_api.XFreeGC(state->display, state->gc);
             state->gc = 0;
@@ -422,6 +585,14 @@ static void x11_shutdown(void *raw) {
         }
         x11_api.XCloseDisplay(state->display);
         state->display = NULL;
+    }
+    if (state->clipboard_display) {
+        if (state->clipboard_window)
+            x11_api.XDestroyWindow(state->clipboard_display,
+                                   state->clipboard_window);
+        x11_api.XCloseDisplay(state->clipboard_display);
+        state->clipboard_display = NULL;
+        state->clipboard_window = 0;
     }
     state->render_device = NULL;
     state->initialized = false;
@@ -447,6 +618,8 @@ static bool x11_init(void *raw, int width, int height, const char *title) {
         fprintf(stderr, "[PLATFORM] X11 backend could not load libX11\n");
         return false;
     }
+    setlocale(LC_CTYPE, "");
+    if (x11_api.XSetLocaleModifiers) x11_api.XSetLocaleModifiers("");
     state->display = x11_api.XOpenDisplay(NULL);
     if (!state->display) {
         fprintf(stderr, "[PLATFORM] X11 could not open display (is DISPLAY set?)\n");
@@ -491,7 +664,31 @@ static bool x11_init(void *raw, int width, int height, const char *title) {
     }
     state->width = width;
     state->height = height;
+    state->clipboard_atom = x11_api.XInternAtom(state->display, "CLIPBOARD", 0);
+    state->utf8_atom = x11_api.XInternAtom(state->display, "UTF8_STRING", 0);
+    state->text_atom = x11_api.XInternAtom(state->display, "TEXT", 0);
+    state->targets_atom = x11_api.XInternAtom(state->display, "TARGETS", 0);
+    state->clipboard_property = x11_api.XInternAtom(state->display,
+                                                    "REDEN_CLIPBOARD", 0);
+    state->clipboard_display = x11_api.XOpenDisplay(NULL);
+    if (state->clipboard_display) {
+        Window croot = x11_api.XDefaultRootWindow(state->clipboard_display);
+        state->clipboard_window = x11_api.XCreateSimpleWindow(
+            state->clipboard_display, croot, 0, 0, 1, 1, 0, 0, 0);
+        x11_api.XSync(state->clipboard_display, 0);
+    }
+    state->im = x11_api.XOpenIM(state->display, NULL, NULL, NULL);
+    if (state->im) {
+        state->ic = x11_api.XCreateIC(
+            state->im,
+            "inputStyle", (unsigned long)(0x0008L | 0x0400L),
+            "clientWindow", (unsigned long)state->window,
+            "focusWindow", (unsigned long)state->window,
+            NULL);
+        if (state->ic) x11_api.XSetICFocus(state->ic);
+    }
     state->initialized = true;
+    x11_apply_cursor(state, 0);
     x11_api.XMapWindow(state->display, state->window);
     x11_api.XFlush(state->display);
     printf("[PLATFORM] X11 window backend initialized: %dx%d %s\n",
@@ -537,23 +734,77 @@ static KeyCode x11_keysym_to_key(KeySym sym) {
     }
 }
 
+static void x11_handle_selection_request(X11PlatformState *state,
+                                            const XSelectionRequestEvent *request) {
+    if (!state || !state->display || !request) return;
+    XEvent reply;
+    memset(&reply, 0, sizeof(reply));
+    reply.type = X11_SELECTION_NOTIFY;
+    reply.selection.display = state->display;
+    reply.selection.requestor = request->requestor;
+    reply.selection.selection = request->selection;
+    reply.selection.target = request->target;
+    reply.selection.time = request->time;
+    reply.selection.property = X11_NONE;
+
+    if (request->selection == state->clipboard_atom &&
+        state->clipboard_owned && state->clipboard_text) {
+        Atom property = request->property != X11_NONE
+                            ? request->property : request->target;
+        if (request->target == state->targets_atom) {
+            Atom targets[4] = {
+                state->targets_atom, state->utf8_atom,
+                state->text_atom, X11_XA_STRING
+            };
+            if (x11_api.XChangeProperty(state->display, request->requestor,
+                                        property, X11_XA_ATOM, 32,
+                                        X11_PROP_MODE_REPLACE,
+                                        (const unsigned char *)targets, 4))
+                reply.selection.property = property;
+        } else if (request->target == state->utf8_atom ||
+                   request->target == state->text_atom ||
+                   request->target == X11_XA_STRING) {
+            Atom type = request->target == X11_XA_STRING
+                            ? (Atom)X11_XA_STRING : state->utf8_atom;
+            const unsigned char *text =
+                (const unsigned char *)state->clipboard_text;
+            int length = (int)strlen(state->clipboard_text);
+            if (x11_api.XChangeProperty(state->display, request->requestor,
+                                        property, type, 8,
+                                        X11_PROP_MODE_REPLACE, text, length))
+                reply.selection.property = property;
+        }
+    }
+    x11_api.XSendEvent(state->display, request->requestor, 0, 0, &reply);
+    x11_api.XFlush(state->display);
+}
+
 static void x11_apply_event(X11PlatformState *state, InputState *input,
                             const XEvent *event) {
     switch (event->type) {
         case X11_KEY_PRESS:
         case X11_KEY_RELEASE: {
-            char buffer[16];
+            char buffer[64];
             KeySym symbol = 0;
-            int count = x11_api.XLookupString((XKeyEvent *)&event->key,
+            int count = 0;
+            if (state->ic && x11_api.Xutf8LookupString) {
+                void *status = NULL;
+                count = x11_api.Xutf8LookupString(
+                    state->ic, (XKeyEvent *)&event->key,
+                    buffer, (int)sizeof(buffer) - 1, &symbol, &status);
+            } else {
+                count = x11_api.XLookupString((XKeyEvent *)&event->key,
                                               buffer, (int)sizeof(buffer) - 1,
                                               &symbol, NULL);
+            }
             if (count < 0) count = 0;
             buffer[count] = '\0';
             KeyCode key = x11_keysym_to_key(symbol);
             if (key != KEY_UNKNOWN)
                 input_handle_key(input, key, event->type == X11_KEY_PRESS, false);
             if (event->type == X11_KEY_PRESS && state->text_input_enabled &&
-                count > 0 && (unsigned char)buffer[0] >= 32)
+                count > 0 && (unsigned char)buffer[0] >= 32 &&
+                (unsigned char)buffer[0] != 127)
                 input_handle_text(input, buffer);
             break;
         }
@@ -588,6 +839,23 @@ static void x11_apply_event(X11PlatformState *state, InputState *input,
                 render_device_software_set_mouse(state->render_device, x, y);
             break;
         }
+        case X11_FOCUS_IN:
+            if (state->ic && x11_api.XSetICFocus) x11_api.XSetICFocus(state->ic);
+            break;
+        case X11_FOCUS_OUT:
+            if (state->ic && x11_api.XUnsetICFocus) x11_api.XUnsetICFocus(state->ic);
+            break;
+        case X11_SELECTION_REQUEST:
+            x11_handle_selection_request(state, &event->selection_request);
+            break;
+        case X11_SELECTION_CLEAR:
+            if (event->selection_clear.window == state->window &&
+                event->selection_clear.selection == state->clipboard_atom) {
+                state->clipboard_owned = false;
+                free(state->clipboard_text);
+                state->clipboard_text = NULL;
+            }
+            break;
         case X11_EXPOSE:
             input_handle_window_exposed(input);
             break;
@@ -659,8 +927,90 @@ static bool x11_set_text_input_mode(void *raw, bool enabled) {
     return true;
 }
 
+static char *x11_copy_string(const char *text) {
+    if (!text) return NULL;
+    size_t length = strlen(text) + 1;
+    char *copy = malloc(length);
+    if (copy) memcpy(copy, text, length);
+    return copy;
+}
+
+static bool x11_request_selection(X11PlatformState *state, Atom target,
+                                  char **out) {
+    if (!state || !state->clipboard_display || !state->clipboard_window ||
+        !state->clipboard_property)
+        return false;
+    Display *display = state->clipboard_display;
+    Window window = state->clipboard_window;
+    Atom property = state->clipboard_property;
+    x11_api.XDeleteProperty(display, window, property);
+    if (!x11_api.XConvertSelection(display, state->clipboard_atom, target,
+                                   property, window, X11_CURRENT_TIME))
+        return false;
+    x11_api.XFlush(display);
+
+    struct timespec start;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) return false;
+    for (;;) {
+        while (x11_api.XPending(display) > 0) {
+            XEvent event;
+            x11_api.XNextEvent(display, &event);
+            if (event.type != X11_SELECTION_NOTIFY) continue;
+            if (event.selection.selection != state->clipboard_atom ||
+                event.selection.target != target)
+                continue;
+            if (event.selection.property == X11_NONE) return false;
+            Atom actual_type = 0;
+            int actual_format = 0;
+            unsigned long items = 0, bytes_after = 0;
+            unsigned char *data = NULL;
+            int status = x11_api.XGetWindowProperty(
+                display, window, property, 0, 262144, 0, 0,
+                &actual_type, &actual_format, &items, &bytes_after, &data);
+            x11_api.XDeleteProperty(display, window, property);
+            if (status != 0 || !data || actual_format != 8) {
+                if (data) x11_api.XFree(data);
+                return false;
+            }
+            char *text = malloc((size_t)items + 1);
+            if (!text) {
+                x11_api.XFree(data);
+                return false;
+            }
+            memcpy(text, data, (size_t)items);
+            text[items] = '\0';
+            x11_api.XFree(data);
+            *out = text;
+            return true;
+        }
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed_ms = (long)(now.tv_sec - start.tv_sec) * 1000L +
+                          (now.tv_nsec - start.tv_nsec) / 1000000L;
+        if (elapsed_ms >= 500L) return false;
+        int fd = x11_api.XConnectionNumber(display);
+        if (fd < 0) return false;
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int wait_ms = (int)(500L - elapsed_ms);
+        int ready = poll(&pfd, 1, wait_ms);
+        if (ready < 0) return false;
+        if (ready > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))
+            return false;
+    }
+}
+
 static char *x11_clipboard_get(void *raw) {
-    (void)raw;
+    X11PlatformState *state = raw;
+    if (!state || !state->initialized) return NULL;
+    if (state->clipboard_owned && state->clipboard_text)
+        return x11_copy_string(state->clipboard_text);
+    char *text = NULL;
+    if (x11_request_selection(state, state->utf8_atom, &text)) return text;
+    if (x11_request_selection(state, state->text_atom, &text)) return text;
+    if (x11_request_selection(state, (Atom)X11_XA_STRING, &text)) return text;
     return NULL;
 }
 
@@ -670,9 +1020,23 @@ static void x11_clipboard_free(void *raw, char *text) {
 }
 
 static bool x11_clipboard_set(void *raw, const char *text) {
-    (void)raw;
-    (void)text;
-    return false;
+    X11PlatformState *state = raw;
+    if (!state || !state->initialized || !text || !state->clipboard_atom)
+        return false;
+    char *copy = x11_copy_string(text);
+    if (!copy) return false;
+    if (!x11_api.XSetSelectionOwner(state->display, state->clipboard_atom,
+                                    state->window, X11_CURRENT_TIME) ||
+        x11_api.XGetSelectionOwner(state->display, state->clipboard_atom) !=
+            state->window) {
+        free(copy);
+        return false;
+    }
+    free(state->clipboard_text);
+    state->clipboard_text = copy;
+    state->clipboard_owned = true;
+    x11_api.XFlush(state->display);
+    return true;
 }
 
 static bool x11_random_bytes(void *raw, uint8_t *out, size_t count) {
@@ -712,6 +1076,8 @@ static RenderDevice *x11_create_render_device(void *raw) {
                                                          state->height);
     if (!device) return NULL;
     render_device_software_set_presenter(device, x11_present_surface, state);
+    render_device_software_set_cursor_callback(device, x11_cursor_callback,
+                                               state);
     state->render_device = device;
     return device;
 }
