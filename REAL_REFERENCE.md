@@ -759,7 +759,12 @@ Load only what a project uses:
   The native compiler's compile-time expander (`expand.real`) also evaluates
   top-level `defmacro`/`define-macro` transformers at compile time, including
   helper functions defined earlier in the program and `gensym`, and removes
-  the definitions from emitted runtime forms.
+  the definitions from emitted runtime forms. `syntax-rules` also provides
+  definition-site free-identifier hygiene: template free identifiers are
+  aliased at the macro definition point (top-level alias definitions or local
+  lambda bindings for internal `define-syntax` in lambda/let/begin bodies), so
+  caller-local shadowing cannot capture helper functions, operators or lexical
+  bindings referenced by the template.
 - `examples/lib/redstone_cli.real` provides the in-window Red Stone Forge CLI
   used by F1 → **Red Stone Forge**. It lazily loads the rsfrg compiler modules
   and builds an inverse-parser grammar over discovered `.real` sources,

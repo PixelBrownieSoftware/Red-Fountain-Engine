@@ -39,6 +39,34 @@
 (defmacro (runtime-macro-use-helper value)
   `(runtime-macro-helper-add ,value 3))
 
+(define-syntax runtime-sr-when2
+  (syntax-rules ()
+    ((runtime-sr-when2 test body ...)
+     (if test (begin body ...) nil))))
+
+(define-syntax runtime-sr-swap!
+  (syntax-rules ()
+    ((runtime-sr-swap! a b)
+     (let ((tmp a))
+       (set! a b)
+       (set! b tmp)))))
+
+(define-syntax runtime-sr-literal
+  (syntax-rules (else)
+    ((runtime-sr-literal else value) value)
+    ((runtime-sr-literal test value) (if test value 0))))
+
+(define (runtime-sr-hygiene-helper x) (+ x 1))
+
+(define-syntax runtime-sr-hygiene-call
+  (syntax-rules ()
+    ((runtime-sr-hygiene-call value)
+     (runtime-sr-hygiene-helper value))))
+
+(define-syntax runtime-sr-hygiene-add
+  (syntax-rules ()
+    ((runtime-sr-hygiene-add a b) (+ a b))))
+
 (define-module runtime-macro-util (export double add)
   (define (helper x) (* x 2))
   (define (double x) (helper x))
@@ -113,6 +141,29 @@
   (runtime-macro-check
     (equal? (nth 0 (try-eval '(runtime-macro-outer.inner.double 2))) #f)
     "nested module internal name leaked")
+  (runtime-macro-check (= (runtime-sr-when2 #t 4 5) 5)
+    "syntax-rules ellipsis macro failed")
+  (runtime-macro-check (equal? (runtime-sr-literal else 7) 7)
+    "syntax-rules literal pattern failed")
+  (let ((tmp 1) (other 2))
+    (runtime-sr-swap! tmp other)
+    (runtime-macro-check (equal? (list tmp other) (list 2 1))
+      "syntax-rules introduced a capturing temporary"))
+  (runtime-macro-check (equal? (macroexpand '(runtime-sr-literal else 7)) 7)
+    "syntax-rules macroexpand failed")
+  (let ((runtime-sr-hygiene-helper (lambda (x) 99)))
+    (runtime-macro-check (= (runtime-sr-hygiene-call 5) 6)
+      "syntax-rules free identifier was captured by a local binding"))
+  (runtime-macro-check
+    (= (let ((+ (lambda (a b) 0))) (runtime-sr-hygiene-add 2 3)) 5)
+    "syntax-rules free identifier was captured by an operator shadow")
+  (let ((base 10))
+    (define-syntax runtime-sr-local
+      (syntax-rules ()
+        ((runtime-sr-local x) (+ x base))))
+    (runtime-macro-check
+      (= (let ((base 100)) (runtime-sr-local 5)) 15)
+      "syntax-rules did not resolve free identifiers at definition site"))
   (runtime-macro-check
     (= (let ((base 10))
          (defmacro (local-add x) `(+ ,x ,base))

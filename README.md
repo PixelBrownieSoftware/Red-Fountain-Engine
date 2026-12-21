@@ -294,7 +294,10 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   evaluates top-level procedural macros at compile time (including helper
   functions, `&rest`/destructuring parameters and `gensym`) for the native
   Red Stone Forge compiler, and the shared reader datum conversion is
-  iterative for large compiler function bodies.
+  iterative for large compiler function bodies. `syntax-rules` expansions
+  provide definition-site free-identifier hygiene for top-level and local
+  `define-syntax` bodies by aliasing template free identifiers at the macro
+  definition point.
 
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and

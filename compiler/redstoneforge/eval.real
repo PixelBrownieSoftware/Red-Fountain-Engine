@@ -1185,7 +1185,10 @@
                           (car form) rsfrg-eval-macros)))
              (if entry
                  (rsfrg-eval-apply-closure (cdr entry) (cdr form))
-                 form))
+                 (if (not (null? (rsfrg-macro-find (car form) rsfrg-expand-macros)))
+                     (rsfrg-eval-expand-form-datum
+                       form rsfrg-eval-current-file)
+                     form)))
            form)))
     ((equal? name 'eval)
      (rsfrg-eval-expect-count args 1 name)
@@ -2018,6 +2021,7 @@
 (define (rsfrg-eval-expand-proc-form name node items file)
   (cond
     ((equal? name 'quote) node)
+    ((equal? name 'define-syntax) node)
     ((equal? name 'quasiquote)
      (if (< (length items) 2)
          node

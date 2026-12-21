@@ -81,7 +81,194 @@
                           (rsfrg->datum (nth 1 items)))
                     (rsfrg-macro-parse-rules (cdr rule-nodes) file)))))))
 
-(define (rsfrg-macro-parse-definition node items file)
+(define rsfrg-macro-reserved-symbols
+  (list 'quote 'quasiquote 'unquote 'unquote-splicing
+        'lambda 'if 'begin 'define 'define-persistent
+        'define-macro 'defmacro 'define-syntax 'define-module
+        'set! 'let 'let* 'letrec 'letrec* 'cond 'and 'or
+        'when 'unless 'else 'do 'case
+        'let-values 'let-destructure 'assert 'assert-equal
+        'guard 'restart-case 'syntax-rules
+        '... '_))
+
+(define rsfrg-macro-known-names nil)
+
+(define (rsfrg-macro-reserved-symbol? symbol reserved)
+  (or (rsfrg-macro-member? symbol rsfrg-macro-reserved-symbols)
+      (rsfrg-macro-member? symbol reserved)))
+
+(define (rsfrg-macro-param-list-names params)
+  (cond
+    ((null? params) nil)
+    ((symbol? params)
+     (if (or (equal? params '&rest) (equal? params '&optional)
+             (equal? params '...))
+         nil
+         (list params)))
+    ((pair? params)
+     (let ((head (car params)))
+       (cond
+         ((symbol? head)
+          (if (or (equal? head '&rest) (equal? head '&optional)
+                  (equal? head '...))
+              (rsfrg-macro-param-list-names (cdr params))
+              (cons head (rsfrg-macro-param-list-names (cdr params)))))
+         ((pair? head)
+          (append (rsfrg-macro-param-list-names head)
+                  (rsfrg-macro-param-list-names (cdr params))))
+         (else (rsfrg-macro-param-list-names (cdr params))))))
+    (else nil)))
+
+(define (rsfrg-macro-template-free-list forms vars literals bound reserved acc)
+  (cond
+    ((null? forms) acc)
+    ((pair? forms)
+     (rsfrg-macro-template-free-list
+       (cdr forms) vars literals bound reserved
+       (rsfrg-macro-template-free
+         (car forms) vars literals bound reserved acc)))
+    (else
+     (rsfrg-macro-template-free
+       forms vars literals bound reserved acc))))
+
+(define (rsfrg-macro-binding-names bindings)
+  (cond
+    ((null? bindings) nil)
+    ((not (pair? bindings)) nil)
+    (else
+     (let ((binding (car bindings)))
+       (if (and (pair? binding) (symbol? (car binding)))
+           (cons (car binding) (rsfrg-macro-binding-names (cdr bindings)))
+           (rsfrg-macro-binding-names (cdr bindings)))))))
+
+(define (rsfrg-macro-let-inits-free bindings bound vars literals reserved acc)
+  (cond
+    ((null? bindings) acc)
+    ((not (pair? bindings)) acc)
+    (else
+     (let ((binding (car bindings)))
+       (let ((acc2
+               (if (and (pair? binding) (pair? (cdr binding)))
+                   (rsfrg-macro-template-free
+                     (nth 1 binding) vars literals bound reserved acc)
+                   acc)))
+         (rsfrg-macro-let-inits-free
+           (cdr bindings) bound vars literals reserved acc2))))))
+
+(define (rsfrg-macro-let*-free bindings vars literals bound reserved acc)
+  (if (or (null? bindings) (not (pair? bindings)))
+      (list acc bound)
+      (let ((binding (car bindings)))
+        (if (and (pair? binding) (pair? (cdr binding)))
+            (let* ((acc2
+                     (rsfrg-macro-template-free
+                       (nth 1 binding) vars literals bound reserved acc))
+                   (bound2
+                     (if (symbol? (car binding))
+                         (cons (car binding) bound)
+                         bound)))
+              (rsfrg-macro-let*-free
+                (cdr bindings) vars literals bound2 reserved acc2))
+            (rsfrg-macro-let*-free
+              (cdr bindings) vars literals bound reserved acc)))))
+
+(define (rsfrg-macro-template-free form vars literals bound reserved acc)
+  (cond
+    ((symbol? form)
+     (if (or (rsfrg-macro-member? form vars)
+             (rsfrg-macro-member? form literals)
+             (rsfrg-macro-member? form bound)
+             (rsfrg-macro-reserved-symbol? form reserved)
+             (equal? form '...)
+             (equal? form '_))
+         acc
+         (if (rsfrg-macro-member? form acc) acc (cons form acc))))
+    ((not (pair? form)) acc)
+    (else
+     (let ((head (car form)))
+       (cond
+         ((and (symbol? head)
+               (or (equal? head 'quote) (equal? head 'quasiquote)))
+          acc)
+         ((and (symbol? head) (equal? head 'lambda)
+               (pair? (cdr form)))
+          (let* ((params (nth 1 form))
+                 (body (cdr (cdr form)))
+                 (bound2 (append (rsfrg-macro-param-list-names params) bound)))
+            (rsfrg-macro-template-free-list
+              body vars literals bound2 reserved acc)))
+         ((and (symbol? head)
+               (or (equal? head 'let) (equal? head 'let*)
+                   (equal? head 'letrec) (equal? head 'letrec*))
+               (pair? (cdr form)))
+          (let ((bindings (nth 1 form))
+                (body (cdr (cdr form))))
+            (cond
+              ((equal? head 'letrec)
+               (let ((names (rsfrg-macro-binding-names bindings)))
+                 (let ((bound2 (append names bound)))
+                   (let ((acc2
+                           (rsfrg-macro-let-inits-free
+                             bindings bound2 vars literals reserved acc)))
+                     (rsfrg-macro-template-free-list
+                       body vars literals bound2 reserved acc2)))))
+              ((equal? head 'let*)
+               (let ((result
+                       (rsfrg-macro-let*-free
+                         bindings vars literals bound reserved acc)))
+                 (rsfrg-macro-template-free-list
+                   body vars literals (nth 1 result) reserved (nth 0 result))))
+              (else
+               (let ((acc2
+                       (rsfrg-macro-let-inits-free
+                         bindings bound vars literals reserved acc)))
+                 (let ((bound2
+                         (append (rsfrg-macro-binding-names bindings) bound)))
+                   (rsfrg-macro-template-free-list
+                     body vars literals bound2 reserved acc2)))))))
+         ((and (symbol? head) (equal? head 'define)
+               (pair? (cdr form)))
+          (let ((target (nth 1 form)))
+            (if (pair? target)
+                (let ((bound2
+                        (cons (car target)
+                          (append (rsfrg-macro-param-list-names (cdr target))
+                                  bound))))
+                  (rsfrg-macro-template-free-list
+                    (cdr (cdr form)) vars literals bound2 reserved acc))
+                (if (pair? (cdr (cdr form)))
+                    (rsfrg-macro-template-free-list
+                      (cdr (cdr form)) vars literals bound reserved acc)
+                    acc))))
+         (else
+          (rsfrg-macro-template-free-list
+            form vars literals bound reserved acc)))))))
+
+(define (rsfrg-macro-collect-rule-free-loop rules literals name reserved acc)
+  (if (null? rules)
+      acc
+      (let* ((rule (car rules))
+             (pattern (nth 0 rule))
+             (template (nth 1 rule))
+             (vars (rsfrg-macro-formals pattern literals))
+             (reserved2 (cons name reserved)))
+        (rsfrg-macro-collect-rule-free-loop
+          (cdr rules) literals name reserved
+          (rsfrg-macro-template-free
+            template vars literals nil reserved2 acc)))))
+
+(define (rsfrg-macro-build-hygiene-loop frees kept)
+  (if (null? frees)
+      (reverse kept)
+      (let* ((symbol (car frees))
+             (alias (gensym "rsfrg_hyg_")))
+        (rsfrg-macro-build-hygiene-loop
+          (cdr frees) (cons (list symbol alias) kept)))))
+
+(define (rsfrg-macro-build-hygiene frees)
+  (rsfrg-macro-build-hygiene-loop frees nil))
+
+(define (rsfrg-macro-parse-definition node items file reserved-names)
   (if (not (= (length items) 3))
       (rsfrg-macro-fail "define-syntax expects name and syntax-rules form"
                      node file)
@@ -114,9 +301,76 @@
                               (rsfrg-macro-fail
                                 "syntax-rules requires at least one rule"
                                 spec-node file)
-                              (list 'syntax name literals rules))))))))))
+                              (let* ((free-symbols
+                                       (rsfrg-macro-collect-rule-free-loop
+                                         rules literals name reserved-names nil))
+                                     (hygiene
+                                       (rsfrg-macro-build-hygiene free-symbols)))
+                                (list 'syntax name literals rules hygiene)))))))))))
 
-(define (rsfrg-macro-collect-top-loop nodes file macros kept-reversed)
+(define (rsfrg-macro-top-macro-name node file)
+  (if (rsfrg-node-list? node)
+      (let ((items (rsfrg-macro-node-list-items node file)))
+        (if (and (pair? items)
+                 (pair? (cdr items))
+                 (rsfrg-node-atom? (car items))
+                 (rsfrg-node-atom? (nth 1 items))
+                 (symbol? (rsfrg-node-data (car items)))
+                 (symbol? (rsfrg-node-data (nth 1 items)))
+                 (let ((head (rsfrg-node-data (car items))))
+                   (or (equal? head 'define-syntax)
+                       (equal? head 'define-macro)
+                       (equal? head 'defmacro))))
+            (rsfrg-node-data (nth 1 items))
+            #f))
+      #f))
+
+(define (rsfrg-macro-collect-top-names-loop nodes file names)
+  (if (null? nodes)
+      names
+      (let ((name (rsfrg-macro-top-macro-name (car nodes) file)))
+        (if (and name (not (rsfrg-macro-member? name names)))
+            (rsfrg-macro-collect-top-names-loop
+              (cdr nodes) file (cons name names))
+            (rsfrg-macro-collect-top-names-loop
+              (cdr nodes) file names)))))
+
+(define (rsfrg-macro-collect-top-names nodes file)
+  (rsfrg-macro-collect-top-names-loop nodes file nil))
+
+(define (rsfrg-macro-source-atom datum source)
+  (rsfrg-node 'atom datum
+    (rsfrg-node-start source) (rsfrg-node-end source)
+    (rsfrg-node-line source) (rsfrg-node-column source)
+    (rsfrg-node-end-line source) (rsfrg-node-end-column source)))
+
+(define (rsfrg-macro-source-list items source)
+  (rsfrg-node 'list (cons items nil)
+    (rsfrg-node-start source) (rsfrg-node-end source)
+    (rsfrg-node-line source) (rsfrg-node-column source)
+    (rsfrg-node-end-line source) (rsfrg-node-end-column source)))
+
+(define (rsfrg-macro-alias-definition-node alias original source)
+  (rsfrg-macro-source-list
+    (list (rsfrg-macro-source-atom 'define source)
+          (rsfrg-macro-source-atom alias source)
+          (rsfrg-macro-source-atom original source))
+    source))
+
+(define (rsfrg-macro-hygiene-definition-nodes hygiene source)
+  (if (null? hygiene)
+      nil
+      (cons (rsfrg-macro-alias-definition-node
+              (nth 1 (car hygiene)) (nth 0 (car hygiene)) source)
+            (rsfrg-macro-hygiene-definition-nodes (cdr hygiene) source))))
+
+(define (rsfrg-macro-prepend-forms forms kept-reversed)
+  (if (null? forms)
+      kept-reversed
+      (rsfrg-macro-prepend-forms
+        (cdr forms) (cons (car forms) kept-reversed))))
+
+(define (rsfrg-macro-collect-top-loop nodes file macros kept-reversed reserved-names)
   (if (null? nodes)
       (list macros (reverse kept-reversed))
       (let ((node (car nodes)))
@@ -127,8 +381,12 @@
                         (symbol? (rsfrg-node-data (car items)))
                         (equal? (rsfrg-node-data (car items)) 'define-syntax))))
             (let* ((items (rsfrg-macro-node-list-items node file))
-                   (definition (rsfrg-macro-parse-definition node items file))
-                   (name (nth 1 definition)))
+                   (definition (rsfrg-macro-parse-definition
+                                 node items file reserved-names))
+                   (name (nth 1 definition))
+                   (hygiene (nth 4 definition))
+                   (alias-nodes
+                     (rsfrg-macro-hygiene-definition-nodes hygiene node)))
               (if (not (null? (rsfrg-macro-find name macros)))
                   (rsfrg-macro-fail
                     (string-append "duplicate macro: "
@@ -137,12 +395,16 @@
                   (rsfrg-macro-collect-top-loop
                     (cdr nodes) file
                     (append macros (list definition))
-                    kept-reversed)))
+                    (rsfrg-macro-prepend-forms alias-nodes kept-reversed)
+                    reserved-names)))
             (rsfrg-macro-collect-top-loop
-              (cdr nodes) file macros (cons node kept-reversed))))))
+              (cdr nodes) file macros (cons node kept-reversed)
+              reserved-names)))))
 
 (define (rsfrg-macro-collect-top nodes file)
-  (rsfrg-macro-collect-top-loop nodes file nil nil))
+  (let ((reserved (rsfrg-macro-collect-top-names nodes file)))
+    (set! rsfrg-macro-known-names reserved)
+    (rsfrg-macro-collect-top-loop nodes file nil nil reserved)))
 
 (define (rsfrg-macro-find name macros)
   (cond
@@ -581,11 +843,13 @@
                        node file)
         (let ((literals (nth 2 macro))
               (rules (nth 3 macro))
+              (hygiene (nth 4 macro))
               (input (rsfrg->datum node)))
           (let ((args (if (pair? input) (cdr input) nil)))
-            (rsfrg-macro-try-rules name rules literals args node file))))))
+            (rsfrg-macro-try-rules
+              name rules literals hygiene args node file))))))
 
-(define (rsfrg-macro-try-rules name rules literals args node file)
+(define (rsfrg-macro-try-rules name rules literals hygiene args node file)
   (if (null? rules)
       (rsfrg-macro-fail
         (string-append "no syntax-rules pattern matched "
@@ -597,10 +861,12 @@
              (pattern-args
                (if (rsfrg-macro-proper-list? pattern) (cdr pattern) #f)))
         (if (not pattern-args)
-            (rsfrg-macro-try-rules name (cdr rules) literals args node file)
+            (rsfrg-macro-try-rules
+              name (cdr rules) literals hygiene args node file)
             (let ((matched (rsfrg-macro-match
                              pattern-args args literals nil)))
               (if (not matched)
-                  (rsfrg-macro-try-rules name (cdr rules) literals args node file)
+                  (rsfrg-macro-try-rules
+                    name (cdr rules) literals hygiene args node file)
                   (rsfrg-macro-instantiate
-                    template (nth 0 matched) nil node file)))))))
+                    template (nth 0 matched) hygiene node file)))))))

@@ -434,6 +434,76 @@
                                (rsfrg-eval-result-message (nth 1 caught)))
                 node file))))))
 
+(define (rsfrg-expand-define-syntax-node? node)
+  (if (rsfrg-node-list? node)
+      (let* ((data (rsfrg-node-data node))
+             (items (car data)))
+        (and (pair? items)
+             (rsfrg-node-atom? (car items))
+             (symbol? (rsfrg-node-data (car items)))
+             (equal? (rsfrg-node-data (car items)) 'define-syntax)))
+      #f))
+
+(define (rsfrg-expand-macro-definition-names macros acc)
+  (if (null? macros)
+      acc
+      (let ((entry (car macros)))
+        (rsfrg-expand-macro-definition-names
+          (cdr macros)
+          (cons (if (number? (nth 0 entry)) (nth 1 entry) (car entry)) acc)))))
+
+(define (rsfrg-expand-active-macro-names)
+  (append
+    (rsfrg-expand-macro-definition-names rsfrg-expand-macros nil)
+    (rsfrg-expand-macro-definition-names rsfrg-eval-macros nil)))
+
+(define (rsfrg-expand-hygiene-atoms hygiene index source)
+  (if (null? hygiene)
+      nil
+      (cons (rsfrg-expand-atom (nth index (car hygiene)) source)
+            (rsfrg-expand-hygiene-atoms (cdr hygiene) index source))))
+
+(define (rsfrg-expand-wrap-local-hygiene hygiene rest source)
+  (if (or (null? rest) (null? hygiene))
+      rest
+      (let* ((params-node
+               (rsfrg-expand-list
+                 (rsfrg-expand-hygiene-atoms hygiene 1 source) nil source))
+             (args
+               (rsfrg-expand-hygiene-atoms hygiene 0 source))
+             (lambda-node
+               (rsfrg-expand-list
+                 (cons (rsfrg-expand-atom 'lambda source)
+                       (cons params-node rest))
+                 nil source))
+             (application
+               (rsfrg-expand-list (cons lambda-node args) nil source)))
+        (list application))))
+
+(define (rsfrg-expand-local-body-loop nodes file depth)
+  (if (null? nodes)
+      nil
+      (let ((node (car nodes)))
+        (if (rsfrg-expand-define-syntax-node? node)
+            (let* ((items (car (rsfrg-node-data node)))
+                   (reserved
+                     (append rsfrg-macro-known-names
+                             (rsfrg-expand-active-macro-names)))
+                   (definition
+                     (rsfrg-macro-parse-definition
+                       node items file reserved))
+                   (hygiene (nth 4 definition))
+                   (saved-macros rsfrg-expand-macros))
+              (set! rsfrg-expand-macros
+                    (append rsfrg-expand-macros (list definition)))
+              (let ((rest (rsfrg-expand-local-body-loop
+                            (cdr nodes) file depth)))
+                (set! rsfrg-expand-macros saved-macros)
+                (rsfrg-expand-wrap-local-hygiene hygiene rest node)))
+            (cons (rsfrg-expand-node node file depth)
+                  (rsfrg-expand-local-body-loop
+                    (cdr nodes) file depth))))))
+
 (define (rsfrg-expand-form-items name node items file depth)
   (let ((proc-expanded
           (rsfrg-expand-proc-macro-call name node items file depth)))
@@ -495,7 +565,8 @@
          node
          (rsfrg-expand-list
            (append (list (car items) (nth 1 items))
-                   (rsfrg-expand-map-nodes (cdr (cdr items)) file depth))
+                   (rsfrg-expand-local-body-loop
+                     (cdr (cdr items)) file depth))
            nil node)))
     ((equal? name 'if)
      (if (< (length items) 3)
@@ -507,7 +578,7 @@
     ((equal? name 'begin)
      (rsfrg-expand-list
        (cons (car items)
-             (rsfrg-expand-map-nodes (cdr items) file depth))
+             (rsfrg-expand-local-body-loop (cdr items) file depth))
        nil node))
     ((equal? name 'set!)
      (if (< (length items) 3)
@@ -522,7 +593,8 @@
          node
          (rsfrg-expand-list
            (append (list (car items) (nth 1 items))
-                   (rsfrg-expand-map-nodes (cdr (cdr items)) file depth))
+                   (rsfrg-expand-local-body-loop
+                     (cdr (cdr items)) file depth))
            nil node)))
     (else
      (rsfrg-expand-list

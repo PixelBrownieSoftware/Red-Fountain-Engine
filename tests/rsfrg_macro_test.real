@@ -19,8 +19,77 @@
                         (string-append "resolver failed for " text))
         (nth 1 resolved)))))
 
+(define (rsfrg-macro-hygiene-alias-form? form)
+  (and (pair? form)
+       (equal? (car form) 'define)
+       (>= (length form) 3)
+       (let ((target (nth 2 form)))
+         (and (symbol? target)
+              (let ((name (write-to-string target))
+                    (prefix "rsfrg_hyg_"))
+                (and (>= (string-byte-length name) (string-byte-length prefix))
+                     (equal? (string-byte-take name (string-byte-length prefix))
+                             prefix)))))))
+
+(define (rsfrg-macro-alias-target form)
+  (if (and (rsfrg-macro-hygiene-alias-form? form)
+           (>= (length form) 4)
+           (pair? (nth 3 form))
+           (equal? (car (nth 3 form)) 'var))
+      (nth 1 (nth 3 form))
+      #f))
+
+(define (rsfrg-macro-alias-map-loop forms acc)
+  (if (null? forms)
+      acc
+      (let* ((form (car forms))
+             (target (rsfrg-macro-alias-target form)))
+        (if target
+            (rsfrg-macro-alias-map-loop
+              (cdr forms)
+              (cons (list (nth 2 form) target) acc))
+            (rsfrg-macro-alias-map-loop (cdr forms) acc)))))
+
+(define (rsfrg-macro-alias-find alias aliases)
+  (cond
+    ((null? aliases) #f)
+    ((equal? alias (nth 0 (car aliases))) (nth 1 (car aliases)))
+    (else (rsfrg-macro-alias-find alias (cdr aliases)))))
+
+(define (rsfrg-macro-rewrite-var form aliases)
+  (if (and (pair? form)
+           (equal? (car form) 'var)
+           (pair? (cdr form))
+           (pair? (nth 1 form))
+           (or (equal? (car (nth 1 form)) 'global)
+               (equal? (car (nth 1 form)) 'external)))
+      (let* ((target (nth 1 form))
+             (alias (nth 1 target))
+             (mapped (if (symbol? alias)
+                         (rsfrg-macro-alias-find alias aliases)
+                         #f)))
+        (if mapped (list 'var mapped) form))
+      form))
+
+(define (rsfrg-macro-rewrite-alias form aliases)
+  (cond
+    ((not (pair? form)) form)
+    ((and (pair? (car form)) (equal? (car (car form)) 'var))
+     (cons (rsfrg-macro-rewrite-var (car form) aliases)
+           (rsfrg-macro-rewrite-alias (cdr form) aliases)))
+    ((equal? (car form) 'var)
+     (rsfrg-macro-rewrite-var form aliases))
+    (else
+     (cons (rsfrg-macro-rewrite-alias (car form) aliases)
+           (rsfrg-macro-rewrite-alias (cdr form) aliases)))))
+
 (define (rsfrg-macro-dump text)
-  (rsfrg-resolve-dump-list (rsfrg-macro-resolve text)))
+  (let* ((resolved (rsfrg-resolve-dump-list (rsfrg-macro-resolve text)))
+         (aliases (rsfrg-macro-alias-map-loop resolved nil))
+         (forms (filter (lambda (form)
+                          (not (rsfrg-macro-hygiene-alias-form? form)))
+                        resolved)))
+    (map (lambda (form) (rsfrg-macro-rewrite-alias form aliases)) forms)))
 
 ; Ellipsis template expansion.
 (rsfrg-macro-check

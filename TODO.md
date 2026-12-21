@@ -57,10 +57,15 @@
       vs compiled RVM output parity, compiled hook/input-event dispatch through
       the engine bridge, and live compiled project reload under the REAL host
       loop with the SDL dummy backend.
+- [x] `syntax-rules` definition-site hygiene in the REAL expander and
+      evaluator: free template identifiers are aliased at the macro definition
+      point (top-level alias definitions plus local lambda bindings for
+      internal `define-syntax`), covering helper/operator/lexical shadowing,
+      local `define-syntax`, literal patterns, introduced-binder hygiene and
+      `macroexpand` on both C and native runtime paths.
 - [ ] Remaining runtime parity before promoting the REAL loop/runtime to
       default and freezing the C interpreter as legacy: windowed native
-      runtime backend, full syntax-rules definition-site hygiene in the REAL
-      expander, and default-path promotion.
+      runtime backend and default-path promotion.
 
 ## Testing policy: REAL tests first, C as matchup
 
