@@ -29,9 +29,13 @@ shaders would add massive complexity for no benefit. Keep it in mind for later
 | `anima/include/platform_driver.h` | Compile-time selected window/event/input/platform `PlatformDriver` |
 | `anima/src/platform_driver.c` | Platform wrapper, compile-time backend dispatch |
 | `anima/src/platform_sdl.c` | SDL3 platform adapter: window, events, input, clipboard, services, attached renderer |
+| `anima/src/platform_x11.c` | Custom Linux/X11 platform backend (runtime-loaded libX11, no SDL/Xlib headers) |
 | `anima/src/platform_headless.c` | Headless/no-window platform backend |
 | `anima/include/render_driver.h` | Renderer-neutral command buffer, `RenderDevice`/`RenderDriver` API and adapters |
-| `anima/src/render_driver.c` | Command buffer, device dispatch, SDL3 adapter and recording driver |
+| `anima/src/render_driver.c` | Command buffer, device dispatch, SDL3 adapter, software renderer and recording driver |
+| `anima/src/bitmap_font.c` | Shared embedded 8x8 bitmap font |
+| `anima/src/image_info.c` | Shared image size/pixel reader for REAL builtins |
+| `anima/src/stb_image_impl.c` | Single STB image implementation for all render backends |
 | `anima/include/renderer_2d.h` | Low-level 2D backend interface (wrapped by the SDL driver) |
 | `anima/src/renderer_2d.c` | SDL3 backend; stub when `REDEN_HAVE_SDL3` is not defined |
 | `anima/include/stb_image.h` | PNG/JPG/BMP/TGA/GIF/PSD/PNM image loader (public domain, single header) |
@@ -83,15 +87,29 @@ cmake --preset linux-debug                                  # SDL
 cmake -S . -B build/headless -DREDEN_PLATFORM_BACKEND=HEADLESS
 ```
 
-`REDEN_PLATFORM_BACKEND` accepts `SDL` (default) or `HEADLESS`. The legacy
-`REDEN_WITH_SDL=OFF` maps to `HEADLESS`. Only the selected
-`platform_sdl.c` or `platform_headless.c` adapter is compiled into Anima;
-headless builds do not include or link SDL. `PlatformDriver` owns window
-creation, event polling, neutral input translation, clipboard/text-input mode,
-random bytes and preference paths, and creates the attached `RenderDevice`.
-`RenderDriver` remains responsible for command-buffer execution and renderer
-capabilities. New window/backend systems implement `PlatformDriver` (and may
-pair with their own `RenderDriver`) without changing REAL.
+`REDEN_PLATFORM_BACKEND` accepts `SDL` (default), `X11` or `HEADLESS`. The
+legacy `REDEN_WITH_SDL=OFF` maps to `HEADLESS`. Only the selected platform
+adapter is compiled into Anima; headless and X11 builds do not include or link
+SDL. `PlatformDriver` owns window creation, event polling, neutral input
+translation, clipboard/text-input mode, random bytes and preference paths, and
+creates the attached `RenderDevice`. `RenderDriver` remains responsible for
+command-buffer execution and renderer capabilities. New window/backend systems
+implement `PlatformDriver` (and may pair with their own `RenderDriver`) without
+changing REAL.
+
+`linux-x11` selects the custom X11 + software pair:
+- `platform_x11.c` loads `libX11.so.6` at runtime via `dlopen`, creates the
+  window and translates X11 keyboard/mouse/window/client events to neutral
+  input. Clipboard remains unavailable and text input is basic ASCII.
+- The software `RenderDriver` (`render_device_create_software()`) draws into a
+  CPU RGBA8888 framebuffer (matched-size, rotation, alpha blending, embedded
+  8x8 font, textures, palette swaps, gradient atlas). The X11 platform installs
+  a presenter callback that converts and sends the framebuffer with
+  `XPutImage`. The same driver is usable offscreen for pixel tests and exposes
+  `render_device_software_pixels()` / `render_device_software_pixel()`.
+- `tests/x11_platform_test.c` checks X11 window creation, software rendering,
+  presenter execution, platform services and shutdown (skips cleanly if no X11
+  display is available).
 
 ### SDL3 adapter
 

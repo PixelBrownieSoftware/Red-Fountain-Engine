@@ -1,5 +1,9 @@
 #include "render_driver.h"
 #include "renderer_2d.h"
+#include "bitmap_font.h"
+#include "stb_image.h"
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -684,6 +688,605 @@ RenderDevice *render_device_create_sdl_attached(void *native_window,
         return NULL;
     }
     return device;
+}
+
+
+/* ============================ SOFTWARE ADAPTER ============================ */
+
+#define SOFTWARE_MAX_TEXTURES 256
+
+typedef struct {
+    bool valid;
+    uint8_t *pixels;
+    int width;
+    int height;
+} SoftwareTexture;
+
+typedef struct {
+    int width;
+    int height;
+    uint8_t *pixels;
+    SoftwareTexture textures[SOFTWARE_MAX_TEXTURES];
+    int mouse_x;
+    int mouse_y;
+    int cursor;
+    bool available;
+    RenderSoftwarePresenter presenter;
+    void *presenter_user;
+} SoftwareDriverState;
+
+static void software_clear_textures(SoftwareDriverState *s) {
+    if (!s) return;
+    for (int i = 0; i < SOFTWARE_MAX_TEXTURES; i++) {
+        free(s->textures[i].pixels);
+        memset(&s->textures[i], 0, sizeof(s->textures[i]));
+    }
+}
+
+static bool software_resize(SoftwareDriverState *s, int width, int height) {
+    if (!s || width <= 0 || height <= 0) return false;
+    if (s->pixels && s->width == width && s->height == height) return true;
+    size_t count = (size_t)width * (size_t)height;
+    if (count > SIZE_MAX / 4) return false;
+    uint8_t *pixels = calloc(count, 4);
+    if (!pixels) return false;
+    free(s->pixels);
+    s->pixels = pixels;
+    s->width = width;
+    s->height = height;
+    return true;
+}
+
+static void software_put_pixel(SoftwareDriverState *s, int x, int y,
+                               uint8_t red, uint8_t green,
+                               uint8_t blue, uint8_t alpha) {
+    if (!s || !s->pixels || x < 0 || y < 0 ||
+        x >= s->width || y >= s->height || alpha == 0)
+        return;
+    uint8_t *p = s->pixels + ((size_t)y * (size_t)s->width + (size_t)x) * 4;
+    if (alpha >= 255) {
+        p[0] = red;
+        p[1] = green;
+        p[2] = blue;
+        p[3] = 255;
+        return;
+    }
+    unsigned inv = 255u - alpha;
+    p[0] = (uint8_t)((red * alpha + p[0] * inv + 127u) / 255u);
+    p[1] = (uint8_t)((green * alpha + p[1] * inv + 127u) / 255u);
+    p[2] = (uint8_t)((blue * alpha + p[2] * inv + 127u) / 255u);
+    p[3] = 255;
+}
+
+static bool software_available(void *raw) {
+    SoftwareDriverState *s = raw;
+    return s && s->available;
+}
+
+static bool software_init(void *raw, int width, int height, const char *title) {
+    (void)title;
+    SoftwareDriverState *s = raw;
+    if (!s) return false;
+    if (!software_resize(s, width, height)) return false;
+    s->available = true;
+    return true;
+}
+
+static void software_shutdown(void *raw) {
+    SoftwareDriverState *s = raw;
+    if (!s) return;
+    software_clear_textures(s);
+    free(s->pixels);
+    s->pixels = NULL;
+    s->width = 0;
+    s->height = 0;
+    s->available = false;
+}
+
+static void software_destroy(void *raw) {
+    SoftwareDriverState *s = raw;
+    if (!s) return;
+    software_shutdown(s);
+    free(s);
+}
+
+static bool software_begin_frame(void *raw) {
+    return software_available(raw);
+}
+
+static bool software_end_frame(void *raw) {
+    return software_available(raw);
+}
+
+static bool software_present(void *raw) {
+    SoftwareDriverState *s = raw;
+    if (!software_available(s)) return false;
+    if (s->presenter)
+        s->presenter(s->presenter_user, s->pixels, s->width, s->height);
+    return true;
+}
+
+static void software_draw_rect_impl(SoftwareDriverState *s,
+                                    float x, float y, float width, float height,
+                                    uint8_t red, uint8_t green,
+                                    uint8_t blue, uint8_t alpha,
+                                    bool filled) {
+    if (!s || !s->pixels || width <= 0.0f || height <= 0.0f ||
+        !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height))
+        return;
+    int x0 = (int)floorf(x);
+    int y0 = (int)floorf(y);
+    int x1 = (int)ceilf(x + width);
+    int y1 = (int)ceilf(y + height);
+    if (filled) {
+        for (int py = y0; py < y1; py++)
+            for (int px = x0; px < x1; px++)
+                software_put_pixel(s, px, py, red, green, blue, alpha);
+        return;
+    }
+    for (int px = x0; px < x1; px++) {
+        software_put_pixel(s, px, y0, red, green, blue, alpha);
+        software_put_pixel(s, px, y1 - 1, red, green, blue, alpha);
+    }
+    for (int py = y0; py < y1; py++) {
+        software_put_pixel(s, x0, py, red, green, blue, alpha);
+        software_put_pixel(s, x1 - 1, py, red, green, blue, alpha);
+    }
+}
+
+static void software_draw_line_impl(SoftwareDriverState *s,
+                                    float x1, float y1, float x2, float y2,
+                                    float thickness,
+                                    uint8_t red, uint8_t green,
+                                    uint8_t blue, uint8_t alpha) {
+    if (!s || !s->pixels || thickness <= 0.0f ||
+        !isfinite(x1) || !isfinite(y1) || !isfinite(x2) ||
+        !isfinite(y2) || !isfinite(thickness))
+        return;
+    float dx = x2 - x1;
+    float dy = y2 - y1;
+    float steps_f = fmaxf(fabsf(dx), fabsf(dy));
+    int steps = (int)ceilf(steps_f);
+    if (steps < 1) steps = 1;
+    int brush = (int)ceilf(thickness);
+    if (brush < 1) brush = 1;
+    int start = -(brush / 2);
+    for (int i = 0; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        int px = (int)floorf(x1 + dx * t + 0.5f);
+        int py = (int)floorf(y1 + dy * t + 0.5f);
+        for (int oy = 0; oy < brush; oy++)
+            for (int ox = 0; ox < brush; ox++)
+                software_put_pixel(s, px + start + ox, py + start + oy,
+                                   red, green, blue, alpha);
+    }
+}
+
+static void software_draw_text_impl(SoftwareDriverState *s, const char *text,
+                                    float x, float y, float scale,
+                                    uint8_t red, uint8_t green,
+                                    uint8_t blue, uint8_t alpha) {
+    if (!s || !s->pixels || !text || scale <= 0.0f ||
+        !isfinite(x) || !isfinite(y) || !isfinite(scale))
+        return;
+    float advance = (float)REDEN_FONT_W * scale;
+    for (size_t i = 0; text[i]; i++) {
+        unsigned char ch = (unsigned char)text[i];
+        if (ch < REDEN_FONT_FIRST_CHAR || ch > REDEN_FONT_LAST_CHAR) continue;
+        int index = (int)ch - REDEN_FONT_FIRST_CHAR;
+        for (int row = 0; row < REDEN_FONT_H; row++) {
+            unsigned char bits = reden_font_8x8[index][row];
+            for (int col = 0; col < REDEN_FONT_W; col++) {
+                if (!(bits & (0x80 >> col))) continue;
+                int px0 = (int)floorf(x + (float)i * advance + (float)col * scale);
+                int py0 = (int)floorf(y + (float)row * scale);
+                int px1 = (int)ceilf(x + (float)i * advance + (float)(col + 1) * scale);
+                int py1 = (int)ceilf(y + (float)(row + 1) * scale);
+                for (int py = py0; py < py1; py++)
+                    for (int px = px0; px < px1; px++)
+                        software_put_pixel(s, px, py, red, green, blue, alpha);
+            }
+        }
+    }
+}
+
+static void software_blit_rect(SoftwareDriverState *s, const SoftwareTexture *tex,
+                               float src_x, float src_y, float src_w, float src_h,
+                               float dst_x, float dst_y, float dst_w, float dst_h,
+                               float center_x, float center_y,
+                               bool flip_x, bool flip_y, float rotation) {
+    if (!s || !s->pixels || !tex || !tex->valid || !tex->pixels ||
+        dst_w <= 0.0f || dst_h <= 0.0f || src_w <= 0.0f || src_h <= 0.0f ||
+        !isfinite(rotation))
+        return;
+    float c = cosf(rotation);
+    float sn = sinf(rotation);
+    float corners_x[4] = {dst_x, dst_x + dst_w, dst_x + dst_w, dst_x};
+    float corners_y[4] = {dst_y, dst_y, dst_y + dst_h, dst_y + dst_h};
+    float min_x = 0.0f, max_x = 0.0f, min_y = 0.0f, max_y = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        float rx = corners_x[i] - center_x;
+        float ry = corners_y[i] - center_y;
+        float px = center_x + rx * c - ry * sn;
+        float py = center_y + rx * sn + ry * c;
+        if (i == 0) {
+            min_x = max_x = px;
+            min_y = max_y = py;
+        } else {
+            if (px < min_x) min_x = px;
+            if (px > max_x) max_x = px;
+            if (py < min_y) min_y = py;
+            if (py > max_y) max_y = py;
+        }
+    }
+    int ix0 = (int)floorf(min_x);
+    int iy0 = (int)floorf(min_y);
+    int ix1 = (int)ceilf(max_x);
+    int iy1 = (int)ceilf(max_y);
+    int src_iw = (int)src_w;
+    int src_ih = (int)src_h;
+    if (src_iw <= 0) src_iw = 1;
+    if (src_ih <= 0) src_ih = 1;
+    for (int py = iy0; py < iy1; py++) {
+        for (int px = ix0; px < ix1; px++) {
+            float dx = (float)px + 0.5f - center_x;
+            float dy = (float)py + 0.5f - center_y;
+            float lx = dx * c + dy * sn;
+            float ly = -dx * sn + dy * c;
+            float gx = center_x + lx;
+            float gy = center_y + ly;
+            float u = (gx - dst_x) / dst_w;
+            float v = (gy - dst_y) / dst_h;
+            if (u < 0.0f || u >= 1.0f || v < 0.0f || v >= 1.0f) continue;
+            if (flip_x) u = 1.0f - u;
+            if (flip_y) v = 1.0f - v;
+            int sxo = (int)floorf(u * src_w);
+            int syo = (int)floorf(v * src_h);
+            if (sxo < 0) sxo = 0;
+            if (sxo >= src_iw) sxo = src_iw - 1;
+            if (syo < 0) syo = 0;
+            if (syo >= src_ih) syo = src_ih - 1;
+            int tx = (int)floorf(src_x) + sxo;
+            int ty = (int)floorf(src_y) + syo;
+            if (tx < 0 || ty < 0 || tx >= tex->width || ty >= tex->height) continue;
+            const uint8_t *sp = tex->pixels +
+                ((size_t)ty * (size_t)tex->width + (size_t)tx) * 4;
+            software_put_pixel(s, px, py, sp[0], sp[1], sp[2], sp[3]);
+        }
+    }
+}
+
+static bool software_execute(void *raw, const RenderCommandBuffer *commands) {
+    SoftwareDriverState *s = raw;
+    if (!s || !commands) return false;
+    bool ok = true;
+    for (size_t i = 0; i < commands->count; i++) {
+        const RenderCommand *command = &commands->commands[i];
+        switch (command->kind) {
+            case RENDER_COMMAND_CLEAR:
+                if (!s->pixels) { ok = false; break; }
+                for (size_t p = 0; p < (size_t)s->width * (size_t)s->height; p++) {
+                    s->pixels[p * 4 + 0] = command->data.clear.red;
+                    s->pixels[p * 4 + 1] = command->data.clear.green;
+                    s->pixels[p * 4 + 2] = command->data.clear.blue;
+                    s->pixels[p * 4 + 3] = command->data.clear.alpha;
+                }
+                break;
+            case RENDER_COMMAND_RECT:
+                software_draw_rect_impl(s,
+                    command->data.rect.x, command->data.rect.y,
+                    command->data.rect.width, command->data.rect.height,
+                    command->data.rect.red, command->data.rect.green,
+                    command->data.rect.blue, command->data.rect.alpha,
+                    command->data.rect.filled);
+                break;
+            case RENDER_COMMAND_LINE:
+                software_draw_line_impl(s,
+                    command->data.line.x1, command->data.line.y1,
+                    command->data.line.x2, command->data.line.y2,
+                    command->data.line.thickness,
+                    command->data.line.red, command->data.line.green,
+                    command->data.line.blue, command->data.line.alpha);
+                break;
+            case RENDER_COMMAND_TEXT: {
+                const char *text = render_command_text(commands, command);
+                if (!text) { ok = false; break; }
+                software_draw_text_impl(s, text,
+                    command->data.text.x, command->data.text.y,
+                    command->data.text.scale,
+                    command->data.text.red, command->data.text.green,
+                    command->data.text.blue, command->data.text.alpha);
+                break;
+            }
+            case RENDER_COMMAND_TEXTURE: {
+                uint32_t handle = command->data.texture.texture;
+                if (handle == 0 || handle > SOFTWARE_MAX_TEXTURES ||
+                    !s->textures[handle - 1].valid) { ok = false; break; }
+                const SoftwareTexture *tex = &s->textures[handle - 1];
+                float dw = command->data.texture.width * command->data.texture.scale_x;
+                float dh = command->data.texture.height * command->data.texture.scale_y;
+                float cx = command->data.texture.x;
+                float cy = command->data.texture.y;
+                software_blit_rect(s, tex, 0, 0, (float)tex->width, (float)tex->height,
+                                   cx - dw / 2.0f, cy - dh / 2.0f, dw, dh,
+                                   cx, cy, false, false,
+                                   command->data.texture.rotation);
+                break;
+            }
+            case RENDER_COMMAND_TEXTURE_REGION: {
+                const RenderTextureRegionCommand *r = &command->data.texture_region;
+                if (r->texture == 0 || r->texture > SOFTWARE_MAX_TEXTURES ||
+                    !s->textures[r->texture - 1].valid ||
+                    r->sx < 0 || r->sy < 0 || r->sw <= 0 || r->sh <= 0 ||
+                    r->x < 0 || r->y < 0 || r->width <= 0 || r->height <= 0 ||
+                    !isfinite(r->rotation)) { ok = false; break; }
+                const SoftwareTexture *tex = &s->textures[r->texture - 1];
+                if (r->sx + r->sw > tex->width || r->sy + r->sh > tex->height) {
+                    ok = false;
+                    break;
+                }
+                software_blit_rect(s, tex, r->sx, r->sy, r->sw, r->sh,
+                                   r->x, r->y, r->width, r->height,
+                                   r->x + r->width / 2.0f,
+                                   r->y + r->height / 2.0f,
+                                   r->flip_x, r->flip_y, r->rotation);
+                break;
+            }
+            default:
+                ok = false;
+                break;
+        }
+    }
+    return ok;
+}
+
+static bool software_measure_text(void *raw, const char *text, float scale,
+                                  float *width, float *height) {
+    (void)raw;
+    if (!text) return false;
+    if (width) *width = (float)REDEN_FONT_W * (float)strlen(text) * scale;
+    if (height) *height = (float)REDEN_FONT_H * scale;
+    return true;
+}
+
+static bool software_mouse_pos(void *raw, int *mx, int *my) {
+    SoftwareDriverState *s = raw;
+    if (!s) return false;
+    if (mx) *mx = s->mouse_x;
+    if (my) *my = s->mouse_y;
+    return true;
+}
+
+static bool software_set_cursor(void *raw, int cursor) {
+    SoftwareDriverState *s = raw;
+    if (!s || cursor < 0 || cursor >= 6) return false;
+    s->cursor = cursor;
+    return true;
+}
+
+static void software_get_size(void *raw, int *width, int *height) {
+    SoftwareDriverState *s = raw;
+    if (!s) { if (width) *width = 0; if (height) *height = 0; return; }
+    if (width) *width = s->width;
+    if (height) *height = s->height;
+}
+
+static bool software_set_size(void *raw, int width, int height) {
+    SoftwareDriverState *s = raw;
+    return software_resize(s, width, height);
+}
+
+static uint32_t software_store_texture(SoftwareDriverState *s,
+                                       uint8_t *rgba, int width, int height) {
+    if (!s || !rgba || width <= 0 || height <= 0) {
+        free(rgba);
+        return 0;
+    }
+    int slot = -1;
+    for (int i = 0; i < SOFTWARE_MAX_TEXTURES; i++) {
+        if (!s->textures[i].valid) { slot = i; break; }
+    }
+    if (slot < 0) {
+        fprintf(stderr, "[SOFTWARE] Texture table full (%d max)\n",
+                SOFTWARE_MAX_TEXTURES);
+        free(rgba);
+        return 0;
+    }
+    s->textures[slot].valid = true;
+    s->textures[slot].pixels = rgba;
+    s->textures[slot].width = width;
+    s->textures[slot].height = height;
+    return (uint32_t)(slot + 1);
+}
+
+static uint32_t software_load_texture(void *raw, const char *path) {
+    SoftwareDriverState *s = raw;
+    if (!s || !path) return 0;
+    int width = 0, height = 0, channels = 0;
+    stbi_uc *pixels = stbi_load(path, &width, &height, &channels, 4);
+    if (!pixels) {
+        fprintf(stderr, "[SOFTWARE] stbi_load failed for %s: %s\n",
+                path, stbi_failure_reason());
+        return 0;
+    }
+    return software_store_texture(s, pixels, width, height);
+}
+
+static uint32_t software_load_palette_texture(void *raw, const char *path,
+                                              const RenderColorSwap *swaps,
+                                              unsigned int count) {
+    SoftwareDriverState *s = raw;
+    if (!s || !path || count > 64) return 0;
+    int width = 0, height = 0, channels = 0;
+    stbi_uc *pixels = stbi_load(path, &width, &height, &channels, 4);
+    if (!pixels) {
+        fprintf(stderr, "[SOFTWARE] stbi_load failed for %s: %s\n",
+                path, stbi_failure_reason());
+        return 0;
+    }
+    for (size_t i = 0; i < (size_t)width * (size_t)height; i++) {
+        stbi_uc *pixel = pixels + i * 4;
+        if (!pixel[3]) continue;
+        for (unsigned int j = 0; j < count; j++) {
+            if (pixel[0] == swaps[j].from[0] &&
+                pixel[1] == swaps[j].from[1] &&
+                pixel[2] == swaps[j].from[2]) {
+                memcpy(pixel, swaps[j].to, 3);
+                break;
+            }
+        }
+    }
+    return software_store_texture(s, pixels, width, height);
+}
+
+static uint32_t software_gradient_atlas(void *raw) {
+    SoftwareDriverState *s = raw;
+    if (!s) return 0;
+    const int width = 256, height = 259;
+    uint8_t *pixels = calloc((size_t)width * (size_t)height, 4);
+    if (!pixels) return 0;
+    for (int x = 0; x < 256; x++) {
+        uint8_t *p = pixels + (size_t)x * 4;
+        p[0] = p[1] = p[2] = 255;
+        p[3] = (uint8_t)(255 - x);
+    }
+    for (int y = 1; y < 256; y++) {
+        uint8_t *p = pixels + ((size_t)y * width + 255) * 4;
+        p[0] = p[1] = p[2] = 0;
+        p[3] = (uint8_t)y;
+    }
+    pixels[255 * 4 + 3] = 0;
+    for (int y = 1; y < 256; y++) {
+        double h = (double)(y - 1) * 6.0 / 254.0;
+        int sector = (int)h;
+        double f = h - sector;
+        double af = 1.0 - f;
+        uint8_t *p = pixels + ((size_t)y * width + 254) * 4;
+        double r = 0, g = 0, b = 0;
+        switch (sector) {
+            case 0: r = 1; g = f; b = 0; break;
+            case 1: r = af; g = 1; b = 0; break;
+            case 2: r = 0; g = 1; b = f; break;
+            case 3: r = 0; g = af; b = 1; break;
+            case 4: r = f; g = 0; b = 1; break;
+            default: r = 1; g = 0; b = af; break;
+        }
+        p[0] = (uint8_t)(r * 255.0 + 0.5);
+        p[1] = (uint8_t)(g * 255.0 + 0.5);
+        p[2] = (uint8_t)(b * 255.0 + 0.5);
+        p[3] = 255;
+    }
+    for (int row = 0; row < 3; row++) {
+        for (int x = 0; x < 256; x++) {
+            uint8_t *p = pixels + ((size_t)(256 + row) * width + x) * 4;
+            p[0] = row == 0 ? (uint8_t)x : 0;
+            p[1] = row == 1 ? (uint8_t)x : 0;
+            p[2] = row == 2 ? (uint8_t)x : 0;
+            p[3] = 255;
+        }
+    }
+    return software_store_texture(s, pixels, width, height);
+}
+
+static void software_free_texture(void *raw, uint32_t texture) {
+    SoftwareDriverState *s = raw;
+    if (!s || texture == 0 || texture > SOFTWARE_MAX_TEXTURES) return;
+    free(s->textures[texture - 1].pixels);
+    memset(&s->textures[texture - 1], 0, sizeof(s->textures[texture - 1]));
+}
+
+static bool software_texture_valid(void *raw, uint32_t texture) {
+    SoftwareDriverState *s = raw;
+    return s && texture > 0 && texture <= SOFTWARE_MAX_TEXTURES &&
+           s->textures[texture - 1].valid;
+}
+
+static bool software_texture_size(void *raw, uint32_t texture,
+                                  int *width, int *height) {
+    SoftwareDriverState *s = raw;
+    if (!s || texture == 0 || texture > SOFTWARE_MAX_TEXTURES ||
+        !s->textures[texture - 1].valid)
+        return false;
+    if (width) *width = s->textures[texture - 1].width;
+    if (height) *height = s->textures[texture - 1].height;
+    return true;
+}
+
+static const RenderDriver render_driver_software = {
+    .name = "software",
+    .available = software_available,
+    .init = software_init,
+    .shutdown = software_shutdown,
+    .destroy = software_destroy,
+    .begin_frame = software_begin_frame,
+    .execute = software_execute,
+    .end_frame = software_end_frame,
+    .present = software_present,
+    .measure_text = software_measure_text,
+    .mouse_pos = software_mouse_pos,
+    .set_cursor = software_set_cursor,
+    .get_size = software_get_size,
+    .set_size = software_set_size,
+    .load_texture = software_load_texture,
+    .load_palette_texture = software_load_palette_texture,
+    .gradient_atlas = software_gradient_atlas,
+    .free_texture = software_free_texture,
+    .texture_valid = software_texture_valid,
+    .texture_size = software_texture_size,
+};
+
+RenderDevice *render_device_create_software(int width, int height) {
+    SoftwareDriverState *state = calloc(1, sizeof(*state));
+    if (!state) return NULL;
+    state->available = true;
+    if (!software_resize(state, width, height)) {
+        free(state);
+        return NULL;
+    }
+    RenderDevice *device = render_device_create(&render_driver_software, state);
+    if (!device) {
+        software_destroy(state);
+        return NULL;
+    }
+    return device;
+}
+
+bool render_device_is_software(const RenderDevice *device) {
+    return device && device->driver == &render_driver_software;
+}
+
+const uint8_t *render_device_software_pixels(const RenderDevice *device) {
+    if (!render_device_is_software(device)) return NULL;
+    SoftwareDriverState *s = device->state;
+    return s ? s->pixels : NULL;
+}
+
+bool render_device_software_pixel(const RenderDevice *device, int x, int y,
+                                  uint8_t rgba[4]) {
+    if (!render_device_is_software(device) || !rgba) return false;
+    SoftwareDriverState *s = device->state;
+    if (!s || !s->pixels || x < 0 || y < 0 || x >= s->width || y >= s->height)
+        return false;
+    memcpy(rgba, s->pixels + ((size_t)y * (size_t)s->width + (size_t)x) * 4, 4);
+    return true;
+}
+
+void render_device_software_set_presenter(RenderDevice *device,
+                                          RenderSoftwarePresenter presenter,
+                                          void *user) {
+    if (!render_device_is_software(device)) return;
+    SoftwareDriverState *s = device->state;
+    if (!s) return;
+    s->presenter = presenter;
+    s->presenter_user = user;
+}
+
+void render_device_software_set_mouse(RenderDevice *device, int x, int y) {
+    if (!render_device_is_software(device)) return;
+    SoftwareDriverState *s = device->state;
+    if (!s) return;
+    s->mouse_x = x;
+    s->mouse_y = y;
 }
 
 /* ============================ RECORDING ADAPTER ============================ */

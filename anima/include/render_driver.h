@@ -202,6 +202,19 @@ RenderDevice *render_device_create_sdl_attached(void *native_window,
                                                 int width, int height,
                                                 const char *title);
 RenderDevice *render_device_create_recording(int width, int height);
+
+/* Custom CPU/software renderer: RGBA8888 framebuffer + embedded 8x8 font. */
+typedef void (*RenderSoftwarePresenter)(void *user, const uint8_t *pixels,
+                                        int width, int height);
+RenderDevice *render_device_create_software(int width, int height);
+bool render_device_is_software(const RenderDevice *device);
+const uint8_t *render_device_software_pixels(const RenderDevice *device);
+bool render_device_software_pixel(const RenderDevice *device, int x, int y,
+                                  uint8_t rgba[4]);
+void render_device_software_set_presenter(RenderDevice *device,
+                                          RenderSoftwarePresenter presenter,
+                                          void *user);
+void render_device_software_set_mouse(RenderDevice *device, int x, int y);
 void render_device_destroy(RenderDevice **device);
 
 const char *render_device_driver_name(const RenderDevice *device);

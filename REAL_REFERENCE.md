@@ -408,8 +408,8 @@ interpreter-global functions.
   composition and a native accessibility bridge are not implemented.
 - Renderer primitives are renderer/driver-agnostic: REAL enqueues commands into
   a C-side command buffer and the active driver executes them at frame end.
-  The window/event/input platform backend (`SDL` or `HEADLESS`) and renderer
-  driver are chosen at build time; REAL draw/UI code does not change. The
+  The window/event/input platform backend (`SDL`, `X11` or `HEADLESS`) and
+  renderer driver are chosen at build time; REAL draw/UI code does not change. The
   generic draw names are `(draw-clear r g b a)`,
   `(draw-rect x y w h r g b a filled)`,
   `(draw-line x1 y1 x2 y2 r g b a [thickness])`,

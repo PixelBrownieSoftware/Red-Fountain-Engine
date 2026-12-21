@@ -49,6 +49,15 @@
       }
     },
     {
+      "name": "linux-x11",
+      "displayName": "Linux X11 (custom X11 + software backend)",
+      "inherits": "linux-debug",
+      "binaryDir": "${sourceDir}/build/linux-x11",
+      "cacheVariables": {
+        "REDEN_PLATFORM_BACKEND": "X11"
+      }
+    },
+    {
       "name": "macos-debug",
       "displayName": "macOS Debug",
       "generator": "Unix Makefiles",
@@ -115,6 +124,10 @@
       "configurePreset": "linux-headless-release"
     },
     {
+      "name": "linux-x11",
+      "configurePreset": "linux-x11"
+    },
+    {
       "name": "macos-debug",
       "configurePreset": "macos-debug"
     },
@@ -149,6 +162,13 @@
     {
       "name": "linux-headless-release",
       "configurePreset": "linux-headless-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-x11",
+      "configurePreset": "linux-x11",
       "output": {
         "outputOnFailure": true
       }

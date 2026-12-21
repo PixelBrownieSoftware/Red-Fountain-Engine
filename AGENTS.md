@@ -33,11 +33,11 @@ ctest --test-dir build/linux-debug --output-on-failure
 ./build/linux-debug/game
 ```
 
-Other presets: `linux-release`, `linux-headless`, `macos-debug`,
+Other presets: `linux-release`, `linux-x11`, `linux-headless`, `macos-debug`,
 `macos-release`, `windows-msvc`, `web`. SDL3/SDL3_ttf are resolved with CMake
 FetchContent when not found locally. Platform/windowing backends are selected
-at configure time with `REDEN_PLATFORM_BACKEND=SDL` (default) or `HEADLESS`;
-`REDEN_WITH_SDL=OFF` maps to `HEADLESS`. Keep platform code behind
+at configure time with `REDEN_PLATFORM_BACKEND=SDL` (default), `X11` or
+`HEADLESS`; `REDEN_WITH_SDL=OFF` maps to `HEADLESS`. Keep platform code behind
 `PlatformDriver` and rendering behind `RenderDriver`; REAL must stay
 backend-agnostic. Keep cross-platform code portable; use
 small guarded platform helpers rather than POSIX-only assumptions.

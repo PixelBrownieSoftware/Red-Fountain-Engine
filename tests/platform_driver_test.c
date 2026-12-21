@@ -74,9 +74,11 @@ int main(void) {
     Platform *platform = platform_create_default();
     CHECK(platform != NULL);
     CHECK(!platform_initialized(platform));
-#ifdef REDEN_BACKEND_SDL
+#if defined(REDEN_BACKEND_SDL)
     CHECK(strcmp(platform_driver_name(platform), "sdl") == 0);
     CHECK(platform_available(platform));
+#elif defined(REDEN_BACKEND_X11)
+    CHECK(strcmp(platform_driver_name(platform), "x11") == 0);
 #else
     CHECK(strcmp(platform_driver_name(platform), "headless") == 0);
     CHECK(!platform_available(platform));
@@ -93,7 +95,7 @@ int main(void) {
     CHECK(!platform_pref_path(platform, "org", "app", pref, sizeof(pref)));
     RenderDevice *renderer = platform_create_render_device(platform);
     CHECK(renderer == NULL);
-#ifndef REDEN_BACKEND_SDL
+#if !defined(REDEN_BACKEND_SDL) && !defined(REDEN_BACKEND_X11)
     CHECK(!platform_init(platform, 320, 200, "test"));
     CHECK(!platform_initialized(platform));
     CHECK(!platform_available(platform));

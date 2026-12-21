@@ -47,12 +47,19 @@ x64). To use locally installed SDL instead of FetchContent, set
 time.
 
 Platform/windowing backends are pluggable at compile time:
-`REDEN_PLATFORM_BACKEND=SDL` (default) or `HEADLESS`. Only the selected
+`REDEN_PLATFORM_BACKEND=SDL` (default), `X11` or `HEADLESS`. Only the selected
 backend is compiled; `linux-headless`/`linux-headless-release` use the headless
 backend without SDL. `REDEN_WITH_SDL=OFF` remains an alias for `HEADLESS`.
 `PlatformDriver` owns the window, event loop, neutral input translation,
 clipboard/text-input mode and platform services; `RenderDriver` renders into
 the attached platform window through the generic draw command buffer.
+
+The custom `X11` backend does not depend on SDL or Xlib development headers: it
+loads `libX11.so.6` at runtime and pairs with the built-in CPU/software
+`RenderDriver` (RGBA framebuffer, embedded bitmap font, textures, text and
+gradient atlas). The `linux-x11` preset builds and tests this stack. X11
+clipboard integration and full cursor-shape application are not implemented
+yet; ordinary windowing, keyboard/mouse input, text input and rendering work.
 
 ## Running
 
