@@ -53,11 +53,14 @@
       and bounded recursion-limit diagnostics; quasiquote nested-quote template
       handling fixed; macro/language parity fixture extended against the C
       oracle.
+- [x] Compiled-project interactive equivalence checks: headless interpreted
+      vs compiled RVM output parity, compiled hook/input-event dispatch through
+      the engine bridge, and live compiled project reload under the REAL host
+      loop with the SDL dummy backend.
 - [ ] Remaining runtime parity before promoting the REAL loop/runtime to
-      default and freezing the C interpreter as legacy: compiled-project
-      interactive equivalence checks, windowed native runtime backend, full
-      syntax-rules definition-site hygiene in the REAL expander, and
-      default-path promotion.
+      default and freezing the C interpreter as legacy: windowed native
+      runtime backend, full syntax-rules definition-site hygiene in the REAL
+      expander, and default-path promotion.
 
 ## Testing policy: REAL tests first, C as matchup
 

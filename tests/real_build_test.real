@@ -58,14 +58,19 @@
 ; Engine bridge compiled-project launch and reload.
 (define engine-hot-manifest "/tmp/opencode/rb-engine-hot-manifest.real")
 (define engine-hot-main "/tmp/opencode/rb-engine-hot-main.real")
-(file-write engine-hot-main "(define (update) 61)\n")
+(file-write engine-hot-main
+  "(define dispatch-state 0)\n(define (update) 61)\n(define (on-input-event event) (set! dispatch-state (+ dispatch-state 1)))\n(define (on-key-pressed key) (set! dispatch-state (+ dispatch-state 10)) (list 'key key dispatch-state))\n(define (dispatch-state-value) dispatch-state)\n")
 (file-write engine-hot-manifest
   "(project (id \"rb-engine-hot\") (title \"RB Engine Hot\") (version \"0.1.0\") (entry \"rb-engine-hot-main.real\") (files (\"rb-engine-hot-main.real\")) (save (schema 1)))\n")
 (rb-test-check (engine-compiled-launch engine-hot-manifest)
                "Engine compiled launch failed")
 (rb-test-check (equal? (engine-compiled-hook 'update nil) 61)
                "Engine compiled launch update hook was wrong")
-(file-write engine-hot-main "(define (update) 62)\n")
+(engine-dispatch-input-event (list "key-pressed" "space"))
+(rb-test-check (equal? (rvm-world-call 'dispatch-state-value) 11)
+               "Compiled input event dispatch did not match interpreted dispatch")
+(file-write engine-hot-main
+  "(define dispatch-state 0)\n(define (update) 62)\n(define (on-input-event event) (set! dispatch-state (+ dispatch-state 1)))\n(define (on-key-pressed key) (set! dispatch-state (+ dispatch-state 10)) (list 'key key dispatch-state))\n(define (dispatch-state-value) dispatch-state)\n")
 (rb-test-check (engine-compiled-reload engine-hot-manifest)
                "Engine compiled reload failed")
 (rb-test-check (equal? (engine-compiled-hook 'update nil) 62)

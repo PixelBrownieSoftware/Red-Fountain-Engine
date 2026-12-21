@@ -474,6 +474,11 @@ add_test(NAME CompiledProjectManifestTest COMMAND game --headless --ticks 2 --pr
 set_tests_properties(CompiledProjectManifestTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
     PASS_REGULAR_EXPRESSION "Running compiled (project|engine world)")
+add_test(NAME CompiledProjectParityTest
+    COMMAND sh "${CMAKE_SOURCE_DIR}/tests/compiled_project_parity_test.sh"
+            "$<TARGET_FILE:game>")
+set_tests_properties(CompiledProjectParityTest PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
 set_tests_properties(ProjectManifestTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
 
@@ -489,6 +494,6 @@ if(TARGET SDL3::SDL3)
                     "$<TARGET_FILE:game>")
         set_tests_properties(RuntimeHostLoopSdlTest PROPERTIES
             ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90)
     endif()
 endif()

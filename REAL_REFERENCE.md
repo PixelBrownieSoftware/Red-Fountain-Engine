@@ -731,7 +731,11 @@ Load only what a project uses:
   `(host-render-modules)`, `(host-render-frame-end)`,
   `(host-poll-file-changes)` and `(host-process-pending-launch)`. The
   `RuntimeHostLoopSdlTest` probe runs the loop through the SDL dummy backend
-  and verifies live project reload plus quit. `arbiter/real/runtime_native.real`
+  and verifies live project reload plus quit for both interpreted and compiled
+  projects. `CompiledProjectParityTest` compares interpreted and compiled RVM
+  headless output for the same project, and `RealBuildProjectTest` checks
+  compiled hook and input-event dispatch through the engine bridge.
+  `arbiter/real/runtime_native.real`
   compiles through Red Stone Forge/eval.real into the headless
   `bin/real-runtime-native` seed,
   which evaluates the same module through the REAL evaluator without the C

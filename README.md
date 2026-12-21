@@ -500,6 +500,12 @@ cmake --build --preset linux-headless-release --target redstone-parity
   harness reports open gaps and flags `GAP-CLOSED` when a fixture starts
   matching so it can be moved into `cases/`.
 
+Compiled-project interactive parity is covered by
+`CompiledProjectParityTest`/`CompiledProjectManifestTest` (interpreted vs
+compiled RVM headless output), `RealBuildProjectTest` (compiled hook and input
+dispatch bridge checks) and `RuntimeHostLoopSdlTest` (SDL dummy REAL host loop
+with live interpreted and compiled project reloads through the file watcher).
+
 Current tracked gaps include `&optional`/`&rest`/destructuring parameters,
 modules, multiple values, full `catch`, and `eval`/`load-data`; procedural
 macros and nested quasiquote now pass on both paths. Native data support covers `write-data` and
