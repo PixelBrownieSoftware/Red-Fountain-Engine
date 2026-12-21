@@ -9,6 +9,9 @@
 ; headless keeps the first seed small: project loading, global command state,
 ; engine bootstrap, and one headless update tick.
 
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/load.real")
+(load-file "compiler/redstoneforge/expand.real")
 (load-file "compiler/redstoneforge/eval.real")
 
 (define runtime-native-project

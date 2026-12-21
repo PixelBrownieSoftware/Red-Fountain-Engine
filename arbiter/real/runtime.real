@@ -12,6 +12,7 @@
 (load-file "examples/config/keybindings.real")
 (load-file "examples/lib/global_command.real")
 (load-file "red_fountain_pull.real")
+(load-file "arbiter/real/runtime_host.real")
 
 (define (runtime-bootstrap)
   (engine-start))

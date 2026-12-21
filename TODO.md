@@ -23,8 +23,8 @@
 - [x] Headless native runtime seed (`arbiter/real/runtime_native.real`, built as
       `bin/real-runtime-native` via Red Stone Forge) that runs the same
       bootstrap through `compiler/redstoneforge/eval.real` without the C
-      interpreter; procedural macro definitions are currently skipped by the
-      REAL evaluator loader and the host shims cover only headless startup.
+      interpreter; the REAL evaluator loader now handles procedural macros and
+      the host shims cover headless startup.
 - [x] Native headless launcher/world-workbench parity: REAL host services for
       env/dirs/files/config/cache, manifest world discovery, passive data
       discovery, action menus, F1 command state and launcher parity tests
@@ -37,10 +37,20 @@
       nested quasiquote, multiple values/`call-with-values`/`let-values`,
       `define-module` exports/nested re-exports, local expression-scoped macros,
       evaluator TCO, and REAL macro/language parity tests against the C oracle.
-      (Native compiler compile-time procedural macros remain.)
-- [ ] Grow the REAL runtime host shims/evaluator into full interpreter/VM,
-      reload, compiled-project bridge and windowed host equivalents; then
-      freeze/archive the C interpreter as legacy.
+- [x] Native Red Stone Forge compile-time procedural macro expansion in
+      `expand.real` (top-level `defmacro`/`define-macro`, helper function
+      lookup, `gensym`, iterative datum conversion for large programs);
+      procedural-macro and nested-quasiquote parity gaps closed.
+- [x] Windowed host bridge and REAL-owned interactive loop
+      (`arbiter/real/runtime_host.real`, `--real-host-loop`): thin C `host-*`
+      platform/render/file-watch/frame primitives, REAL-owned event loop,
+      redraw/update dispatch, project reload, bootstrap reload and pending
+      compiled-launch processing; shim and SDL dummy integration tests.
+- [ ] Remaining runtime parity before promoting the REAL loop/runtime to
+      default and freezing the C interpreter as legacy: evaluator builtins
+      (`macro?`, `bindings`, structured `try-eval`/`load-string`, conditions/
+      restarts), compiled-project interactive equivalence checks, windowed
+      native runtime backend, and default-path promotion.
 
 ## Testing policy: REAL tests first, C as matchup
 

@@ -1,0 +1,5 @@
+; Interactive probe project for the REAL-owned host loop.
+(define (update) nil)
+(define (render)
+  (print "REAL-HOST-LOOP-PROBE")
+  (request-quit))

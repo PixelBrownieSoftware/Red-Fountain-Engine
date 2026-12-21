@@ -133,11 +133,45 @@
                  "malformed let error line mismatch")
 
 (define macro-error (rsfrg-expand-result
-                      "(define-macro (m) 1)"))
+                      "(define-macro (m))"))
 (rsfrg-expand-check (not (nth 0 macro-error))
-                 "unsupported procedural macro definition was accepted")
+                 "malformed procedural macro definition was accepted")
 (rsfrg-expand-check (equal? (nth 2 macro-error) "expand")
                  "macro error kind mismatch")
+
+(define proc-macro-result
+  (rsfrg-expand-result
+    "(define (helper x) (* x 2))
+     (defmacro (twice-helper v) `(helper ,v))
+     (define-macro (inc v) `(+ ,v 1))
+     (defmacro (with-rest a &rest body) `(list ,a ,@body))
+     (list (twice-helper 4) (inc 6) (with-rest 1 2 3))"))
+(rsfrg-expand-check (nth 0 proc-macro-result)
+                 "procedural macro expansion failed")
+(rsfrg-expand-check (= (length (nth 1 proc-macro-result)) 2)
+                 "procedural macro definitions leaked runtime forms")
+(define proc-list-call (rsfrg->datum (nth 1 (nth 1 proc-macro-result))))
+(rsfrg-expand-check
+  (equal? proc-list-call
+          '(list (helper 4) (+ 6 1) (list 1 2 3)))
+  "procedural macro expansion datum mismatch")
+
+(define proc-gensym-result
+  (rsfrg-expand-result
+    "(defmacro (square-temp expr)
+       (let ((tmp (gensym \"proc_tmp_\")))
+         `(let ((,tmp ,expr)) (* ,tmp ,tmp))))
+     (square-temp (+ 2 3))"))
+(rsfrg-expand-check (nth 0 proc-gensym-result)
+                 "gensym procedural macro expansion failed")
+(define proc-gensym-datum
+  (rsfrg->datum (car (nth 1 proc-gensym-result))))
+(rsfrg-expand-check
+  (and (pair? proc-gensym-datum)
+       (pair? (car proc-gensym-datum))
+       (equal? (car (car proc-gensym-datum)) 'lambda)
+       (= (length (nth 1 (car proc-gensym-datum))) 1))
+  "gensym procedural macro did not produce a temporary lambda")
 
 (define unquote-error (rsfrg-expand-result ",x"))
 (rsfrg-expand-check (not (nth 0 unquote-error))

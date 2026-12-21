@@ -2,6 +2,9 @@
 ; Compiled by rsfrg to a freestanding x86-64 ELF and run with a temp file path
 ; argument used to exercise hot-reloading a changed .real file.
 
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/load.real")
+(load-file "compiler/redstoneforge/expand.real")
 (load-file "compiler/redstoneforge/eval.real")
 
 (define failures 0)

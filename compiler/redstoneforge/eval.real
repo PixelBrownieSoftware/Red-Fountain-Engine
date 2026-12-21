@@ -16,15 +16,15 @@
 ; rsfrg-eval-text-result / rsfrg-eval-file-result; no (error ...) process exit is
 ; used for evaluator failures.
 
-(load-file "compiler/redstoneforge/reader.real")
-(load-file "compiler/redstoneforge/load.real")
-(load-file "compiler/redstoneforge/expand.real")
+; Reader/load/expander definitions are loaded by the caller
+; (expand.real loads this evaluator for compile-time macro expansion).
 
 (define rsfrg-eval-closure-marker 'rsfrg-eval-closure)
 (define rsfrg-eval-globals nil)
 (define rsfrg-eval-stage nil)
 (define rsfrg-eval-transaction-active #f)
 (define rsfrg-eval-isolated #f)
+(define rsfrg-eval-detached #f)
 (define rsfrg-eval-project-root "")
 (define rsfrg-eval-macros nil)
 
@@ -102,14 +102,17 @@
       nil
       (cons (car (car stage)) (rsfrg-eval-stage-names (cdr stage)))))
 
-(define (rsfrg-eval-table-remove entries name)
+(define (rsfrg-eval-table-remove-loop entries name kept)
   (cond
-    ((null? entries) nil)
+    ((null? entries) (reverse kept))
     ((equal? (car (car entries)) name)
-     (rsfrg-eval-table-remove (cdr entries) name))
+     (rsfrg-eval-table-remove-loop (cdr entries) name kept))
     (else
-     (cons (car entries)
-           (rsfrg-eval-table-remove (cdr entries) name)))))
+     (rsfrg-eval-table-remove-loop
+       (cdr entries) name (cons (car entries) kept)))))
+
+(define (rsfrg-eval-table-remove entries name)
+  (rsfrg-eval-table-remove-loop entries name nil))
 
 (define (rsfrg-eval-table-find entries name)
   (cond
@@ -176,13 +179,15 @@
               (let ((global-entry (rsfrg-eval-globals-find name)))
                 (if global-entry
                     (nth 1 global-entry)
-                    (let ((index (rsfrg-eval-dispatch-index name)))
-                      (if (null? index)
-                          #f
-                          (rsfrg-eval-dispatch-cell index))))))))))
+                    (if rsfrg-eval-detached
+                        #f
+                        (let ((index (rsfrg-eval-dispatch-index name)))
+                          (if (null? index)
+                              #f
+                              (rsfrg-eval-dispatch-cell index)))))))))))
 
 (define (rsfrg-eval-sync-dispatch! name value)
-  (if rsfrg-eval-isolated
+  (if (if rsfrg-eval-isolated #t rsfrg-eval-detached)
       #t
       (let ((index (rsfrg-eval-dispatch-index name)))
         (if (null? index)
@@ -208,14 +213,18 @@
               (begin
                 (rsfrg-eval-stage-put name value #f)
                 value)
-              (let ((index (rsfrg-eval-dispatch-index name)))
-                (if (null? index)
-                    (rsfrg-eval-fail
-                      (string-append "set! of unbound variable: "
-                                     (rsfrg-eval-symbol-name name)))
-                    (begin
-                      (rsfrg-eval-stage-put name value #f)
-                      value))))))))
+              (if rsfrg-eval-detached
+                  (rsfrg-eval-fail
+                    (string-append "set! of unbound variable: "
+                                   (rsfrg-eval-symbol-name name)))
+                  (let ((index (rsfrg-eval-dispatch-index name)))
+                    (if (null? index)
+                        (rsfrg-eval-fail
+                          (string-append "set! of unbound variable: "
+                                         (rsfrg-eval-symbol-name name)))
+                        (begin
+                          (rsfrg-eval-stage-put name value #f)
+                          value)))))))))
 
 (define (rsfrg-eval-global-set! name value)
   (if rsfrg-eval-transaction-active
@@ -226,14 +235,18 @@
               (rsfrg-eval-cell-set! (nth 1 entry) value)
               (rsfrg-eval-sync-dispatch! name value)
               value)
-            (let ((index (rsfrg-eval-dispatch-index name)))
-              (if (null? index)
-                  (rsfrg-eval-fail
-                    (string-append "set! of unbound variable: "
-                                   (rsfrg-eval-symbol-name name)))
-                  (begin
-                    (dispatch-set! index (rsfrg-eval-externalize value))
-                    value)))))))
+            (if rsfrg-eval-detached
+                (rsfrg-eval-fail
+                  (string-append "set! of unbound variable: "
+                                 (rsfrg-eval-symbol-name name)))
+                (let ((index (rsfrg-eval-dispatch-index name)))
+                  (if (null? index)
+                      (rsfrg-eval-fail
+                        (string-append "set! of unbound variable: "
+                                       (rsfrg-eval-symbol-name name)))
+                      (begin
+                        (dispatch-set! index (rsfrg-eval-externalize value))
+                        value))))))))
 
 ; ------------------------------------------------------------- host paths
 
@@ -1354,26 +1367,38 @@
 ; ----------------------------------------------------- top-level transaction
 
 (define (rsfrg-eval-define-skip? name persistent?)
-  (let ((index (rsfrg-eval-dispatch-index name)))
-    (if (not (null? index))
-        (rsfrg-eval-dispatch-persistent? index)
-        (if persistent?
-            (if (rsfrg-eval-globals-find name)
-                #t
-                (if (rsfrg-eval-stage-find name) #t #f))
-            #f))))
+  (if rsfrg-eval-detached
+      (if persistent?
+          (if (rsfrg-eval-globals-find name)
+              #t
+              (if (rsfrg-eval-stage-find name) #t #f))
+          #f)
+      (let ((index (rsfrg-eval-dispatch-index name)))
+        (if (not (null? index))
+            (rsfrg-eval-dispatch-persistent? index)
+            (if persistent?
+                (if (rsfrg-eval-globals-find name)
+                    #t
+                    (if (rsfrg-eval-stage-find name) #t #f))
+                #f)))))
 
 (define (rsfrg-eval-define-existing name)
-  (let ((index (rsfrg-eval-dispatch-index name)))
-    (if (not (null? index))
-        (dispatch-ref index)
-        (let ((stage-entry (rsfrg-eval-stage-find name)))
-          (if stage-entry
-              (rsfrg-eval-cell-ref (nth 1 stage-entry))
-              (let ((entry (rsfrg-eval-globals-find name)))
-                (if entry
-                    (rsfrg-eval-cell-ref (nth 1 entry))
-                    nil)))))))
+  (if rsfrg-eval-detached
+      (let ((stage-entry (rsfrg-eval-stage-find name)))
+        (if stage-entry
+            (rsfrg-eval-cell-ref (nth 1 stage-entry))
+            (let ((entry (rsfrg-eval-globals-find name)))
+              (if entry (rsfrg-eval-cell-ref (nth 1 entry)) nil))))
+      (let ((index (rsfrg-eval-dispatch-index name)))
+        (if (not (null? index))
+            (dispatch-ref index)
+            (let ((stage-entry (rsfrg-eval-stage-find name)))
+              (if stage-entry
+                  (rsfrg-eval-cell-ref (nth 1 stage-entry))
+                  (let ((entry (rsfrg-eval-globals-find name)))
+                    (if entry
+                        (rsfrg-eval-cell-ref (nth 1 entry))
+                        nil))))))))
 
 (define (rsfrg-eval-define-name name value persistent?)
   (rsfrg-eval-stage-put name value #t)

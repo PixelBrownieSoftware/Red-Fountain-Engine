@@ -723,8 +723,17 @@ Load only what a project uses:
   `examples/config/engine.real`, loads keybindings, global commands and
   `red_fountain_pull.real`, then provides `(runtime-bootstrap)` (calls
   `engine-start`) and `(runtime-bootstrap-update)`. The C host runs it with
-  `--real-runtime`; `arbiter/real/runtime_native.real` compiles through Red
-  Stone Forge/eval.real into the headless `bin/real-runtime-native` seed,
+  `--real-runtime`. `arbiter/real/runtime_host.real` defines the REAL-owned
+  interactive host loop `(runtime-host-loop)` and reload/bootstrap/update
+  policy; `--real-host-loop` selects it and exposes thin host driver builtins:
+  `(host-platform-name)`, `(host-running?)`, `(host-poll-events)`,
+  `(host-wait-events timeout-ms)`, `(host-render-frame-begin)`,
+  `(host-render-modules)`, `(host-render-frame-end)`,
+  `(host-poll-file-changes)` and `(host-process-pending-launch)`. The
+  `RuntimeHostLoopSdlTest` probe runs the loop through the SDL dummy backend
+  and verifies live project reload plus quit. `arbiter/real/runtime_native.real`
+  compiles through Red Stone Forge/eval.real into the headless
+  `bin/real-runtime-native` seed,
   which evaluates the same module through the REAL evaluator without the C
   interpreter. Its headless host shims include file/directory/config services
   and world/project manifest discovery, so launcher/world-workbench discovery,
@@ -737,8 +746,10 @@ Load only what a project uses:
   quasiquote, multiple values (`values`/`call-with-values`, including
   `let-values`), `define-module` with qualified exports/nested re-exports,
   local expression-scoped macros and TCO for interpreted closure tail calls.
-  The native compiler's compile-time expander still rejects procedural macro
-  definitions.
+  The native compiler's compile-time expander (`expand.real`) also evaluates
+  top-level `defmacro`/`define-macro` transformers at compile time, including
+  helper functions defined earlier in the program and `gensym`, and removes
+  the definitions from emitted runtime forms.
 - `examples/lib/redstone_cli.real` provides the in-window Red Stone Forge CLI
   used by F1 → **Red Stone Forge**. It lazily loads the rsfrg compiler modules
   and builds an inverse-parser grammar over discovered `.real` sources,

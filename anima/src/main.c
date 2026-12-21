@@ -44,6 +44,7 @@
 
 /* Console builtins for the Arbiter Reden Command terminal mode. */
 #include "console_bindings.h"
+#include "host_bindings.h"
 
 /* Arbiter (Lisp layer) */
 #include "lisp.h"
@@ -62,6 +63,7 @@ static const char *engine_bootstrap_watch_files[] = {
     "examples/lib/redstone_cli.real",
     "red_fountain_pull.real",
     "arbiter/real/runtime.real",
+    "arbiter/real/runtime_host.real",
 };
 
 typedef struct {
@@ -571,7 +573,7 @@ static bool game_run_console(GameContext *ctx) {
     return game_call_real(ctx, "console-main");
 }
 
-static void game_process_pending_launch(GameContext *ctx) {
+void game_process_pending_launch(GameContext *ctx) {
     if (!ctx || !pending_launch_path[0]) return;
     char path[sizeof(pending_launch_path)];
     snprintf(path, sizeof(path), "%s", pending_launch_path);
@@ -1213,6 +1215,7 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     project_bindings_register(ctx->game_env);
     vessel_bindings_register(ctx->game_env);
     console_bindings_register(ctx->game_env);
+    host_bindings_register(ctx->game_env);
     real_vm_bindings_register(ctx->game_env);
     if (lisp_error_occurred()) {
         game_destroy(ctx);
@@ -1523,6 +1526,7 @@ int main(int argc, char *argv[]) {
     const char *game_file = "examples/launcher.real";
     bool headless = false, cli = false, file_given = false, headless_options = false;
     bool real_runtime = false;
+    bool real_host_loop = false;
     bool ticks_given = false, duration_given = false;
     const char *project_arg = NULL;
     uint32_t ticks = 1, seed = 1, step_us = 16667, duration_us = 0;
@@ -1537,6 +1541,9 @@ int main(int argc, char *argv[]) {
             headless = true;
         } else if (strcmp(argv[i], "--real-runtime") == 0) {
             real_runtime = true;
+        } else if (strcmp(argv[i], "--real-host-loop") == 0) {
+            real_runtime = true;
+            real_host_loop = true;
         } else if (strcmp(argv[i], "--ticks") == 0 || strcmp(argv[i], "--seed") == 0 ||
                    strcmp(argv[i], "--step-us") == 0 || strcmp(argv[i], "--duration-us") == 0) {
             bool is_ticks = strcmp(argv[i], "--ticks") == 0;
@@ -1562,7 +1569,7 @@ int main(int argc, char *argv[]) {
             file_given = true;
         } else {
             fprintf(stderr,
-                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--real-runtime] [--project DIR|manifest.real] [file.real]\n"
+                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--real-runtime] [--real-host-loop] [--project DIR|manifest.real] [file.real]\n"
                     "       %s --cli [--project DIR|manifest.real] [file.real]  (Arbiter Reden Command; --arc alias)\n",
                     argv[0], argv[0]);
             return 1;
@@ -1665,6 +1672,16 @@ int main(int argc, char *argv[]) {
         performance_close();
         game_destroy(game);
         return ok ? 0 : 1;
+    }
+
+    if (real_host_loop) {
+        printf("[GAME] Running REAL host loop.\n");
+        bool host_ok = game_call_real(game, "runtime-host-loop");
+        printf("\n[GAME] Shutting down...\n");
+        performance_close();
+        game_destroy(game);
+        printf("[GAME] Goodbye!\n");
+        return host_ok ? 0 : 1;
     }
 
     printf("[GAME] Running. Press Escape to quit.\n");

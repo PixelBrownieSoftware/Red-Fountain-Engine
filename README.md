@@ -102,9 +102,14 @@ the RISC-V backend will be a separate compiler backend target later.
 ```
 
 `--real-runtime` selects the REAL-owned bootstrap entry
-(`arbiter/real/runtime.real`) through the C host for parity testing; the
-default path still uses the C-driven `red_fountain_pull.real` bootstrap while
-the REAL runtime seed is developed. On Linux `linux-headless-release` also
+(`arbiter/real/runtime.real`) through the C host for parity testing. In
+interactive builds, `--real-host-loop` (which also selects the REAL runtime
+bootstrap) moves the event loop, redraw/update dispatch, file-watch handling,
+bootstrap reloads and project reloads into REAL
+(`arbiter/real/runtime_host.real`) while C supplies only thin `host-*`
+platform/render/file-watch/frame primitives. The default path still uses the
+C-driven `red_fountain_pull.real` bootstrap and C loop while the REAL runtime
+seed is developed. On Linux `linux-headless-release` also
 builds `build/linux-headless-release/bin/real-runtime-native`, a freestanding
 x86-64 ELF that loads `arbiter/real/runtime.real` via the pure-REAL evaluator
 and runs the same headless bootstrap without the C interpreter. The native seed
@@ -253,7 +258,11 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `examples/config/engine.real`, loads keybindings, global commands and
   `red_fountain_pull.real`, then exposes `runtime-bootstrap` (which calls
   `engine-start`) and `runtime-bootstrap-update`. The C host can run it with
-  `--real-runtime`.
+  `--real-runtime`. `arbiter/real/runtime_host.real` adds the REAL-owned
+  interactive host loop (`runtime-host-loop`), redraw/update dispatch,
+  file-change handling, project reload, bootstrap reload and pending compiled
+  launch processing; `--real-host-loop` selects it with thin C `host-*`
+  driver primitives.
 - `arbiter/real/runtime_native.real` — REAL headless native runtime seed:
   loads `compiler/redstoneforge/eval.real`, evaluates
   `arbiter/real/runtime.real` through the REAL evaluator, calls
@@ -277,7 +286,11 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   quasiquote/gensym/helper lookup, `macroexpand`, `eval`, nested quasiquote,
   multiple values (`values`/`call-with-values`, so `let-values` works),
   `define-module` exports/nested re-exports, local expression-scoped macros
-  and tail-call trampolining for interpreted closures)
+  and tail-call trampolining for interpreted closures); `expand.real` also
+  evaluates top-level procedural macros at compile time (including helper
+  functions, `&rest`/destructuring parameters and `gensym`) for the native
+  Red Stone Forge compiler, and the shared reader datum conversion is
+  iterative for large compiler function bodies.
 
 - `tools/rvasm_editor.real` — visual assembler/debugger with a **Compile REAL**
   panel that compiles high-level REAL programs, shows generated assembly, and
@@ -484,8 +497,8 @@ cmake --build --preset linux-headless-release --target redstone-parity
   matching so it can be moved into `cases/`.
 
 Current tracked gaps include `&optional`/`&rest`/destructuring parameters,
-procedural macros, modules, multiple values, full `catch`, nested quasiquote,
-and `eval`/`load-data`. Native data support covers `write-data` and
+modules, multiple values, full `catch`, and `eval`/`load-data`; procedural
+macros and nested quasiquote now pass on both paths. Native data support covers `write-data` and
 `read-data-file` (including the passive-data serialization fixture), and the
 native runtime now matches the UTF-8 length/first/take/drop helpers and
 deterministic `random-u32` sequence fixtures. The first parity batch

@@ -1,0 +1,88 @@
+; REAL shim test for arbiter/real/runtime_host.real loop policy.
+(load-file "arbiter/real/runtime_host.real")
+
+(define rhl-check (lambda (condition message)
+  (if condition #t (error message))))
+
+(define rhl-running #t)
+(define rhl-step 0)
+(define rhl-renders 0)
+(define rhl-updates 0)
+(define rhl-project-reloads 0)
+(define rhl-bootstrap-reloads 0)
+(define rhl-bootstrap-loads 0)
+(define rhl-pending 0)
+(define rhl-waits 0)
+(define rhl-frame-stages nil)
+
+(define (rhl-record-frame stage)
+  (set! rhl-frame-stages (append rhl-frame-stages (list stage))))
+
+(define (host-running?) rhl-running)
+
+(define (host-wait-events timeout-ms)
+  (rhl-check (= timeout-ms 100) "host loop wait timeout mismatch")
+  (set! rhl-waits (+ rhl-waits 1))
+  (set! rhl-step (+ rhl-step 1))
+  (cond
+    ((= rhl-step 1) #t)
+    ((= rhl-step 4) (set! rhl-running #f) #f)
+    (else #f)))
+
+(define (host-poll-file-changes)
+  (cond
+    ((= rhl-step 2) (list "worlds/demo/main.real"))
+    ((= rhl-step 3)
+     (list "/tmp/runtime-host-test/arbiter/real/runtime_host.real"))
+    (else nil)))
+
+(define (host-render-frame-begin) (rhl-record-frame "begin") #t)
+(define (host-render-modules) (rhl-record-frame "modules") #t)
+(define (host-render-frame-end) (rhl-record-frame "end") #t)
+(define (host-process-pending-launch)
+  (set! rhl-pending (+ rhl-pending 1))
+  #t)
+(define (engine-render)
+  (set! rhl-renders (+ rhl-renders 1))
+  (rhl-record-frame "engine-render"))
+(define (engine-update)
+  (set! rhl-updates (+ rhl-updates 1))
+  nil)
+(define (engine-reload-project)
+  (set! rhl-project-reloads (+ rhl-project-reloads 1))
+  nil)
+(define (engine-load-file path)
+  (rhl-check (equal? path "arbiter/real/runtime.real")
+             "bootstrap reload used the wrong path")
+  (set! rhl-bootstrap-loads (+ rhl-bootstrap-loads 1))
+  #t)
+(define (runtime-bootstrap)
+  (set! rhl-bootstrap-reloads (+ rhl-bootstrap-reloads 1))
+  #t)
+
+(define (rhl-order? expected actual)
+  (cond
+    ((null? expected) #t)
+    ((null? actual) #f)
+    ((equal? (car expected) (car actual))
+     (rhl-order? (cdr expected) (cdr actual)))
+    (else (rhl-order? expected (cdr actual)))))
+
+(define (rhl-run)
+  (runtime-host-loop)
+  (rhl-check (= rhl-renders 4) "host loop ran the wrong render count")
+  (rhl-check (= rhl-updates 1) "host loop ran the wrong update count")
+  (rhl-check (= rhl-project-reloads 1) "host loop project reload mismatch")
+  (rhl-check (= rhl-bootstrap-reloads 1) "host loop bootstrap reload mismatch")
+  (rhl-check (= rhl-bootstrap-loads 1) "host loop bootstrap load mismatch")
+  (rhl-check (= rhl-pending 7) "host loop pending-launch count mismatch")
+  (rhl-check (= rhl-waits 4) "host loop wait count mismatch")
+  (rhl-check
+    (rhl-order?
+      (list "begin" "engine-render" "modules" "end")
+      rhl-frame-stages)
+    "host loop frame stage order mismatch")
+  (print "RUNTIME-HOST-LOOP-OK"))
+
+(define (update) nil)
+(rhl-run)

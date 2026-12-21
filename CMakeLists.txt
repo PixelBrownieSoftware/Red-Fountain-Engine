@@ -203,6 +203,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/reader.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/load.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/macro.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/eval.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/expand.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/core.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/resolve.real
@@ -252,6 +253,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         COMMAND chmod +x "${REAL_RUNTIME_NATIVE_BIN}"
         DEPENDS "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_native.real"
                 "${CMAKE_SOURCE_DIR}/arbiter/real/runtime.real"
+                "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_host.real"
                 "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/eval.real"
                 "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/expand.real"
                 "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/macro.real"
@@ -352,6 +354,12 @@ set_tests_properties(ArbiterRedenCommandMenuLogicTest PROPERTIES TIMEOUT ${REDEN
 reden_add_real_test(CharacterEditorLogicTest character-editor/logic-test.real)
 reden_add_real_test(UIControlsGalleryTest tests/ui_controls_gallery.real)
 reden_add_real_test(HtmlUiTest tests/html_ui_test.real)
+reden_add_real_test(RuntimeHostLoopTest tests/runtime_host_loop_test.real)
+set_tests_properties(RuntimeHostLoopTest PROPERTIES
+    PASS_REGULAR_EXPRESSION "RUNTIME-HOST-LOOP-OK")
+reden_add_real_test(RuntimeHostBridgeTest tests/runtime_host_bridge_test.real)
+set_tests_properties(RuntimeHostBridgeTest PROPERTIES
+    PASS_REGULAR_EXPRESSION "RUNTIME-HOST-BRIDGE-OK")
 reden_add_real_test(RedstoneCliWindowTest tests/redstone_cli_window_test.real)
 set_tests_properties(RedstoneCliWindowTest PROPERTIES
     ENVIRONMENT "REDEN_CACHE_DIR=${CMAKE_BINARY_DIR}/test-cache-redstone"
@@ -475,4 +483,12 @@ if(TARGET SDL3::SDL3)
     set_tests_properties(CharacterEditorRenderTest ImageRenderTest PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+    if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+        add_test(NAME RuntimeHostLoopSdlTest
+            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_host_loop_sdl_test.sh"
+                    "$<TARGET_FILE:game>")
+        set_tests_properties(RuntimeHostLoopSdlTest PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+    endif()
 endif()

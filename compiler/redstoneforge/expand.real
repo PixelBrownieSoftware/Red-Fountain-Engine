@@ -1,4 +1,5 @@
 (load-file "compiler/redstoneforge/macro.real")
+(load-file "compiler/redstoneforge/eval.real")
 
 (define rsfrg-expand-macros nil)
 (define rsfrg-expand-allow-inline-macros #f)
@@ -404,12 +405,43 @@
 
 ; ------------------------------------------------------------------ expander
 
+(define (rsfrg-expand-proc-node-datums nodes)
+  (if (not (pair? nodes))
+      nil
+      (cons (rsfrg->datum (car nodes))
+            (rsfrg-expand-proc-node-datums (cdr nodes)))))
+
+(define (rsfrg-expand-proc-macro-call name node items file depth)
+  (let ((macro (rsfrg-eval-macro-find name rsfrg-eval-macros)))
+    (if (not macro)
+        #f
+        (let ((caught
+                (catch-result 'rsfrg-eval-error
+                  (lambda ()
+                    (rsfrg-eval-apply-closure
+                      (cdr macro)
+                      (rsfrg-expand-proc-node-datums (cdr items)))))))
+          (if (nth 0 caught)
+              (rsfrg-expand-node
+                (rsfrg-expand-datum->syntax (nth 1 caught) node file)
+                file (+ depth 1))
+              (rsfrg-expand-fail
+                (string-append "procedural macro "
+                               (write-to-string name)
+                               " failed: "
+                               (rsfrg-eval-result-message (nth 1 caught)))
+                node file))))))
+
 (define (rsfrg-expand-form-items name node items file depth)
-  (if (not (null? (rsfrg-macro-find name rsfrg-expand-macros)))
-      (let ((expanded-datum (rsfrg-macro-expand-datum name node items file)))
-        (rsfrg-expand-node (rsfrg-expand-datum->syntax expanded-datum node file)
-                        file (+ depth 1)))
-      (cond
+  (let ((proc-expanded
+          (rsfrg-expand-proc-macro-call name node items file depth)))
+    (if proc-expanded
+        proc-expanded
+        (if (not (null? (rsfrg-macro-find name rsfrg-expand-macros)))
+            (let ((expanded-datum (rsfrg-macro-expand-datum name node items file)))
+              (rsfrg-expand-node (rsfrg-expand-datum->syntax expanded-datum node file)
+                              file (+ depth 1)))
+            (cond
     ((equal? name 'quote) node)
     ((equal? name 'quasiquote)
      (if (not (= (length items) 2))
@@ -493,7 +525,7 @@
     (else
      (rsfrg-expand-list
        (rsfrg-expand-map-nodes items file depth)
-       nil node)))))
+       nil node)))))))
 
 (define (rsfrg-expand-node node file depth)
   (if (> depth 500)
@@ -531,26 +563,108 @@
 (define (rsfrg-expand-program-list nodes file)
   (rsfrg-expand-program-list-loop nodes file nil))
 
+(define (rsfrg-expand-top-define-node? node)
+  (if (rsfrg-node-list? node)
+      (let* ((data (rsfrg-node-data node))
+             (items (car data)))
+        (and (pair? items)
+             (rsfrg-node-atom? (car items))
+             (symbol? (rsfrg-node-data (car items)))
+             (let ((name (rsfrg-node-data (car items))))
+               (or (equal? name 'define)
+                   (equal? name 'define-persistent)))))
+      #f))
+
+(define (rsfrg-expand-literal-datum? datum)
+  (or (number? datum) (string? datum) (equal? datum #t)
+      (equal? datum #f) (null? datum)))
+
+(define (rsfrg-expand-compile-time-define? datum)
+  (if (and (pair? datum)
+           (symbol? (car datum))
+           (or (equal? (car datum) 'define)
+               (equal? (car datum) 'define-persistent))
+           (pair? (cdr datum)))
+      (let ((target (nth 1 datum))
+            (parts (cdr (cdr datum))))
+        (cond
+          ((pair? target) #t)
+          ((and (symbol? target) (pair? parts))
+           (let ((value (car parts)))
+             (or (rsfrg-expand-literal-datum? value)
+                 (and (pair? value)
+                      (symbol? (car value))
+                      (or (equal? (car value) 'lambda)
+                          (equal? (car value) 'quote))))))
+          (else #f)))
+      #f))
+
+(define (rsfrg-expand-collect-proc-program-loop forms file macros kept-reversed)
+  (if (null? forms)
+      (list macros (reverse kept-reversed))
+      (let ((node (car forms)))
+        (if (rsfrg-eval-procedural-macro-def? node)
+            (begin
+              (rsfrg-eval-register-proc-macro node file)
+              (rsfrg-expand-collect-proc-program-loop
+                (cdr forms) file macros kept-reversed))
+            (let ((expanded (rsfrg-expand-node node file 0)))
+              (if (rsfrg-expand-top-define-node? node)
+                  (let ((datum (rsfrg->datum expanded)))
+                    (if (rsfrg-expand-compile-time-define? datum)
+                        (begin
+                          (rsfrg-eval-top-define datum #f)
+                          #t)
+                        #t)))
+              (rsfrg-expand-collect-proc-program-loop
+                (cdr forms) file macros (cons expanded kept-reversed)))))))
+
+(define (rsfrg-expand-compile-time-program forms file)
+  (rsfrg-expand-collect-proc-program-loop forms file rsfrg-eval-macros nil))
+
 (define (rsfrg-expand-syntax-list-result nodes file)
-  (let ((caught
-          (catch-result 'rsfrg-expand-error
-            (lambda ()
-              (set! rsfrg-expand-macros nil)
-              (let* ((collected (rsfrg-macro-collect-top nodes file))
-                     (macros (nth 0 collected))
-                     (forms (nth 1 collected)))
-                (set! rsfrg-expand-macros macros)
-                (rsfrg-expand-program-list forms file))))))
-    (if (nth 0 caught)
-        (list #t (nth 1 caught))
-        (let ((info (nth 1 caught)))
-          (list #f
-                (nth 0 info)
-                "expand"
-                (nth 4 info)
-                (nth 1 info)
-                (nth 2 info)
-                (nth 3 info))))))
+  (let ((saved-globals rsfrg-eval-globals)
+        (saved-stage rsfrg-eval-stage)
+        (saved-isolated rsfrg-eval-isolated)
+        (saved-detached rsfrg-eval-detached)
+        (saved-transaction rsfrg-eval-transaction-active)
+        (saved-eval-macros rsfrg-eval-macros)
+        (saved-expand-macros rsfrg-expand-macros)
+        (saved-inline rsfrg-expand-allow-inline-macros))
+    (set! rsfrg-expand-allow-inline-macros #f)
+    (let ((caught
+            (catch-result 'rsfrg-expand-error
+              (lambda ()
+                (set! rsfrg-expand-macros nil)
+                (set! rsfrg-eval-globals nil)
+                (set! rsfrg-eval-stage nil)
+                (set! rsfrg-eval-isolated #t)
+                (set! rsfrg-eval-detached #t)
+                (set! rsfrg-eval-transaction-active #t)
+                (set! rsfrg-eval-macros nil)
+                (let* ((collected (rsfrg-macro-collect-top nodes file))
+                       (macros (nth 0 collected))
+                       (forms (nth 1 collected)))
+                  (set! rsfrg-expand-macros macros)
+                  (nth 1 (rsfrg-expand-compile-time-program forms file)))))))
+      (set! rsfrg-eval-globals saved-globals)
+      (set! rsfrg-eval-stage saved-stage)
+      (set! rsfrg-eval-isolated saved-isolated)
+      (set! rsfrg-eval-detached saved-detached)
+      (set! rsfrg-eval-transaction-active saved-transaction)
+      (set! rsfrg-eval-macros saved-eval-macros)
+      (set! rsfrg-expand-macros saved-expand-macros)
+      (set! rsfrg-expand-allow-inline-macros saved-inline)
+      (if (nth 0 caught)
+          (list #t (nth 1 caught))
+          (let ((info (nth 1 caught)))
+            (list #f
+                  (nth 0 info)
+                  "expand"
+                  (nth 4 info)
+                  (nth 1 info)
+                  (nth 2 info)
+                  (nth 3 info)))))))
 
 (define (rsfrg-expand-result-named text file)
   (let ((read (rsfrg-r-read-all-result-named text file)))

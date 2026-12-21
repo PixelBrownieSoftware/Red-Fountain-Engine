@@ -1,0 +1,106 @@
+; REAL-owned interactive host loop.
+;
+; The C host supplies only thin platform/render/file-watch driver primitives
+; (host-*) and invokes runtime-host-loop. Event-loop policy, redraw decisions,
+; update dispatch, bootstrap reloads and project reloads all live here in REAL.
+
+(define runtime-host-wait-ms 100)
+(define runtime-host-bootstrap-file "arbiter/real/runtime.real")
+(define runtime-host-bootstrap-files
+  (list "red_fountain_pull.real"
+        "examples/config/keybindings.real"
+        "examples/lib/global_command.real"
+        "examples/lib/redstone_cli.real"
+        "arbiter/real/runtime.real"
+        "arbiter/real/runtime_host.real"))
+
+(define (runtime-host-path-suffix? path suffix)
+  (let ((path-length (string-byte-length path))
+        (suffix-length (string-byte-length suffix)))
+    (and (>= path-length suffix-length)
+         (equal? (string-byte-drop path (- path-length suffix-length))
+                 suffix))))
+
+(define (runtime-host-bootstrap-path-loop path files)
+  (cond
+    ((null? files) #f)
+    ((equal? path (car files)) #t)
+    ((runtime-host-path-suffix?
+       path (string-append "/" (car files))) #t)
+    (else (runtime-host-bootstrap-path-loop path (cdr files)))))
+
+(define (runtime-host-bootstrap-path? path)
+  (runtime-host-bootstrap-path-loop path runtime-host-bootstrap-files))
+
+(define (runtime-host-changes-have-bootstrap? changes)
+  (if (null? changes)
+      #f
+      (if (runtime-host-bootstrap-path? (car changes))
+          #t
+          (runtime-host-changes-have-bootstrap? (cdr changes)))))
+
+(define (runtime-host-changes-have-project? changes)
+  (if (null? changes)
+      #f
+      (if (runtime-host-bootstrap-path? (car changes))
+          (runtime-host-changes-have-project? (cdr changes))
+          #t)))
+
+(define (runtime-host-call-safe label form)
+  (let ((result (try-eval form)))
+    (if (nth 0 result)
+        #t
+        (begin
+          (print "[GAME] REAL " label " failed: " (nth 1 result))
+          #f))))
+
+(define (runtime-host-render)
+  (host-render-frame-begin)
+  (runtime-host-call-safe "engine-render" '(engine-render))
+  (host-process-pending-launch)
+  (host-render-modules)
+  (host-render-frame-end))
+
+(define (runtime-host-reload-bootstrap)
+  (if (runtime-host-call-safe "bootstrap-reload"
+        '(engine-load-file runtime-host-bootstrap-file))
+      (if (runtime-host-call-safe "runtime-bootstrap"
+            '(runtime-bootstrap))
+          (begin
+            (host-process-pending-launch)
+            #t)
+          #f)
+      #f))
+
+(define (runtime-host-reload-project)
+  (runtime-host-call-safe "engine-reload-project"
+    '(engine-reload-project))
+  (host-process-pending-launch))
+
+(define (runtime-host-loop-step redraw)
+  (if (not (host-running?))
+      nil
+      (begin
+        (if redraw
+            (begin
+              (runtime-host-render)
+              (set! redraw #f)))
+        (let* ((activity (host-wait-events runtime-host-wait-ms))
+               (changes (host-poll-file-changes)))
+          (if (runtime-host-changes-have-bootstrap? changes)
+              (if (runtime-host-reload-bootstrap)
+                  (set! redraw #t)
+                  #t))
+          (if (runtime-host-changes-have-project? changes)
+              (begin
+                (runtime-host-reload-project)
+                (set! redraw #t)))
+          (if activity
+              (begin
+                (runtime-host-call-safe "engine-update" '(engine-update))
+                (host-process-pending-launch)
+                (set! redraw #t)))
+          (runtime-host-loop-step redraw)))))
+
+(define (runtime-host-loop)
+  (runtime-host-loop-step #t))
