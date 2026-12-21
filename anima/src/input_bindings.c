@@ -213,19 +213,6 @@ static lisp_value *input_event_value(const InputEvent *event) {
             value_count = 2; break;
         case INPUT_EVENT_WINDOW_EXPOSED:
             name = "window-exposed"; break;
-        case INPUT_EVENT_GAMEPAD_CONNECTED:
-            name = "gamepad-connected"; values[0] = event->a; value_count = 1; break;
-        case INPUT_EVENT_GAMEPAD_DISCONNECTED:
-            name = "gamepad-disconnected"; values[0] = event->a; value_count = 1; break;
-        case INPUT_EVENT_GAMEPAD_BUTTON_PRESSED:
-            name = "gamepad-button-pressed"; values[0] = event->a;
-            values[1] = event->b; value_count = 2; break;
-        case INPUT_EVENT_GAMEPAD_BUTTON_RELEASED:
-            name = "gamepad-button-released"; values[0] = event->a;
-            values[1] = event->b; value_count = 2; break;
-        case INPUT_EVENT_GAMEPAD_AXIS_CHANGED:
-            name = "gamepad-axis-changed"; values[0] = event->a;
-            values[1] = event->b; values[2] = event->c; value_count = 3; break;
         case INPUT_EVENT_QUIT:
             name = "quit"; break;
     }
@@ -256,128 +243,6 @@ static lisp_value *builtin_input_events(lisp_env *env, lisp_value *args) {
         result = input_event_cons(event, result);
     }
     return result;
-}
-
-/* ============================ GAMEPAD ============================ */
-
-static lisp_value *builtin_gamepad_connected(lisp_env *env, lisp_value *args) {
-    (void)env;
-    InputState *input = input_from_env(env);
-    if (!input) { lisp_transaction_error("gamepad-connected?: no input state"); return lisp_nil(); }
-    if (args->type != LISP_CONS || args->data.cons.car->type != LISP_NUMBER ||
-        args->data.cons.cdr->type != LISP_NIL) {
-        lisp_transaction_error("gamepad-connected?: expects exactly one pad-index number");
-        return lisp_nil();
-    }
-    return lisp_bool(input_gamepad_connected(input, (uint32_t)args->data.cons.car->data.number));
-}
-
-static lisp_value *builtin_gamepad_button_held(lisp_env *env, lisp_value *args) {
-    (void)env;
-    InputState *input = input_from_env(env);
-    if (!input) { lisp_transaction_error("gamepad-button-held?: no input state"); return lisp_nil(); }
-    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_CONS) {
-        lisp_transaction_error("gamepad-button-held?: expects (pad-index button)");
-        return lisp_nil();
-    }
-    lisp_value *pad_val = args->data.cons.car;
-    lisp_value *btn_val = args->data.cons.cdr->data.cons.car;
-    if (pad_val->type != LISP_NUMBER || btn_val->type != LISP_NUMBER) {
-        lisp_transaction_error("gamepad-button-held?: both arguments must be numbers");
-        return lisp_nil();
-    }
-    return lisp_bool(input_gamepad_button_held(input,
-        (uint32_t)pad_val->data.number, (GamepadButton)btn_val->data.number));
-}
-
-static lisp_value *builtin_gamepad_button_pressed(lisp_env *env, lisp_value *args) {
-    (void)env;
-    InputState *input = input_from_env(env);
-    if (!input) { lisp_transaction_error("gamepad-button-pressed?: no input state"); return lisp_nil(); }
-    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_CONS) {
-        lisp_transaction_error("gamepad-button-pressed?: expects (pad-index button)");
-        return lisp_nil();
-    }
-    lisp_value *pad_val = args->data.cons.car;
-    lisp_value *btn_val = args->data.cons.cdr->data.cons.car;
-    if (pad_val->type != LISP_NUMBER || btn_val->type != LISP_NUMBER) {
-        lisp_transaction_error("gamepad-button-pressed?: both arguments must be numbers");
-        return lisp_nil();
-    }
-    return lisp_bool(input_gamepad_button_pressed(input,
-        (uint32_t)pad_val->data.number, (GamepadButton)btn_val->data.number));
-}
-
-static lisp_value *builtin_gamepad_button_released(lisp_env *env, lisp_value *args) {
-    (void)env;
-    InputState *input = input_from_env(env);
-    if (!input) { lisp_transaction_error("gamepad-button-released?: no input state"); return lisp_nil(); }
-    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_CONS) {
-        lisp_transaction_error("gamepad-button-released?: expects (pad-index button)");
-        return lisp_nil();
-    }
-    lisp_value *pad_val = args->data.cons.car;
-    lisp_value *btn_val = args->data.cons.cdr->data.cons.car;
-    if (pad_val->type != LISP_NUMBER || btn_val->type != LISP_NUMBER) {
-        lisp_transaction_error("gamepad-button-released?: both arguments must be numbers");
-        return lisp_nil();
-    }
-    return lisp_bool(input_gamepad_button_released(input,
-        (uint32_t)pad_val->data.number, (GamepadButton)btn_val->data.number));
-}
-
-static lisp_value *builtin_gamepad_axis(lisp_env *env, lisp_value *args) {
-    (void)env;
-    InputState *input = input_from_env(env);
-    if (!input) { lisp_transaction_error("gamepad-axis: no input state"); return lisp_nil(); }
-    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_CONS) {
-        lisp_transaction_error("gamepad-axis: expects (pad-index axis)");
-        return lisp_nil();
-    }
-    lisp_value *pad_val = args->data.cons.car;
-    lisp_value *axis_val = args->data.cons.cdr->data.cons.car;
-    if (pad_val->type != LISP_NUMBER || axis_val->type != LISP_NUMBER) {
-        lisp_transaction_error("gamepad-axis: both arguments must be numbers");
-        return lisp_nil();
-    }
-    return lisp_number(input_gamepad_axis(input,
-        (uint32_t)pad_val->data.number, (GamepadAxis)axis_val->data.number));
-}
-
-static lisp_value *builtin_gamepad_trigger_active(lisp_env *env, lisp_value *args) {
-    (void)env;
-    InputState *input = input_from_env(env);
-    if (!input) { lisp_transaction_error("gamepad-trigger-active?: no input state"); return lisp_nil(); }
-    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_CONS) {
-        lisp_transaction_error("gamepad-trigger-active?: expects (pad-index trigger)");
-        return lisp_nil();
-    }
-    lisp_value *pad_val = args->data.cons.car;
-    lisp_value *trig_val = args->data.cons.cdr->data.cons.car;
-    if (pad_val->type != LISP_NUMBER || trig_val->type != LISP_NUMBER) {
-        lisp_transaction_error("gamepad-trigger-active?: both arguments must be numbers");
-        return lisp_nil();
-    }
-    return lisp_bool(input_gamepad_trigger_active(input,
-        (uint32_t)pad_val->data.number, (GamepadAxis)trig_val->data.number));
-}
-
-static lisp_value *builtin_gamepad_trigger_value(lisp_env *env, lisp_value *args) {
-    (void)env;
-    InputState *input = input_from_env(env);
-    if (!input) { lisp_transaction_error("gamepad-trigger-value: no input state"); return lisp_nil(); }
-    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_CONS) {
-        lisp_transaction_error("gamepad-trigger-value: expects (pad-index trigger)");
-        return lisp_nil();
-    }
-    lisp_value *pad_val = args->data.cons.car;
-    lisp_value *trig_val = args->data.cons.cdr->data.cons.car;
-    if (pad_val->type != LISP_NUMBER || trig_val->type != LISP_NUMBER) {
-        lisp_transaction_error("gamepad-trigger-value: both arguments must be numbers");
-        return lisp_nil();
-    }
-    return lisp_number(input_gamepad_trigger_value(input,
-        (uint32_t)pad_val->data.number, (GamepadAxis)trig_val->data.number));
 }
 
 /* ============================ REGISTRATION ============================ */
@@ -441,15 +306,6 @@ void input_bindings_register(lisp_env *env) {
                     lisp_builtin(builtin_mouse_wheel_y, "mouse-wheel-y"));
     lisp_env_define(env, "input-events",
                     lisp_builtin(builtin_input_events, "input-events"));
-
-    /* Gamepad */
-    lisp_env_define(env, "gamepad-connected?", lisp_builtin(builtin_gamepad_connected, "gamepad-connected?"));
-    lisp_env_define(env, "gamepad-button-held?", lisp_builtin(builtin_gamepad_button_held, "gamepad-button-held?"));
-    lisp_env_define(env, "gamepad-button-pressed?", lisp_builtin(builtin_gamepad_button_pressed, "gamepad-button-pressed?"));
-    lisp_env_define(env, "gamepad-button-released?", lisp_builtin(builtin_gamepad_button_released, "gamepad-button-released?"));
-    lisp_env_define(env, "gamepad-axis", lisp_builtin(builtin_gamepad_axis, "gamepad-axis"));
-    lisp_env_define(env, "gamepad-trigger-active?", lisp_builtin(builtin_gamepad_trigger_active, "gamepad-trigger-active?"));
-    lisp_env_define(env, "gamepad-trigger-value", lisp_builtin(builtin_gamepad_trigger_value, "gamepad-trigger-value"));
 
     /* Clipboard */
     lisp_env_define(env, "clipboard-get-text", lisp_builtin(builtin_clipboard_get_text, "clipboard-get-text"));

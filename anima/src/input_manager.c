@@ -1,5 +1,4 @@
 #include "input_manager.h"
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -13,8 +12,6 @@
 
 void input_init(InputState* input) {
     memset(input, 0, sizeof(InputState));
-    input->deadzone_stick = 0.15f;
-    input->deadzone_trigger = 0.1f;
 }
 
 void input_shutdown(InputState* input) {
@@ -72,18 +69,6 @@ bool input_end_frame(InputState *input) {
         input->mouse.buttons_released[i] = input->mouse.buttons_released[i] ||
             (!input->mouse.buttons[i] && input->mouse.buttons_previous[i]);
         input->mouse.buttons_previous[i] = input->mouse.buttons[i];
-    }
-    for (int p = 0; p < 4; p++) {
-        for (int i = 0; i < GAMEPAD_BUTTON_COUNT; i++) {
-            input->gamepads[p].buttons_pressed[i] =
-                input->gamepads[p].buttons[i] &&
-                !input->gamepads[p].buttons_previous[i];
-            input->gamepads[p].buttons_released[i] =
-                !input->gamepads[p].buttons[i] &&
-                input->gamepads[p].buttons_previous[i];
-            input->gamepads[p].buttons_previous[i] =
-                input->gamepads[p].buttons[i];
-        }
     }
     return input->event_count > 0;
 }
@@ -170,55 +155,6 @@ void input_handle_quit(InputState *input) {
     input_queue_event(input, INPUT_EVENT_QUIT, 0, 0, 0, NULL);
 }
 
-void input_handle_gamepad_connected(InputState *input, uint32_t pad_index,
-                                    bool connected) {
-    if (!input || pad_index >= 4) return;
-    GamepadState *gamepad = &input->gamepads[pad_index];
-    if (gamepad->connected == connected) return;
-    gamepad->connected = connected;
-    if (connected) {
-        input_queue_event(input, INPUT_EVENT_GAMEPAD_CONNECTED,
-                          (int32_t)pad_index, 0, 0, NULL);
-        return;
-    }
-    for (int b = 0; b < GAMEPAD_BUTTON_COUNT; b++) {
-        if (gamepad->buttons[b])
-            input_queue_event(input, INPUT_EVENT_GAMEPAD_BUTTON_RELEASED,
-                              (int32_t)pad_index, b, 0, NULL);
-    }
-    memset(gamepad->buttons, 0, sizeof(gamepad->buttons));
-    memset(gamepad->axes, 0, sizeof(gamepad->axes));
-    input_queue_event(input, INPUT_EVENT_GAMEPAD_DISCONNECTED,
-                      (int32_t)pad_index, 0, 0, NULL);
-}
-
-void input_handle_gamepad_button(InputState *input, uint32_t pad_index,
-                                 GamepadButton button, bool down) {
-    if (!input || pad_index >= 4 || (unsigned)button >= GAMEPAD_BUTTON_COUNT)
-        return;
-    GamepadState *gamepad = &input->gamepads[pad_index];
-    bool was_down = gamepad->buttons[button];
-    gamepad->buttons[button] = down;
-    if (down != was_down) {
-        input_queue_event(input,
-            down ? INPUT_EVENT_GAMEPAD_BUTTON_PRESSED
-                 : INPUT_EVENT_GAMEPAD_BUTTON_RELEASED,
-            (int32_t)pad_index, (int32_t)button, 0, NULL);
-    }
-}
-
-void input_handle_gamepad_axis(InputState *input, uint32_t pad_index,
-                               GamepadAxis axis, float value) {
-    if (!input || pad_index >= 4 || (unsigned)axis >= GAMEPAD_AXIS_COUNT)
-        return;
-    GamepadState *gamepad = &input->gamepads[pad_index];
-    if (fabsf(value - gamepad->axes[axis]) > 0.02f)
-        input_queue_event(input, INPUT_EVENT_GAMEPAD_AXIS_CHANGED,
-                          (int32_t)pad_index, (int32_t)axis,
-                          (int32_t)(value * 1000.0f), NULL);
-    gamepad->axes[axis] = value;
-}
-
 uint32_t input_take_events(InputState *input, InputEvent *events,
                            uint32_t capacity) {
     if (!input || !events || capacity == 0) return 0;
@@ -269,40 +205,4 @@ int32_t input_mouse_x(InputState* input) {
 
 int32_t input_mouse_y(InputState* input) {
     return input ? input->mouse.y : 0;
-}
-
-bool input_gamepad_connected(InputState* input, uint32_t pad_index) {
-    if (!input || pad_index >= 4) return false;
-    return input->gamepads[pad_index].connected;
-}
-
-bool input_gamepad_button_held(InputState* input, uint32_t pad_index, GamepadButton btn) {
-    if (!input || pad_index >= 4 || (unsigned)btn >= GAMEPAD_BUTTON_COUNT) return false;
-    return input->gamepads[pad_index].buttons[btn];
-}
-
-bool input_gamepad_button_pressed(InputState* input, uint32_t pad_index, GamepadButton btn) {
-    if (!input || pad_index >= 4 || (unsigned)btn >= GAMEPAD_BUTTON_COUNT) return false;
-    return input->gamepads[pad_index].buttons_pressed[btn];
-}
-
-bool input_gamepad_button_released(InputState* input, uint32_t pad_index, GamepadButton btn) {
-    if (!input || pad_index >= 4 || (unsigned)btn >= GAMEPAD_BUTTON_COUNT) return false;
-    return input->gamepads[pad_index].buttons_released[btn];
-}
-
-float input_gamepad_axis(InputState* input, uint32_t pad_index, GamepadAxis axis) {
-    if (!input || pad_index >= 4 || (unsigned)axis >= GAMEPAD_AXIS_COUNT) return 0.0f;
-    return input->gamepads[pad_index].axes[axis];
-}
-
-bool input_gamepad_trigger_active(InputState* input, uint32_t pad_index, GamepadAxis trigger) {
-    if (!input || (trigger != GAMEPAD_AXIS_LT && trigger != GAMEPAD_AXIS_RT))
-        return false;
-    return input_gamepad_axis(input, pad_index, trigger) > input->deadzone_trigger;
-}
-
-float input_gamepad_trigger_value(InputState* input, uint32_t pad_index, GamepadAxis trigger) {
-    if (trigger != GAMEPAD_AXIS_LT && trigger != GAMEPAD_AXIS_RT) return 0.0f;
-    return input_gamepad_axis(input, pad_index, trigger);
 }

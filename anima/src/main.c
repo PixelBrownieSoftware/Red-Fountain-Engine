@@ -1124,7 +1124,7 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     /* Register stateless math builtins (sin, cos, tan, atan2, sqrt, pow). */
     math_bindings_register(ctx->game_env);
 
-    /* Register stateless input builtins (key, mouse, gamepad queries). */
+    /* Register stateless input builtins (keyboard, mouse, clipboard). */
     input_bindings_register(ctx->game_env);
     /* Headless/console compiles still need the renderer host API names
      * discoverable by the compiler; the builtins report clean errors if called

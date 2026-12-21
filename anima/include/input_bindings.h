@@ -18,9 +18,8 @@
  *   52=F1, 53=F2, 54=F3, 55=F4, 56=F5, 57=F6
  *
  * Mouse buttons: 0=LEFT, 1=MIDDLE, 2=RIGHT
- * Gamepad buttons: 0=A, 1=B, 2=X, 3=Y, 4=LB, 5=RB, 6=BACK, 7=START,
- *                  8=LTHUMB, 9=RTHUMB
- * Gamepad axes: 0=LX, 1=LY, 2=RX, 3=RY, 4=LT, 5=RT
+ * Gamepad input is intentionally not part of RedFountainEngine; it belongs
+ * to BlueFountainEngine.
  */
 
 void input_bindings_register(lisp_env *env);

@@ -380,26 +380,22 @@ interpreter-global functions.
   `(simulation-step-us)`; a duration must be an exact number of fixed steps.
 - Input includes `key-held?`, `key-pressed?`, `key-released?`,
   `mouse-button-held?`, `mouse-button-pressed?`, `mouse-button-released?`,
-  mouse position/wheel and gamepad functions. Named key/button constants are
-  defined by `(load-file "examples/lib/input.real")`. The bootstrap provides
-  `(engine-action-pressed? "menu-up")`, `"menu-down"` and `"menu-confirm"`,
-  configured in `examples/config/keybindings.real`.
+  mouse position/wheel and clipboard functions. Gamepad polling is not part of
+  RedFountainEngine; gamepad support belongs to BlueFountainEngine. Named
+  key/mouse constants are defined by `(load-file "examples/lib/input.real")`.
+  The bootstrap provides `(engine-action-pressed? "menu-up")`, `"menu-down"`
+  and `"menu-confirm"`, configured in `examples/config/keybindings.real`.
 - Input signatures include `(key-pressed? KEY-ENTER)`,
   `(mouse-button-pressed? MOUSE-LEFT)`, `(mouse-pos)` returning `(x y)`,
-  `(mouse-wheel-y)`, `(gamepad-connected? pad-index)`,
-  `(gamepad-button-pressed? pad-index button)`,
-  `(gamepad-axis pad-index axis)`,
-  `(gamepad-trigger-active? pad-index trigger)`,
-  `(gamepad-trigger-value pad-index trigger)`, `(clipboard-get-text)` and
-  `(clipboard-set-text text)`. `key-held?`, `key-repeated?`,
-  `mouse-button-held?`, `mouse-button-released?`, `mouse-x`, `mouse-y` and
-  `gamepad-button-held?`/`gamepad-button-released?` follow the same naming
-  pattern. Button, axis and trigger constants also come from the input library.
-  `(input-events)` takes no arguments and returns the ordered list of events
-  consumed since the previous call; each event is a list whose first item is
-  a string such as `"key-pressed"`, `"mouse-button-pressed"` or
-  `"window-resized"` followed by numeric or text details. Input and clipboard
-  access require the interactive backend.
+  `(mouse-wheel-y)`, `(clipboard-get-text)` and `(clipboard-set-text text)`.
+  `key-held?`, `key-repeated?`, `mouse-button-held?`,
+  `mouse-button-released?`, `mouse-x` and `mouse-y` follow the same naming
+  pattern. Key and mouse constants come from the input library. `(input-events)`
+  takes no arguments and returns the ordered list of events consumed since the
+  previous call; each event is a list whose first item is a string such as
+  `"key-pressed"`, `"mouse-button-pressed"` or `"window-resized"` followed by
+  numeric or text details. Input and clipboard access require the interactive
+  backend.
 - `(input-text-mode #t)` starts platform committed text input for the focused
   window (SDL text input or X11 XIM/UTF-8); pass `#f` on blur. `(input-text)`
   returns this frame's UTF-8 committed text and `(key-repeated? code)` reports

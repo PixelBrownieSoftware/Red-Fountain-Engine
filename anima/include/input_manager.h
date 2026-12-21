@@ -8,13 +8,10 @@
 /*
  * INPUT_MANAGER.H
  * 
- * Input abstraction layer for keyboard, mouse, gamepad.
- * Improves on ManEngine's approach:
- *  - Cleaner action binding (map raw input → game action)
- *  - Multi-controller support (up to 4 gamepads)
- *  - Dead zone & trigger handling
- *  - Configurable via YAML
- *  - SDL event queue normalized to REAL event records
+ * Platform-neutral input abstraction for keyboard and mouse.
+ * RedFountainEngine is a general REAL/UI host, not a game engine; gamepad
+ * polling lives in BlueFountainEngine. Native platform events are normalized
+ * to neutral InputEvent records.
  * 
  * Philosophy: Minimize Anima layer.
  * Raw input is captured and exposed; Arbiter (REAL) decides what to do.
@@ -46,30 +43,6 @@ typedef enum {
     BUTTON_COUNT
 } MouseButton;
 
-typedef enum {
-    GAMEPAD_BUTTON_A,
-    GAMEPAD_BUTTON_B,
-    GAMEPAD_BUTTON_X,
-    GAMEPAD_BUTTON_Y,
-    GAMEPAD_BUTTON_LB,
-    GAMEPAD_BUTTON_RB,
-    GAMEPAD_BUTTON_BACK,
-    GAMEPAD_BUTTON_START,
-    GAMEPAD_BUTTON_LTHUMB,
-    GAMEPAD_BUTTON_RTHUMB,
-    GAMEPAD_BUTTON_COUNT
-} GamepadButton;
-
-typedef enum {
-    GAMEPAD_AXIS_LX,
-    GAMEPAD_AXIS_LY,
-    GAMEPAD_AXIS_RX,
-    GAMEPAD_AXIS_RY,
-    GAMEPAD_AXIS_LT,
-    GAMEPAD_AXIS_RT,
-    GAMEPAD_AXIS_COUNT
-} GamepadAxis;
-
 typedef struct {
     int32_t x, y;
     int32_t wheel_x, wheel_y;
@@ -78,17 +51,6 @@ typedef struct {
     bool buttons_pressed[BUTTON_COUNT];
     bool buttons_released[BUTTON_COUNT];
 } MouseState;
-
-typedef struct {
-    bool buttons[GAMEPAD_BUTTON_COUNT];
-    bool buttons_previous[GAMEPAD_BUTTON_COUNT];
-    bool buttons_pressed[GAMEPAD_BUTTON_COUNT];
-    bool buttons_released[GAMEPAD_BUTTON_COUNT];
-    
-    float axes[GAMEPAD_AXIS_COUNT];  // -1.0 to 1.0
-    
-    bool connected;
-} GamepadState;
 
 #define INPUT_EVENT_CAPACITY 256
 
@@ -102,11 +64,6 @@ typedef enum {
     INPUT_EVENT_MOUSE_WHEEL,
     INPUT_EVENT_WINDOW_RESIZED,
     INPUT_EVENT_WINDOW_EXPOSED,
-    INPUT_EVENT_GAMEPAD_CONNECTED,
-    INPUT_EVENT_GAMEPAD_DISCONNECTED,
-    INPUT_EVENT_GAMEPAD_BUTTON_PRESSED,
-    INPUT_EVENT_GAMEPAD_BUTTON_RELEASED,
-    INPUT_EVENT_GAMEPAD_AXIS_CHANGED,
     INPUT_EVENT_QUIT
 } InputEventType;
 
@@ -128,13 +85,9 @@ typedef struct {
     bool text_input_overflow;
     
     MouseState mouse;
-    GamepadState gamepads[4];  // Up to 4 controllers
     InputEvent events[INPUT_EVENT_CAPACITY];
     uint32_t event_count;
     bool event_overflowed;
-    
-    float deadzone_stick;      // Threshold for analog stick (0.15 default)
-    float deadzone_trigger;    // Threshold for triggers (0.1 default)
 } InputState;
 
 /*
@@ -161,12 +114,6 @@ void input_handle_mouse_wheel(InputState *input, int32_t x, int32_t y);
 void input_handle_window_resized(InputState *input, int32_t width, int32_t height);
 void input_handle_window_exposed(InputState *input);
 void input_handle_quit(InputState *input);
-void input_handle_gamepad_connected(InputState *input, uint32_t pad_index,
-                                    bool connected);
-void input_handle_gamepad_button(InputState *input, uint32_t pad_index,
-                                 GamepadButton button, bool down);
-void input_handle_gamepad_axis(InputState *input, uint32_t pad_index,
-                               GamepadAxis axis, float value);
 /* Drain queued events consumed by REAL's (input-events). */
 uint32_t input_take_events(InputState *input, InputEvent *events,
                            uint32_t capacity);
@@ -187,19 +134,5 @@ bool input_mouse_button_released(InputState* input, MouseButton btn);
 int32_t input_mouse_x(InputState* input);
 int32_t input_mouse_y(InputState* input);
 
-/*
- * Gamepad Queries
- */
-bool input_gamepad_connected(InputState* input, uint32_t pad_index);
-bool input_gamepad_button_held(InputState* input, uint32_t pad_index, GamepadButton btn);
-bool input_gamepad_button_pressed(InputState* input, uint32_t pad_index, GamepadButton btn);
-bool input_gamepad_button_released(InputState* input, uint32_t pad_index, GamepadButton btn);
-float input_gamepad_axis(InputState* input, uint32_t pad_index, GamepadAxis axis);
-
-/*
- * Deadzone-aware helpers
- */
-bool input_gamepad_trigger_active(InputState* input, uint32_t pad_index, GamepadAxis trigger);
-float input_gamepad_trigger_value(InputState* input, uint32_t pad_index, GamepadAxis trigger);
 
 #endif // INPUT_MANAGER_H

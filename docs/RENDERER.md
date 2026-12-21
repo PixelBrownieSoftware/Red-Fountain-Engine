@@ -299,7 +299,7 @@ against rect bounds:
 ## Focus / keyboard navigation
 
 Not yet implemented. Controller-based navigation is crude; if needed, expose
-keyboard/gamepad state from `input_manager.c` as REAL builtins and let REAL
+keyboard/mouse state from `input_manager.c` as REAL builtins and let REAL
 handle focus order. This is deliberately left out — add it when you have a
 specific UI that needs it.
 
@@ -332,5 +332,4 @@ without opening a window.
 - No batched draw-call submission yet; the command buffer preserves order
 - SDL adapter rotation for filled rectangles/text is approximate; the software
   renderer has exact affine geometry
-- X11 gamepad support is not wired yet (keyboard/mouse/window input works)
 - No focus/navigation system

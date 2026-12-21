@@ -62,7 +62,7 @@ The C backend layer. Pure C, minimal dependencies (eventually just SDL3).
 anima/
 ├── include/
 │   ├── io_system.h         # File I/O, asset caching, file watching
-│   ├── input_manager.h     # Input abstraction (keyboard, mouse, gamepad)
+│   ├── input_manager.h     # Input abstraction (keyboard, mouse)
 │   ├── platform_module.h   # Module vtable registry
 │   ├── renderer_2d.h       # 2D renderer backend
 └── src/
@@ -182,15 +182,14 @@ selects the compiled adapter. `RenderDriver` attaches to the platform window.
 
 ### Input Manager (`input_manager.h/c`)
 
-**Purpose:** Platform-neutral keyboard, mouse, and gamepad state.
+**Purpose:** Platform-neutral keyboard and mouse state.
 
 **Key Features:**
-- Keyboard: 50+ common keys (A-Z, 0-9, arrows, function keys)
-- Mouse: Position, 3 buttons (left, middle, right)
-- Gamepad: Up to 4 controllers, buttons, analog sticks, triggers
+- Keyboard: common keys (A-Z, 0-9, arrows, function keys)
+- Mouse: Position, 3 buttons (left, middle, right), wheel
 - **Press/Release Detection:** Track button state changes (pressed this frame? released?)
-- **Deadzone Handling:** Automatic threshold for analog sticks and triggers
 - State management: platform drivers call `input_begin_frame()`, `input_handle_*()`, then `input_end_frame()`
+- Gamepad input is intentionally not part of RedFountainEngine; it belongs to BlueFountainEngine
 
 **Design:**
 - Stateful `InputState` tracks current and previous frame state
@@ -203,9 +202,6 @@ selects the compiled adapter. `RenderDriver` attaches to the platform window.
 platform_poll_events(ctx->platform, &input);
 if (input_key_pressed(&input, KEY_A)) {
     printf("A pressed this frame\n");
-}
-if (input_gamepad_button_held(&input, 0, GAMEPAD_BUTTON_A)) {
-    printf("Gamepad 0 A button held\n");
 }
 ```
 

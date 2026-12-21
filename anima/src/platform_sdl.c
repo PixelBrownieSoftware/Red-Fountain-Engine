@@ -11,8 +11,8 @@
  * PLATFORM_SDL.C
  *
  * Compile-time SDL3 platform backend. Owns the SDL window, event pump,
- * neutral input translation, gamepads, clipboard/text-input mode, random
- * bytes, preference paths and attached SDL RenderDevice creation.
+ * neutral keyboard/mouse input translation, clipboard/text-input mode,
+ * random bytes, preference paths and attached SDL RenderDevice creation.
  *
  * No SDL types leave this translation unit.
  */
@@ -23,8 +23,6 @@ typedef struct {
     int width;
     int height;
     char title[256];
-    SDL_Gamepad *gamepads[4];
-    SDL_JoystickID gamepad_ids[4];
 } SdlPlatformState;
 
 static void sdl_platform_shutdown(void *raw);
@@ -48,11 +46,6 @@ static bool sdl_platform_available(void *raw) {
 static void sdl_platform_shutdown(void *raw) {
     SdlPlatformState *state = raw;
     if (!state) return;
-    for (int i = 0; i < 4; i++) {
-        if (state->gamepads[i]) SDL_CloseGamepad(state->gamepads[i]);
-        state->gamepads[i] = NULL;
-        state->gamepad_ids[i] = 0;
-    }
     if (state->window) {
         SDL_DestroyWindow(state->window);
         state->window = NULL;
@@ -68,7 +61,7 @@ static bool sdl_platform_init(void *raw, int width, int height, const char *titl
     if (!state) return false;
     if (state->initialized) return true;
 
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "[PLATFORM] SDL_Init failed: %s\n", SDL_GetError());
         return false;
     }
@@ -135,51 +128,6 @@ static MouseButton sdl_mouse_to_neutral(Uint8 button) {
     return BUTTON_COUNT;
 }
 
-static const SDL_GamepadButton sdl_gamepad_buttons[GAMEPAD_BUTTON_COUNT] = {
-    SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
-    SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
-    SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
-    SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START,
-    SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
-};
-
-static const SDL_GamepadAxis sdl_gamepad_axes[GAMEPAD_AXIS_COUNT] = {
-    SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY,
-    SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY,
-    SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,
-};
-
-static void sdl_platform_poll_gamepads(SdlPlatformState *state, InputState *input) {
-    if (!state || !state->initialized) return;
-    int count = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&count);
-    for (int i = 0; i < 4; i++) {
-        SDL_JoystickID id = i < count ? ids[i] : 0;
-        if (id != state->gamepad_ids[i]) {
-            if (state->gamepads[i]) SDL_CloseGamepad(state->gamepads[i]);
-            state->gamepads[i] = id ? SDL_OpenGamepad(id) : NULL;
-            state->gamepad_ids[i] = id;
-        }
-        bool connected = state->gamepads[i] != NULL;
-        input_handle_gamepad_connected(input, (uint32_t)i, connected);
-        if (!connected) continue;
-        for (int b = 0; b < GAMEPAD_BUTTON_COUNT; b++) {
-            bool pressed = SDL_GetGamepadButton(state->gamepads[i],
-                                                sdl_gamepad_buttons[b]);
-            input_handle_gamepad_button(input, (uint32_t)i,
-                                        (GamepadButton)b, pressed);
-        }
-        for (int a = 0; a < GAMEPAD_AXIS_COUNT; a++) {
-            Sint16 value = SDL_GetGamepadAxis(state->gamepads[i],
-                                              sdl_gamepad_axes[a]);
-            input_handle_gamepad_axis(input, (uint32_t)i,
-                                      (GamepadAxis)a,
-                                      (float)value / 32767.0f);
-        }
-    }
-    SDL_free(ids);
-}
-
 static void sdl_platform_apply_event(SdlPlatformState *state, InputState *input,
                                      const SDL_Event *event) {
     (void)state;
@@ -239,7 +187,6 @@ static bool sdl_platform_poll_events(void *raw, InputState *input) {
         SDL_Event event;
         while (SDL_PollEvent(&event))
             sdl_platform_apply_event(state, input, &event);
-        sdl_platform_poll_gamepads(state, input);
     }
     return input_end_frame(input);
 }
@@ -255,7 +202,6 @@ static bool sdl_platform_wait_events(void *raw, InputState *input,
             sdl_platform_apply_event(state, input, &event);
         while (SDL_PollEvent(&event))
             sdl_platform_apply_event(state, input, &event);
-        sdl_platform_poll_gamepads(state, input);
     }
     return input_end_frame(input);
 }

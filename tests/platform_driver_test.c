@@ -20,9 +20,6 @@ static int check_neutral_input(void) {
     input_handle_text(&input, "hi");
     input_handle_mouse_move(&input, 10, 20);
     input_handle_mouse_button(&input, BUTTON_LEFT, true, 10, 20);
-    input_handle_gamepad_connected(&input, 0, true);
-    input_handle_gamepad_button(&input, 0, GAMEPAD_BUTTON_A, true);
-    input_handle_gamepad_axis(&input, 0, GAMEPAD_AXIS_LX, 0.5f);
     input_handle_window_resized(&input, 800, 600);
     CHECK(input_end_frame(&input));
 
@@ -33,23 +30,16 @@ static int check_neutral_input(void) {
     CHECK(input_mouse_x(&input) == 10 && input_mouse_y(&input) == 20);
     CHECK(input_mouse_button_held(&input, BUTTON_LEFT));
     CHECK(input_mouse_button_pressed(&input, BUTTON_LEFT));
-    CHECK(input_gamepad_connected(&input, 0));
-    CHECK(input_gamepad_button_held(&input, 0, GAMEPAD_BUTTON_A));
-    CHECK(input_gamepad_button_pressed(&input, 0, GAMEPAD_BUTTON_A));
-    CHECK(input_gamepad_axis(&input, 0, GAMEPAD_AXIS_LX) == 0.5f);
-    CHECK(input.event_count == 8);
+    CHECK(input.event_count == 5);
 
     InputEvent events[INPUT_EVENT_CAPACITY];
     uint32_t count = input_take_events(&input, events, INPUT_EVENT_CAPACITY);
-    CHECK(count == 8);
+    CHECK(count == 5);
     CHECK(events[0].type == INPUT_EVENT_KEY_PRESSED && events[0].a == KEY_A);
     CHECK(events[1].type == INPUT_EVENT_TEXT_INPUT);
     CHECK(events[2].type == INPUT_EVENT_MOUSE_MOVED);
     CHECK(events[3].type == INPUT_EVENT_MOUSE_BUTTON_PRESSED);
-    CHECK(events[4].type == INPUT_EVENT_GAMEPAD_CONNECTED);
-    CHECK(events[5].type == INPUT_EVENT_GAMEPAD_BUTTON_PRESSED);
-    CHECK(events[6].type == INPUT_EVENT_GAMEPAD_AXIS_CHANGED);
-    CHECK(events[7].type == INPUT_EVENT_WINDOW_RESIZED);
+    CHECK(events[4].type == INPUT_EVENT_WINDOW_RESIZED);
 
     input_begin_frame(&input);
     input_handle_key(&input, KEY_A, false, false);

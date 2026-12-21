@@ -218,8 +218,6 @@ move-entity
 ; Polling (from input_manager.c)
 (input-key-pressed? :space)                 ; → true/false
 (input-key-held? :w)                        ; → true/false
-(input-gamepad-axis 0 :left-stick-x)        ; → -1.0 to 1.0
-(input-gamepad-button-pressed? 0 :a)        ; → true/false
 
 ; Event subscription (future)
 (on :entity-created (lambda (e) ...))
