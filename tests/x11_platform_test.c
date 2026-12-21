@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
     CHECK(px[0] == 12 && px[1] == 34 && px[2] == 56);
     CHECK(render_device_software_pixel(device, 5, 5, px));
     CHECK(px[0] == 200 && px[1] == 100 && px[2] == 50);
-    CHECK(render_device_software_pixel(device, 21, 22, px));
+    CHECK(render_device_software_pixel(device, 25, 28, px));
     CHECK(px[0] == 255 && px[1] == 255 && px[2] == 255);
 
     CHECK(render_device_set_cursor(device, 3));

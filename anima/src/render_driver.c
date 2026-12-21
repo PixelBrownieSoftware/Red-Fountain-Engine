@@ -1,6 +1,7 @@
 #include "render_driver.h"
 #include "renderer_2d.h"
 #include "bitmap_font.h"
+#include "ui_font.h"
 #include "stb_image.h"
 #include <math.h>
 #include <stdio.h>
@@ -1098,6 +1099,22 @@ static void software_fill_local_rect(SoftwareDriverState *s,
                                      uint8_t red, uint8_t green,
                                      uint8_t blue, uint8_t alpha) {
     if (!s || width <= 0.0f || height <= 0.0f) return;
+    const RenderTransform2D *m = &s->transform;
+    if (m->a == 1.0f && m->b == 0.0f && m->c == 0.0f &&
+        m->d == 1.0f && m->e == 0.0f && m->f == 0.0f) {
+        int ix0 = (int)floorf(x);
+        int iy0 = (int)floorf(y);
+        int ix1 = (int)ceilf(x + width);
+        int iy1 = (int)ceilf(y + height);
+        if (ix0 < s->clip.x0) ix0 = s->clip.x0;
+        if (iy0 < s->clip.y0) iy0 = s->clip.y0;
+        if (ix1 > s->clip.x1) ix1 = s->clip.x1;
+        if (iy1 > s->clip.y1) iy1 = s->clip.y1;
+        for (int py = iy0; py < iy1; py++)
+            for (int px = ix0; px < ix1; px++)
+                software_put_pixel(s, px, py, red, green, blue, alpha);
+        return;
+    }
     float det = software_determinant(&s->transform);
     if (!isfinite(det) || fabsf(det) < 1e-7f) return;
     float corners_x[4] = {x, x + width, x + width, x};
@@ -1211,6 +1228,36 @@ static void software_draw_line_impl(SoftwareDriverState *s,
                               red, green, blue, alpha);
 }
 
+static uint32_t software_decode_utf8(const unsigned char **cursor) {
+    const unsigned char *p = *cursor;
+    unsigned int first = *p++;
+    if (!first) { *cursor = p; return 0; }
+    if (first < 0x80) { *cursor = p; return first; }
+    int extra = 0;
+    uint32_t code = 0;
+    if ((first & 0xE0) == 0xC0) { code = first & 0x1F; extra = 1; }
+    else if ((first & 0xF0) == 0xE0) { code = first & 0x0F; extra = 2; }
+    else if ((first & 0xF8) == 0xF0) { code = first & 0x07; extra = 3; }
+    else { *cursor = p; return '?'; }
+    for (int i = 0; i < extra; i++) {
+        if ((*p & 0xC0) != 0x80) { *cursor = p; return '?'; }
+        code = (code << 6) | (*p++ & 0x3F);
+    }
+    *cursor = p;
+    return code;
+}
+
+static const RedenUiFontGlyph *software_ui_glyph(uint32_t codepoint) {
+    if (codepoint >= REDEN_UI_FONT_FIRST_CHAR &&
+        codepoint <= REDEN_UI_FONT_LAST_CHAR)
+        return &reden_ui_font_glyphs[codepoint - REDEN_UI_FONT_FIRST_CHAR];
+    for (size_t i = 0; i < REDEN_UI_FONT_SPECIAL_COUNT; i++) {
+        if (reden_ui_font_specials[i].codepoint == codepoint)
+            return &reden_ui_font_specials[i].glyph;
+    }
+    return &reden_ui_font_glyphs['?' - REDEN_UI_FONT_FIRST_CHAR];
+}
+
 static void software_draw_text_impl(SoftwareDriverState *s, const char *text,
                                     float x, float y, float scale,
                                     uint8_t red, uint8_t green,
@@ -1218,21 +1265,30 @@ static void software_draw_text_impl(SoftwareDriverState *s, const char *text,
     if (!s || !s->pixels || !text || scale <= 0.0f ||
         !isfinite(x) || !isfinite(y) || !isfinite(scale))
         return;
-    float advance = (float)REDEN_FONT_W * scale;
-    for (size_t i = 0; text[i]; i++) {
-        unsigned char ch = (unsigned char)text[i];
-        if (ch < REDEN_FONT_FIRST_CHAR || ch > REDEN_FONT_LAST_CHAR) continue;
-        int index = (int)ch - REDEN_FONT_FIRST_CHAR;
-        for (int row = 0; row < REDEN_FONT_H; row++) {
-            unsigned char bits = reden_font_8x8[index][row];
-            for (int col = 0; col < REDEN_FONT_W; col++) {
-                if (!(bits & (0x80 >> col))) continue;
-                float gx = x + (float)i * advance + (float)col * scale;
-                float gy = y + (float)row * scale;
-                software_fill_local_rect(s, gx, gy, scale, scale,
-                                         red, green, blue, alpha);
+    const unsigned char *cursor = (const unsigned char *)text;
+    float pen_x = x;
+    while (*cursor) {
+        uint32_t codepoint = software_decode_utf8(&cursor);
+        if (!codepoint) break;
+        const RedenUiFontGlyph *glyph = software_ui_glyph(codepoint);
+        float glyph_x = pen_x + (float)glyph->x_offset * scale;
+        if (glyph->width > 0 && alpha > 0) {
+            for (int row = 0; row < REDEN_UI_FONT_LINE_HEIGHT; row++) {
+                for (int col = 0; col < glyph->width; col++) {
+                    uint8_t coverage = reden_ui_font_bitmap[
+                        glyph->offset + (uint32_t)row * glyph->width +
+                        (uint32_t)col];
+                    if (!coverage) continue;
+                    uint8_t pixel_alpha =
+                        (uint8_t)(((unsigned)coverage * alpha + 127u) / 255u);
+                    software_fill_local_rect(
+                        s, glyph_x + (float)col * scale,
+                        y + (float)row * scale, scale, scale,
+                        red, green, blue, pixel_alpha);
+                }
             }
         }
+        pen_x += (float)glyph->advance * scale;
     }
 }
 
@@ -1473,8 +1529,16 @@ static bool software_measure_text(void *raw, const char *text, float scale,
                                   float *width, float *height) {
     (void)raw;
     if (!text) return false;
-    if (width) *width = (float)REDEN_FONT_W * (float)strlen(text) * scale;
-    if (height) *height = (float)REDEN_FONT_H * scale;
+    const unsigned char *cursor = (const unsigned char *)text;
+    float measured_width = 0.0f;
+    while (*cursor) {
+        uint32_t codepoint = software_decode_utf8(&cursor);
+        if (!codepoint) break;
+        const RedenUiFontGlyph *glyph = software_ui_glyph(codepoint);
+        measured_width += (float)glyph->advance * scale;
+    }
+    if (width) *width = measured_width;
+    if (height) *height = (float)REDEN_UI_FONT_LINE_HEIGHT * scale;
     return true;
 }
 

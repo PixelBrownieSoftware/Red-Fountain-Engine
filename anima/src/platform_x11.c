@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "platform_driver.h"
 #include "input_manager.h"
+#include "stb_image.h"
 #include <dlfcn.h>
 #include <locale.h>
 #include <poll.h>
@@ -526,6 +527,50 @@ static void *x11_create_state(void) {
     return state;
 }
 
+static void x11_set_window_icon(X11PlatformState *state) {
+    if (!state || !state->display || !state->window) return;
+    const char *candidates[] = {
+        "redenfountaininteractivelogo.png",
+        "assets/redenfountaininteractivelogo.png",
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        int width = 0, height = 0, channels = 0;
+        stbi_uc *pixels = stbi_load(candidates[i], &width, &height, &channels, 4);
+        if (!pixels) continue;
+        if (width <= 0 || height <= 0 ||
+            (size_t)width * (size_t)height > 1048576u) {
+            stbi_image_free(pixels);
+            continue;
+        }
+        size_t count = 2u + (size_t)width * (size_t)height;
+        unsigned long *icon = calloc(count, sizeof(*icon));
+        if (!icon) {
+            stbi_image_free(pixels);
+            return;
+        }
+        icon[0] = (unsigned long)width;
+        icon[1] = (unsigned long)height;
+        for (size_t p = 0; p < (size_t)width * (size_t)height; p++) {
+            uint8_t red = pixels[p * 4 + 0];
+            uint8_t green = pixels[p * 4 + 1];
+            uint8_t blue = pixels[p * 4 + 2];
+            uint8_t alpha = pixels[p * 4 + 3];
+            icon[2 + p] = ((unsigned long)alpha << 24) |
+                          ((unsigned long)red << 16) |
+                          ((unsigned long)green << 8) |
+                          (unsigned long)blue;
+        }
+        stbi_image_free(pixels);
+        Atom cardinal = x11_api.XInternAtom(state->display, "CARDINAL", 0);
+        Atom icon_atom = x11_api.XInternAtom(state->display, "_NET_WM_ICON", 0);
+        x11_api.XChangeProperty(state->display, state->window, icon_atom,
+                                cardinal, 32, X11_PROP_MODE_REPLACE,
+                                (const unsigned char *)icon, (int)count);
+        free(icon);
+        return;
+    }
+}
+
 static void x11_apply_cursor(X11PlatformState *state, int shape) {
     if (!state || !state->display || !state->window) return;
     if (shape < 0 || shape >= 6) return;
@@ -639,6 +684,7 @@ static bool x11_init(void *raw, int width, int height, const char *title) {
         x11_shutdown(state);
         return false;
     }
+    x11_set_window_icon(state);
     x11_api.XStoreName(state->display, state->window,
                        title ? title : "RedFountainEngine");
     x11_api.XSelectInput(state->display, state->window,

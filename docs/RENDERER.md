@@ -33,7 +33,8 @@ shaders would add massive complexity for no benefit. Keep it in mind for later
 | `anima/src/platform_headless.c` | Headless/no-window platform backend |
 | `anima/include/render_driver.h` | Renderer-neutral command buffer, `RenderDevice`/`RenderDriver` API and adapters |
 | `anima/src/render_driver.c` | Command buffer, device dispatch, SDL3 adapter, software renderer and recording driver |
-| `anima/src/bitmap_font.c` | Shared embedded 8x8 bitmap font |
+| `anima/src/bitmap_font.c` | Shared embedded 8x8 fallback font |
+| `anima/include/ui_font.h`, `anima/src/ui_font.c` | Antialiased 16px DejaVu Sans bitmap font for the software renderer |
 | `anima/src/image_info.c` | Shared image size/pixel reader for REAL builtins |
 | `anima/src/stb_image_impl.c` | Single STB image implementation for all render backends |
 | `anima/include/renderer_2d.h` | Low-level 2D backend interface (wrapped by the SDL driver) |
@@ -105,12 +106,14 @@ changing REAL.
   cursor API, and XIM/Xutf8 text input (falling back to XLookupString when no
   input method is available).
 - The software `RenderDriver` (`render_device_create_software()`) draws into a
-  CPU RGBA8888 framebuffer (clear, rects, lines, alpha blending, embedded 8x8
-  font, textures, texture regions, palette swaps, gradient atlas, nested
-  screen-space clip stack and full affine transform stack). The X11 platform
-  installs a presenter callback that converts and sends the framebuffer with
-  `XPutImage`. The same driver is usable offscreen for pixel tests and exposes
-  `render_device_software_pixels()` / `render_device_software_pixel()`.
+  CPU RGBA8888 framebuffer (clear, rects, lines, alpha blending, antialiased
+  16px DejaVu Sans bitmap text, textures, texture regions, palette swaps,
+  gradient atlas, nested screen-space clip stack and full affine transform
+  stack). The X11 platform installs a presenter callback that converts and
+  sends the framebuffer with `XPutImage`, and sets `_NET_WM_ICON` from
+  `redenfountaininteractivelogo.png`. The same driver is usable offscreen for
+  pixel tests and exposes `render_device_software_pixels()` /
+  `render_device_software_pixel()`.
 - `tests/x11_platform_test.c` checks X11 window creation, software rendering,
   presenter execution, clip/transform pixels, clipboard, cursor, text-input
   mode, platform services and shutdown (skips cleanly if no X11 display is
@@ -265,16 +268,19 @@ All call libm — fast and correct.
 
 ## Text rendering
 
-Text is measured and drawn through the active driver. The SDL adapter uses the
-embedded bitmap font by default (or SDL3_ttf when compiled with `REDEN_HAVE_TTF`
-and a font is available); the recording driver uses deterministic 8×8 metrics.
+Text is measured and drawn through the active driver. The software renderer
+uses an antialiased 16px DejaVu Sans bitmap font (line height 19px; coverage
+from `fonts/DejaVuSans.ttf`); the SDL adapter uses SDL3_ttf when compiled with
+`REDEN_HAVE_TTF` and a font is available, otherwise an embedded 8×8 fallback;
+the recording driver uses deterministic 8×8 metrics.
 
 ```lisp
 (draw-text "Hello, World" 10 10 255 255 255 255 1.0)
 ```
 
 Arguments: `text x y r g b a scale`
-- `scale`: 1.0 = 8 pixels tall for the bitmap font, 2.0 = 16 pixels tall, etc.
+- `scale`: multiplies the active font size (software font: 16px/19px line
+  height; SDL fallback: 8px; recording driver: 8px).
 - Color: 0..255 each channel
 
 No SDL3_ttf dependency is required — if you need scalable fonts, load a font

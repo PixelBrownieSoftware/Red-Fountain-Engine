@@ -56,8 +56,10 @@ the attached platform window through the generic draw command buffer.
 
 The custom `X11` backend does not depend on SDL or Xlib development headers: it
 loads `libX11.so.6` at runtime and pairs with the built-in CPU/software
-`RenderDriver` (RGBA framebuffer, embedded bitmap font, textures, text,
-gradient atlas, clip and affine-transform stacks). The `linux-x11` preset
+`RenderDriver` (RGBA framebuffer, antialiased DejaVu Sans bitmap font,
+textures, text, gradient atlas, clip and affine-transform stacks). The
+`linux-x11` window uses the Red Fountain logo as its X11 `_NET_WM_ICON`. The
+`linux-x11` preset
 builds and tests this stack. X11 clipboard selection, cursor shapes and
 UTF-8/XIM text input are supported; ordinary windowing, keyboard/mouse input
 and rendering work.

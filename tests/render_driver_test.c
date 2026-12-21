@@ -45,7 +45,7 @@ static int check_software(void) {
     float measured_w = 0, measured_h = 0;
     CHECK(render_device_measure_text(device, "AB", 2.0f,
                                      &measured_w, &measured_h));
-    CHECK(measured_w == 32.0f && measured_h == 16.0f);
+    CHECK(measured_w == 44.0f && measured_h == 38.0f);
 
     CHECK(render_device_begin_frame(device));
     CHECK(render_device_clear(device, 10, 20, 30, 255));
@@ -81,7 +81,7 @@ static int check_software(void) {
     CHECK(px[0] == 10 && px[1] == 20 && px[2] == 30);
     CHECK(render_device_software_pixel(device, 25, 20, px));
     CHECK(px[0] == 1 && px[1] == 2 && px[2] == 3);
-    CHECK(render_device_software_pixel(device, 41, 42, px));
+    CHECK(render_device_software_pixel(device, 44, 51, px));
     CHECK(px[0] == 255 && px[1] == 255 && px[2] == 255);
     CHECK(render_device_software_pixel(device, 40, 40, px));
     CHECK(px[0] == 10 && px[1] == 20 && px[2] == 30);
