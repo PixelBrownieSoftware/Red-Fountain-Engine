@@ -58,6 +58,15 @@
       }
     },
     {
+      "name": "linux-riscv64",
+      "displayName": "Linux RISC-V 64 (headless + QEMU)",
+      "inherits": "linux-headless-release",
+      "binaryDir": "${sourceDir}/build/linux-riscv64",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/linux-riscv64.cmake"
+      }
+    },
+    {
       "name": "macos-debug",
       "displayName": "macOS Debug",
       "generator": "Unix Makefiles",
@@ -139,6 +148,10 @@
       "configurePreset": "linux-x11"
     },
     {
+      "name": "linux-riscv64",
+      "configurePreset": "linux-riscv64"
+    },
+    {
       "name": "macos-debug",
       "configurePreset": "macos-debug"
     },
@@ -184,6 +197,13 @@
     {
       "name": "linux-x11",
       "configurePreset": "linux-x11",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-riscv64",
+      "configurePreset": "linux-riscv64",
       "output": {
         "outputOnFailure": true
       }

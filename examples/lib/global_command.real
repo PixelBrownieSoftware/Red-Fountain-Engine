@@ -7,6 +7,7 @@
 (load-file "examples/lib/text-ui.real")
 (load-file "examples/config/projects.real")
 (load-file "arbiter/real/syntax.real")
+(load-file "examples/lib/redstone_cli.real")
 
 (define-persistent engine-command-state (entity-create "engine-command"))
 (define-persistent engine-command-state-init
@@ -142,6 +143,7 @@
       (list (list "return-launcher" "Return to launcher" nil)
             (list "launch" "Launch" nil)
             (list "view-source" "View REAL files" nil)
+            (list "redstone" "Red Stone Forge" nil)
             (list "display-settings" "Display settings" nil)
             (list "project" "Project" nil)
             (list "cancel" "Cancel" nil)
@@ -157,6 +159,8 @@
             (list 0 "launch" nil)
             (list 0 "view-source" nil)
             (list 1 "@end" (list (list 0 "view-source")))
+            (list 0 "redstone" nil)
+            (list 1 "@end" (list (list 0 "redstone")))
             (list 0 "display-settings" nil)
             (list 1 "@end" (list (list 0 "display-settings")))
             (list 1 "project" (list (list 0 "launch")))
@@ -851,49 +855,59 @@
             (entity-set engine-command-state "sentence" nil)
             (engine-command-refresh-menu)
             (engine-source-viewer-open))
-          (if (equal? label "Display settings")
+          (if (equal? label "Red Stone Forge")
               (begin
                 (entity-set engine-command-state "sentence" nil)
                 (engine-command-refresh-menu)
-                (engine-display-open))
-              (if (equal? label "Close")
-          (engine-command-close)
-          (if (equal? label "Undo")
-             (begin
-             (entity-set engine-command-state "sentence"
-                         (ip-back (engine-command-words) (engine-command-rules)
-                                  (engine-command-sentence) nil))
-             (entity-set engine-command-state "selected" 0)
-             (engine-command-refresh-menu))
-          (if (equal? label "Execute")
-              (engine-command-run)
-              (let ((id (engine-command-find-id
-                          (ip-options (engine-command-words)
-                                      (engine-command-rules)
-                                      (engine-command-sentence) nil)
-                          label)))
-                (if id
-                    (begin
-                      (entity-set engine-command-state "sentence"
-                                  (ip-select (engine-command-words)
-                                             (engine-command-rules)
-                                             (engine-command-sentence) nil id))
-                      (entity-set engine-command-state "selected" 0)
-                      (engine-command-refresh-menu))
-                       (error "Engine command choice is stale"))))))))))
+                (rsc-open))
+              (if (equal? label "Display settings")
+                  (begin
+                    (entity-set engine-command-state "sentence" nil)
+                    (engine-command-refresh-menu)
+                    (engine-display-open))
+                  (if (equal? label "Close")
+                      (engine-command-close)
+                      (if (equal? label "Undo")
+                          (begin
+                            (entity-set engine-command-state "sentence"
+                              (ip-back (engine-command-words)
+                                       (engine-command-rules)
+                                       (engine-command-sentence) nil))
+                            (entity-set engine-command-state "selected" 0)
+                            (engine-command-refresh-menu))
+                          (if (equal? label "Execute")
+                              (engine-command-run)
+                              (let ((id (engine-command-find-id
+                                          (ip-options (engine-command-words)
+                                                      (engine-command-rules)
+                                                      (engine-command-sentence) nil)
+                                          label)))
+                                (if id
+                                    (begin
+                                      (entity-set engine-command-state "sentence"
+                                        (ip-select (engine-command-words)
+                                                   (engine-command-rules)
+                                                   (engine-command-sentence) nil id))
+                                      (entity-set engine-command-state "selected" 0)
+                                      (engine-command-refresh-menu))
+                                    (error "Engine command choice is stale")))))))))))
 
 ; Called before project update. #t means the overlay owns this frame's input.
 (define (engine-command-update)
   (if (entity-get engine-command-state "open")
-      (if (equal? (entity-get engine-command-state "mode") "viewer")
+      (if (equal? (entity-get engine-command-state "mode") "redstone")
           (begin
-            (engine-source-viewer-update)
+            (rsc-update)
             #t)
-          (if (equal? (entity-get engine-command-state "mode") "display")
+          (if (equal? (entity-get engine-command-state "mode") "viewer")
               (begin
-                (engine-display-update)
+                (engine-source-viewer-update)
                 #t)
-              (begin
+              (if (equal? (entity-get engine-command-state "mode") "display")
+                  (begin
+                    (engine-display-update)
+                    #t)
+                  (begin
             (if (null? (entity-get engine-command-state "menu"))
                 (engine-command-refresh-menu))
             (engine-panel-drag-update 840 590)
@@ -913,7 +927,7 @@
                         (engine-command-choose
                           (nth (entity-get engine-command-state "selected")
                                (nth 1 menu)))))
-                #t)))))
+                    #t))))))
       (if (engine-action-pressed? "command-menu")
           (begin
             (entity-set engine-command-state "open" #t)
@@ -944,11 +958,13 @@
               (engine-command-choose (nth hit (nth 1 menu)))))))
     (if (not (entity-get engine-command-state "open"))
         nil
-        (if (equal? (entity-get engine-command-state "mode") "viewer")
-            (engine-source-viewer-render)
-            (if (equal? (entity-get engine-command-state "mode") "display")
-                (engine-display-render)
-                (begin
+        (if (equal? (entity-get engine-command-state "mode") "redstone")
+            (rsc-render)
+            (if (equal? (entity-get engine-command-state "mode") "viewer")
+                (engine-source-viewer-render)
+                (if (equal? (entity-get engine-command-state "mode") "display")
+                    (engine-display-render)
+                    (begin
                   (draw-rect 0 0 (car size) (nth 1 size)
                                       5 7 11 225 1)
                   (draw-rect x y 840 590 15 18 26 255 1)
@@ -963,14 +979,16 @@
                     780 22 "left" 1 #f)
                   (ui-draw-menu (entity-get engine-command-state "menu")
                     (entity-get engine-command-state "selected")
-                    (+ x 30) (+ y 78) 780 34 1)))))))
+                    (+ x 30) (+ y 78) 780 34 1))))))))
 
 (define (engine-command-render)
   (let ((size (display-size)))
     (if (entity-get engine-command-state "open")
-        (if (equal? (entity-get engine-command-state "mode") "viewer")
-            (engine-source-viewer-render)
-            (if (equal? (entity-get engine-command-state "mode") "display")
-                (engine-display-render)
-                (engine-command-render-menu size)))
+        (if (equal? (entity-get engine-command-state "mode") "redstone")
+            (rsc-render)
+            (if (equal? (entity-get engine-command-state "mode") "viewer")
+                (engine-source-viewer-render)
+                (if (equal? (entity-get engine-command-state "mode") "display")
+                    (engine-display-render)
+                    (engine-command-render-menu size))))
         (ui-draw-label (- (car size) 150) 8 "F1 Commands" 140 22 "right" 1 #t))))

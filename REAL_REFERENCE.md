@@ -40,7 +40,10 @@ its libraries; uploading this document does not provide the runtime.
   `(id label predicate handler)` actions for launching, running discovered
   `tests/*.real` headlessly with inline pass/fail + error node/span reporting,
   and opening passive `.real` data files in the structural editor
-  (themes/links/zones/etc.). Project source files are listed in
+  (themes/links/zones/etc.). F1 opens global commands including **Red Stone
+  Forge**, an inverse-parser in-window compiler CLI for summarizing/compiling
+  REAL source files or manifest projects to x86-64 assembly/ELF and assembling
+  generated `.s` files. Project source files are listed in
   `manifest.real`; engine files use engine-root `load-file` paths, project
   data/assets use `(project-file "relative/path")`. Saves use the vessel API
   (`vessel-save`, `vessel-load`, `vessel-exists?`, `vessel-delete`,
@@ -48,8 +51,9 @@ its libraries; uploading this document does not provide the runtime.
 - REAL programs and `load-file` execute code with host permissions; they are
   not sandboxed. Inline C is retired, not an available language feature.
 - Linux desktop/headless is tested. CMake presets exist for macOS, native
-  Windows MSVC, and Emscripten WebAssembly; renderer/mobile platforms are
-  player-focused. Browser storage is temporary; browser builds preload only
+  Windows MSVC, Emscripten WebAssembly and headless RISC-V 64 (`linux-riscv64`
+  with `gcc-riscv64-linux-gnu` and `qemu-riscv64`); renderer/mobile platforms
+  are player-focused. Browser storage is temporary; browser builds preload only
   selected public engine content or one `REDEN_WEB_WORLD` at build time.
 
 ## Syntax and values
@@ -715,6 +719,17 @@ Load only what a project uses:
 - `examples/lib/bnumber.real`: bounded numbers in -1..+1 and Storytron/SWAT
   Blend helpers (`bn-clamp`, `bn-blend`, `bn-move`, `bn-sum`, `bn-diff`,
   `bn-decay`, `bn-positive`, `bn-band`).
+- `examples/lib/redstone_cli.real` provides the in-window Red Stone Forge CLI
+  used by F1 → **Red Stone Forge**. It lazily loads the rsfrg compiler modules
+  and builds an inverse-parser grammar over discovered `.real` sources,
+  manifest projects and generated `.s` files. Public helpers include
+  `(rsc-open)`, `(rsc-update)`, `(rsc-render)`, `(rsc-close)`,
+  `(rsc-menu-labels)`, `(rsc-menu-header)`, `(rsc-sentence)`, `(rsc-log)`,
+  `(rsc-status)`, `(rsc-last-output)` and `(rsc-choose-label label)`. It runs
+  summarize/compile source or project and assemble-generated-asm commands
+  in-process and writes artifacts through `engine-cache-path` to the engine
+  cache folder. Hosts must load `examples/lib/global_command.real` (or define
+  the engine command state helpers) for panel open/close integration.
 - `arbiter/real/inverse_parser.real`: constructs a command from available
   choices; this is **not** a serializer. A word is `(id label predicate)`;
   a rule is `(slot candidate-id ((earlier-slot required-id) ...))`.

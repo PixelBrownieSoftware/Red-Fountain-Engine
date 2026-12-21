@@ -188,6 +188,12 @@ endif()
 
 enable_testing()
 
+if(CMAKE_CROSSCOMPILING)
+    set(REDEN_TEST_TIMEOUT 180)
+else()
+    set(REDEN_TEST_TIMEOUT 30)
+endif()
+
 # Red Stone Forge: native REAL compiler rsfrg command-line driver.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
     set(REDSTONE_BIN "${CMAKE_BINARY_DIR}/bin/redstone")
@@ -268,7 +274,7 @@ endif()
 function(reden_add_real_test name file)
     add_test(NAME ${name} COMMAND game --headless --ticks 1 ${file})
     set_tests_properties(${name} PROPERTIES
-        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT ${REDEN_TEST_TIMEOUT})
 endfunction()
 
 add_executable(gc_profile_test tests/gc_profile_test.c)
@@ -294,33 +300,39 @@ if(REDEN_PLATFORM_BACKEND STREQUAL "X11")
     add_test(NAME X11PlatformTest COMMAND x11_platform_test)
 endif()
 
-if(TARGET SDL3::SDL3)
-    add_executable(performance_interactive_test tests/performance_interactive_test.c)
-    target_include_directories(performance_interactive_test PRIVATE anima/include arbiter/include)
-    target_link_libraries(performance_interactive_test PRIVATE anima arbiter SDL3::SDL3)
-    add_test(NAME PerformanceLogTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/performance_log_test.sh"
-        $<TARGET_FILE:game> $<TARGET_FILE:performance_interactive_test>)
-else()
-    add_test(NAME PerformanceLogTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/performance_log_test.sh"
-        $<TARGET_FILE:game>)
-endif()
-set_tests_properties(PerformanceLogTest PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+if(NOT CMAKE_CROSSCOMPILING)
+    if(TARGET SDL3::SDL3)
+        add_executable(performance_interactive_test tests/performance_interactive_test.c)
+        target_include_directories(performance_interactive_test PRIVATE anima/include arbiter/include)
+        target_link_libraries(performance_interactive_test PRIVATE anima arbiter SDL3::SDL3)
+        add_test(NAME PerformanceLogTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/performance_log_test.sh"
+            $<TARGET_FILE:game> $<TARGET_FILE:performance_interactive_test>)
+    else()
+        add_test(NAME PerformanceLogTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/performance_log_test.sh"
+            $<TARGET_FILE:game>)
+    endif()
+    set_tests_properties(PerformanceLogTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
 
-add_test(NAME ArbiterRedenCommandTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli_console_test.sh"
-    $<TARGET_FILE:game>)
-set_tests_properties(ArbiterRedenCommandTest PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+    add_test(NAME ArbiterRedenCommandTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli_console_test.sh"
+        $<TARGET_FILE:game>)
+    set_tests_properties(ArbiterRedenCommandTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+    add_test(NAME ArbiterRedenCommandMenuTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli_menu_test.sh"
+        $<TARGET_FILE:game>)
+    set_tests_properties(ArbiterRedenCommandMenuTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+endif()
 reden_add_real_test(ArbiterRedenCommandMenuLogicTest tests/cli_menu_test.real)
-set_tests_properties(ArbiterRedenCommandMenuLogicTest PROPERTIES TIMEOUT 30)
-add_test(NAME ArbiterRedenCommandMenuTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/cli_menu_test.sh"
-    $<TARGET_FILE:game>)
-set_tests_properties(ArbiterRedenCommandMenuTest PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+set_tests_properties(ArbiterRedenCommandMenuLogicTest PROPERTIES TIMEOUT ${REDEN_TEST_TIMEOUT})
 
 reden_add_real_test(CharacterEditorLogicTest character-editor/logic-test.real)
 reden_add_real_test(UIControlsGalleryTest tests/ui_controls_gallery.real)
 reden_add_real_test(HtmlUiTest tests/html_ui_test.real)
+reden_add_real_test(RedstoneCliWindowTest tests/redstone_cli_window_test.real)
+set_tests_properties(RedstoneCliWindowTest PROPERTIES
+    ENVIRONMENT "REDEN_CACHE_DIR=${CMAKE_BINARY_DIR}/test-cache-redstone"
+    TIMEOUT 600)
 reden_add_real_test(REALLanguageTest tests/real_language_test.real)
 reden_add_real_test(REALITYTest tests/reality_test.real)
 reden_add_real_test(RvasmArithmeticTest tests/rvasm_test.real)
@@ -382,12 +394,14 @@ reden_add_real_test(LauncherWorldWorkbenchTest tests/launcher_world_workbench_te
 set_tests_properties(LauncherWorldWorkbenchTest PROPERTIES
     ENVIRONMENT "REDEN_WORLDS_DIR=${CMAKE_SOURCE_DIR}/tests/fixtures;REDEN_CONFIG_DIR=${CMAKE_BINARY_DIR}/test-config-launcher"
     TIMEOUT 60)
-add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)
-set_tests_properties(RealSelfHostTest PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 1800)
-add_test(NAME RealSelfHostStage2Test COMMAND game --headless --ticks 1 tests/real_selfhost_stage2_test.real)
-set_tests_properties(RealSelfHostStage2Test PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 2400)
+if(NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)
+    set_tests_properties(RealSelfHostTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 1800)
+    add_test(NAME RealSelfHostStage2Test COMMAND game --headless --ticks 1 tests/real_selfhost_stage2_test.real)
+    set_tests_properties(RealSelfHostStage2Test PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 2400)
+endif()
 add_test(NAME VesselTest COMMAND game --headless --ticks 1 --project tests/fixtures/vessel-world tests/vessel_test.real)
 set_tests_properties(VesselTest PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30

@@ -39,7 +39,7 @@ cmake --build --preset linux-headless --parallel
 ./build/linux-headless/game --headless --ticks 1 tests/real_language_test.real
 ```
 
-Other presets: `linux-release`, `macos-debug`, `macos-release`,
+Other presets: `linux-release`, `linux-riscv64`, `macos-debug`, `macos-release`,
 `windows-msvc`, `web`. On macOS use the matching macOS presets; on Windows
 open a Developer Command Prompt and use `windows-msvc` (Visual Studio 2022,
 x64). To use locally installed SDL instead of FetchContent, set
@@ -64,6 +64,31 @@ builds and tests this stack. X11 clipboard selection, cursor shapes and
 UTF-8/XIM text input are supported; ordinary windowing, keyboard/mouse input
 and rendering work.
 
+### RISC-V 64 cross-build (headless + QEMU)
+
+Path 1 cross-compiles the portable C host/headless backend for Linux
+`riscv64`; graphical backends need a RISC-V sysroot with SDL/X11 libraries.
+Install the cross compiler and user-mode emulator (Ubuntu/Mint):
+
+```sh
+sudo apt-get update
+sudo apt-get install -y gcc-riscv64-linux-gnu qemu-user
+```
+
+Then configure, build and run the cross test suite:
+
+```sh
+cmake --preset linux-riscv64
+cmake --build --preset linux-riscv64 --parallel
+ctest --test-dir build/linux-riscv64 --output-on-failure
+```
+
+`cmake/toolchains/linux-riscv64.cmake` selects `riscv64-linux-gnu-gcc` and
+runs cross tests through `qemu-riscv64 -L /usr/riscv64-linux-gnu`. Override
+with `RISCV64_CC`, `RISCV64_QEMU` or `RISCV64_SYSROOT` when tools live in a
+non-system location. Native Red Stone Forge ELF output is still x86-64-only;
+the RISC-V backend will be a separate compiler backend target later.
+
 ## Running
 
 ```sh
@@ -77,11 +102,16 @@ and rendering work.
 ```
 
 F1 opens the global command overlay in the launcher and any project. Escape
-closes the overlay; Escape with it closed quits. Interactive projects are
-event-driven: the host polls input and file changes and calls REAL hooks; it
-does not schedule simulation ticks. Headless mode calls `update` once per
-`--ticks` (or for `--duration-us`), using deterministic `simulation-time-us`
-and `random-u32`. See `REAL_REFERENCE.md` for the REAL language and APIs.
+closes the overlay; Escape with it closed quits. The overlay includes an
+in-window **Red Stone Forge** CLI built from inverse-parser choices:
+summarize/compile a REAL source file or manifest project to x86-64 assembly or
+an ELF executable, and assemble generated `.s` files. Outputs are written to
+the engine cache folder and the panel shows the output path and log.
+Interactive projects are event-driven: the host polls input and file changes
+and calls REAL hooks; it does not schedule simulation ticks. Headless mode
+calls `update` once per `--ticks` (or for `--duration-us`), using deterministic
+`simulation-time-us` and `random-u32`. See `REAL_REFERENCE.md` for the REAL
+language and APIs.
 
 Run from the engine repository root so engine-relative `load-file` paths and
 `fonts/DejaVuSans.ttf` resolve.
@@ -305,6 +335,12 @@ normal builds, or run `--target redstone-test` to verify the CLI. The target
 requires Linux x86-64; other platforms currently skip it. The legacy
 `tests/rsfrg_stage1_program.real` bootstrap entry now uses the same canonical
 `compiler/redstoneforge/redstone.real` program.
+
+Inside the graphical window, F1 → **Red Stone Forge** opens an inverse-parser
+CLI for the same compiler without a terminal. Choose words such as `Compile` /
+`Source` / `Assembly (.s)` (or `Project`, `Summarize`, `Assemble`) and confirm
+to run the REAL compiler in-process; the panel shows generated output paths
+and a log, with Backspace/F5/F6/Up/Down/Enter and mouse selection support.
 
 ### Stable dispatch/global cells
 
@@ -632,7 +668,8 @@ and `themes.real`. See `interactive-fiction/README.md`.
 
 ## Platform notes and accessibility
 
-- **Linux:** primary tested desktop/headless platform.
+- **Linux:** primary tested desktop/headless platform; headless
+  `linux-riscv64` is cross-built and tested under QEMU user-mode emulation.
 - **macOS:** CMake presets and file-time support are present; CI/verification
   on a Mac is planned and should be reported as untested until exercised.
 - **Windows:** native MSVC preset is provided with portable platform helpers;

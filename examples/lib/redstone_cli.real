@@ -1,0 +1,994 @@
+; examples/lib/redstone_cli.real
+; In-window Red Stone Forge CLI driven by the inverse parser.
+;
+; The panel lets a user assemble valid Red Stone Forge commands from the
+; available next words (summarize/compile source or project, assemble generated
+; assembly), then runs the REAL compiler in-process and writes output to the
+; engine cache folder.  Hosts render the panel and route keyboard/mouse input
+; through rsc-open/rsc-update/rsc-render; global_command.real uses it for the
+; F1 "Red Stone Forge" entry.
+
+(load-file "arbiter/real/ui.real")
+(load-file "examples/lib/text-ui.real")
+(load-file "arbiter/real/inverse_parser.real")
+
+(define rsc-version "0.1.0")
+(define rsc-menu-rows 12)
+(define rsc-panel-width 1020)
+(define rsc-panel-height 640)
+(define rsc-max-log-lines 24)
+
+(define-persistent redstone-cli-state (entity-create "redstone-cli"))
+(define-persistent redstone-cli-state-init
+  (begin
+    (entity-set redstone-cli-state "compiler-loaded" #f)
+    (entity-set redstone-cli-state "compiler-error" "")
+    (entity-set redstone-cli-state "sources" nil)
+    (entity-set redstone-cli-state "projects" nil)
+    (entity-set redstone-cli-state "asm-files" nil)
+    (entity-set redstone-cli-state "words" nil)
+    (entity-set redstone-cli-state "rules" nil)
+    (entity-set redstone-cli-state "sentence" nil)
+    (entity-set redstone-cli-state "menu-ids" nil)
+    (entity-set redstone-cli-state "menu-labels" nil)
+    (entity-set redstone-cli-state "menu-header" "Command:")
+    (entity-set redstone-cli-state "selected" 0)
+    (entity-set redstone-cli-state "page-start" 0)
+    (entity-set redstone-cli-state "log" nil)
+    (entity-set redstone-cli-state "status" "Choose words to build a Red Stone Forge command")
+    (entity-set redstone-cli-state "last-output" "")
+    (entity-set redstone-cli-state "cache-dir" "")
+    (entity-set redstone-cli-state "panel-x" 130)
+    (entity-set redstone-cli-state "panel-y" 40)
+    (entity-set redstone-cli-state "panel-dragging" #f)
+    (entity-set redstone-cli-state "drag-offset-x" 0)
+    (entity-set redstone-cli-state "drag-offset-y" 0)
+    #t))
+
+; --------------------------------------------------------------- string/path
+
+(define (rsc-path-last-separator text index)
+  (if (< index 0)
+      -1
+      (let ((code (string-byte-code text index)))
+        (if (or (= code 47) (= code 92))
+            index
+            (rsc-path-last-separator text (- index 1))))))
+
+(define (rsc-dirname path)
+  (let ((slash (rsc-path-last-separator path (- (string-byte-length path) 1))))
+    (if (< slash 0)
+        "."
+        (if (= slash 0)
+            "/"
+            (string-byte-take path slash)))))
+
+(define (rsc-basename path)
+  (let ((slash (rsc-path-last-separator path (- (string-byte-length path) 1))))
+    (if (< slash 0)
+        path
+        (string-byte-drop path (+ slash 1)))))
+
+(define (rsc-join-path dir name)
+  (if (= (string-byte-length dir) 0)
+      name
+      (let ((last (string-byte-code dir (- (string-byte-length dir) 1))))
+        (if (or (= last 47) (= last 92))
+            (string-append dir name)
+            (string-append dir "/" name)))))
+
+(define (rsc-ends-with? text suffix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length suffix)))
+    (and (>= n m)
+         (equal? (string-byte-drop text (- n m)) suffix))))
+
+(define (rsc-strip-suffix text suffix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length suffix)))
+    (if (and (>= n m)
+             (equal? (string-byte-drop text (- n m)) suffix))
+        (string-byte-take text (- n m))
+        text)))
+
+(define (rsc-string-less? a b)
+  (rsc-string-less-loop a b 0 (string-byte-length a) (string-byte-length b)))
+
+(define (rsc-string-less-loop a b index na nb)
+  (cond
+    ((and (>= index na) (>= index nb)) #f)
+    ((>= index na) #t)
+    ((>= index nb) #f)
+    (else
+      (let ((ca (string-byte-code a index))
+            (cb (string-byte-code b index)))
+        (if (= ca cb)
+            (rsc-string-less-loop a b (+ index 1) na nb)
+            (< ca cb))))))
+
+(define (rsc-insert-string value items)
+  (cond
+    ((null? items) (list value))
+    ((rsc-string-less? value (car items)) (cons value items))
+    (else (cons (car items) (rsc-insert-string value (cdr items))))))
+
+(define (rsc-sort-strings-loop items acc)
+  (if (null? items)
+      acc
+      (rsc-sort-strings-loop (cdr items)
+        (rsc-insert-string (car items) acc))))
+
+(define (rsc-sort-strings items)
+  (rsc-sort-strings-loop items nil))
+
+(define (rsc-safe-name text)
+  (rsc-safe-name-loop text 0 (string-byte-length text) ""))
+
+(define (rsc-safe-name-loop text index length acc)
+  (if (>= index length)
+      acc
+      (let* ((code (string-byte-code text index))
+             (keep (or (and (>= code 48) (<= code 57))
+                       (and (>= code 65) (<= code 90))
+                       (and (>= code 97) (<= code 122))
+                       (= code 45) (= code 46) (= code 95)))
+             (ch (if keep (string-byte-slice text index (+ index 1)) "_")))
+        (rsc-safe-name-loop text (+ index 1) length (string-append acc ch)))))
+
+(define (rsc-truncate text limit)
+  (if (> (string-char-length text) limit)
+      (string-append (string-take text (- limit 1)) "…")
+      text))
+
+; ------------------------------------------------------------ host discovery
+
+(define rsc-source-directories
+  (list "arbiter" "character-editor" "compiler" "examples"
+        "interactive-fiction" "tests" "tools" "wasm"))
+
+(define (rsc-source-path directory name)
+  (if (equal? directory ".")
+      name
+      (string-append directory "/" name)))
+
+(define (rsc-source-walk-entry directory name depth)
+  (let ((path (rsc-source-path directory name)))
+    (if (file-directory? path)
+        (if (< depth 8)
+            (rsc-source-walk path (+ depth 1))
+            nil)
+        (if (rsc-ends-with? name ".real") (list path) nil))))
+
+(define (rsc-source-walk-entries directory entries depth)
+  (if (null? entries)
+      nil
+      (append (rsc-source-walk-entry directory (car entries) depth)
+              (rsc-source-walk-entries directory (cdr entries) depth))))
+
+(define (rsc-source-walk directory depth)
+  (let ((entries (dir-list directory)))
+    (if (not (pair? entries))
+        nil
+        (rsc-source-walk-entries directory entries depth))))
+
+(define (rsc-source-files-from directories)
+  (if (null? directories)
+      nil
+      (append (rsc-source-walk (car directories) 0)
+              (rsc-source-files-from (cdr directories)))))
+
+(define (rsc-source-files)
+  (let ((root-names (dir-list ".")))
+    (rsc-sort-strings
+      (append
+        (if (pair? root-names)
+            (filter (lambda (name)
+                      (and (rsc-ends-with? name ".real")
+                           (not (file-directory? name))))
+                    root-names)
+            nil)
+        (rsc-source-files-from rsc-source-directories)))))
+
+(define (rsc-config-find-dir entries)
+  (if (not (pair? entries))
+      nil
+      (let ((entry (car entries)))
+        (if (and (pair? entry) (equal? (car entry) 'worlds-dir))
+            (if (pair? (cdr entry)) (nth 1 entry) nil)
+            (rsc-config-find-dir (cdr entries))))))
+
+(define (rsc-configured-worlds-dir)
+  (let ((path (engine-user-config-path "worlds.real")))
+    (if (and (string? path) (file-exists? path))
+        (let ((data (read-data-file path)))
+          (if (pair? data) (rsc-config-find-dir data) nil))
+        nil)))
+
+(define (rsc-root-from-manifest manifest)
+  (rsc-strip-suffix manifest "/manifest.real"))
+
+(define (rsc-project-label title root)
+  (if (and (string? title) (> (string-byte-length title) 0))
+      (string-append title " · " root)
+      root))
+
+(define (rsc-project-entry-add entries entry)
+  (let ((root (rsc-root-from-manifest (nth 2 entry))))
+    (if (rsc-project-root-member? root entries)
+        entries
+        (append entries
+                (list (list root (rsc-project-label (nth 1 entry) root)))))))
+
+(define (rsc-project-root-member? root entries)
+  (if (null? entries)
+      #f
+      (if (equal? root (car (car entries)))
+          #t
+          (rsc-project-root-member? root (cdr entries)))))
+
+(define (rsc-project-entry-loop entries acc)
+  (if (null? entries)
+      acc
+      (rsc-project-entry-loop (cdr entries)
+        (rsc-project-entry-add acc (car entries)))))
+
+(define (rsc-project-entries)
+  (let* ((configured (rsc-configured-worlds-dir))
+         (env-entries (engine-world-project-entries))
+         (fixture-entries (engine-world-project-entries-in (list "tests/fixtures")))
+         (configured-entries
+           (if (and (string? configured)
+                    (> (string-byte-length configured) 0))
+               (engine-world-project-entries-in (list configured))
+               nil))
+         (all (append env-entries configured-entries fixture-entries)))
+    (rsc-project-entry-loop all nil)))
+
+(define (rsc-cache-dir)
+  (let ((cached (entity-get redstone-cli-state "cache-dir")))
+    (if (and (string? cached) (> (string-byte-length cached) 0))
+        cached
+        (let ((dir (rsc-dirname (engine-cache-path "redstone-cli:cache"))))
+          (entity-set redstone-cli-state "cache-dir" dir)
+          dir))))
+
+(define (rsc-cache-key-id key)
+  (let* ((probe (engine-cache-path key))
+         (base (rsc-basename probe)))
+    (rsc-strip-suffix base ".rvm")))
+
+(define (rsc-output-path key spec extension)
+  (let ((name (string-append "rsfrg-"
+                             (rsc-cache-key-id key)
+                             "-"
+                             (rsc-safe-name (rsc-basename spec))
+                             extension)))
+    (rsc-join-path (rsc-cache-dir) name)))
+
+(define (rsc-generated-asm-files)
+  (let ((names (dir-list (rsc-cache-dir))))
+    (if (not (pair? names))
+        nil
+        (map (lambda (name) (rsc-join-path (rsc-cache-dir) name))
+          (rsc-sort-strings
+            (filter (lambda (name) (rsc-ends-with? name ".s")) names))))))
+
+; ---------------------------------------------------------- compiler loading
+
+(define (rsc-ensure-compiler)
+  (if (entity-get redstone-cli-state "compiler-loaded")
+      #t
+      (let ((loaded
+              (try-eval
+                '(begin
+                   (engine-load-file "compiler/redstoneforge/reader.real")
+                   (engine-load-file "compiler/redstoneforge/load.real")
+                   (engine-load-file "compiler/redstoneforge/macro.real")
+                   (engine-load-file "compiler/redstoneforge/expand.real")
+                   (engine-load-file "compiler/redstoneforge/core.real")
+                   (engine-load-file "compiler/redstoneforge/resolve.real")
+                   (engine-load-file "compiler/redstoneforge/ir.real")
+                   (engine-load-file "compiler/redstoneforge/optimize.real")
+                   (engine-load-file "compiler/redstoneforge/closure.real")
+                   (engine-load-file "compiler/redstoneforge/x86_64.real")
+                   (engine-load-file "compiler/redstoneforge/elf64.real")))))
+        (if (nth 0 loaded)
+            (begin
+              (entity-set redstone-cli-state "compiler-loaded" #t)
+              (entity-set redstone-cli-state "compiler-error" "")
+              #t)
+            (let ((message (if (string? (nth 1 loaded))
+                               (nth 1 loaded)
+                               (write-to-string (nth 1 loaded)))))
+              (entity-set redstone-cli-state "compiler-error" message)
+              (entity-set redstone-cli-state "status"
+                (string-append "Could not load compiler: " message))
+              #f)))))
+
+; --------------------------------------------------------------- inverse parser
+
+(define (rsc-index-id prefix index)
+  (string-append prefix (write-to-string index)))
+
+(define (rsc-indexed-words prefix items index acc)
+  (if (null? items)
+      (reverse acc)
+      (rsc-indexed-words prefix (cdr items) (+ index 1)
+        (cons (list (rsc-index-id prefix index) (car items) nil) acc))))
+
+(define (rsc-source-words sources)
+  (rsc-indexed-words "src-" sources 0 nil))
+
+(define (rsc-project-words projects)
+  (rsc-indexed-words "proj-"
+    (map (lambda (entry) (nth 1 entry)) projects) 0 nil))
+
+(define (rsc-asm-file-words asm-files)
+  (rsc-indexed-words "asmf-"
+    (map (lambda (path) (rsc-basename path)) asm-files) 0 nil))
+
+(define (rsc-source-rules sources index acc)
+  (if (null? sources)
+      acc
+      (rsc-source-rules (cdr sources) (+ index 1)
+        (cons (list 2 (rsc-index-id "src-" index)
+                    (list (list 0 "summarize") (list 1 "source")))
+          (cons (list 2 (rsc-index-id "src-" index)
+                      (list (list 0 "compile") (list 1 "source")))
+            acc)))))
+
+(define (rsc-project-rules projects index acc)
+  (if (null? projects)
+      acc
+      (rsc-project-rules (cdr projects) (+ index 1)
+        (cons (list 2 (rsc-index-id "proj-" index)
+                    (list (list 0 "summarize") (list 1 "project")))
+          (cons (list 2 (rsc-index-id "proj-" index)
+                      (list (list 0 "compile") (list 1 "project")))
+            acc)))))
+
+(define (rsc-asm-file-rules asm-files index acc)
+  (if (null? asm-files)
+      acc
+      (rsc-asm-file-rules (cdr asm-files) (+ index 1)
+        (cons (list 2 (rsc-index-id "asmf-" index)
+                    (list (list 0 "assemble") (list 1 "file")))
+          acc))))
+
+(define (rsc-base-words)
+  (list
+    (list "summarize" "Summarize" nil)
+    (list "compile" "Compile" nil)
+    (list "assemble" "Assemble" nil)
+    (list "source" "Source" nil)
+    (list "project" "Project" nil)
+    (list "file" "File" nil)
+    (list "to" "To" nil)
+    (list "asm" "Assembly (.s)" nil)
+    (list "elf" "Executable (ELF)" nil)
+    (list "@end" "Done" nil)))
+
+(define (rsc-base-rules)
+  (list
+    (list 0 "summarize" nil)
+    (list 0 "compile" nil)
+    (list 0 "assemble" nil)
+    (list 1 "source" (list (list 0 "summarize")))
+    (list 1 "project" (list (list 0 "summarize")))
+    (list 1 "source" (list (list 0 "compile")))
+    (list 1 "project" (list (list 0 "compile")))
+    (list 1 "file" (list (list 0 "assemble")))
+    (list 3 "to" (list (list 0 "compile")))
+    (list 3 "to" (list (list 0 "assemble")))
+    (list 3 "@end" (list (list 0 "summarize")))
+    (list 4 "asm" (list (list 0 "compile") (list 3 "to")))
+    (list 4 "elf" (list (list 0 "compile") (list 3 "to")))
+    (list 4 "elf" (list (list 0 "assemble") (list 3 "to")))
+    (list 5 "@end" (list (list 0 "compile") (list 3 "to")))
+    (list 5 "@end" (list (list 0 "assemble") (list 3 "to")))))
+
+(define (rsc-refresh-grammar)
+  (let* ((sources (rsc-source-files))
+         (projects (rsc-project-entries))
+         (asm-files (rsc-generated-asm-files)))
+    (entity-set redstone-cli-state "sources" sources)
+    (entity-set redstone-cli-state "projects" projects)
+    (entity-set redstone-cli-state "asm-files" asm-files)
+    (entity-set redstone-cli-state "words"
+      (append (rsc-base-words)
+              (rsc-source-words sources)
+              (rsc-project-words projects)
+              (rsc-asm-file-words asm-files)))
+    (entity-set redstone-cli-state "rules"
+      (append (rsc-base-rules)
+              (rsc-source-rules sources 0 nil)
+              (rsc-project-rules projects 0 nil)
+              (rsc-asm-file-rules asm-files 0 nil)))
+    #t))
+
+(define (rsc-entries-map-ids entries)
+  (if (null? entries)
+      nil
+      (cons (car (car entries)) (rsc-entries-map-ids (cdr entries)))))
+
+(define (rsc-entries-map-labels entries)
+  (if (null? entries)
+      nil
+      (cons (nth 1 (car entries)) (rsc-entries-map-labels (cdr entries)))))
+
+(define (rsc-refresh-menu)
+  (let* ((words (entity-get redstone-cli-state "words"))
+         (rules (entity-get redstone-cli-state "rules"))
+         (sentence (ip-refresh words rules
+                               (entity-get redstone-cli-state "sentence") nil)))
+    (entity-set redstone-cli-state "sentence" sentence)
+    (let* ((options (ip-options words rules sentence nil))
+           (token-entries
+             (map (lambda (word) (list (car word) (nth 1 word))) options))
+           (entries
+             (append token-entries
+                     (if (ip-complete? words rules sentence nil)
+                         (list (list "@execute" "Execute"))
+                         nil)
+                     (if (null? sentence)
+                         nil
+                         (list (list "@undo" "Undo")))
+                     (list (list "@close" "Close")))))
+      (entity-set redstone-cli-state "menu-ids"
+        (rsc-entries-map-ids entries))
+      (entity-set redstone-cli-state "menu-labels"
+        (rsc-entries-map-labels entries))
+      (entity-set redstone-cli-state "menu-header"
+        (string-append "Command: " (ip-sentence-text words sentence)))
+      (let ((selected (entity-get redstone-cli-state "selected"))
+            (count (length entries)))
+        (if (>= selected count)
+            (begin
+              (entity-set redstone-cli-state "selected" 0)
+              (entity-set redstone-cli-state "page-start" 0))))
+      #t)))
+
+(define (rsc-menu-labels)
+  (entity-get redstone-cli-state "menu-labels"))
+
+(define (rsc-menu-ids)
+  (entity-get redstone-cli-state "menu-ids"))
+
+(define (rsc-menu-header)
+  (entity-get redstone-cli-state "menu-header"))
+
+(define (rsc-sentence)
+  (entity-get redstone-cli-state "sentence"))
+
+(define (rsc-log)
+  (entity-get redstone-cli-state "log"))
+
+(define (rsc-status)
+  (entity-get redstone-cli-state "status"))
+
+(define (rsc-last-output)
+  (entity-get redstone-cli-state "last-output"))
+
+(define (rsc-sources)
+  (entity-get redstone-cli-state "sources"))
+
+(define (rsc-projects)
+  (entity-get redstone-cli-state "projects"))
+
+(define (rsc-generated-files)
+  (entity-get redstone-cli-state "asm-files"))
+
+(define (rsc-visible-page-start)
+  (entity-get redstone-cli-state "page-start"))
+
+(define (rsc-set-selected index)
+  (let* ((count (length (rsc-menu-labels)))
+         (selected (ui-clamp index 0 (if (> count 0) (- count 1) 0)))
+         (start (entity-get redstone-cli-state "page-start")))
+    (entity-set redstone-cli-state "selected" selected)
+    (if (< selected start)
+        (entity-set redstone-cli-state "page-start" selected)
+        (if (>= selected (+ start rsc-menu-rows))
+            (entity-set redstone-cli-state "page-start"
+              (- selected (- rsc-menu-rows 1)))))))
+
+; --------------------------------------------------------------- execution
+
+(define (rsc-error-text result)
+  (if (string? (nth 1 result))
+      (nth 1 result)
+      (if (pair? (nth 1 result))
+          (write-to-string (nth 1 result))
+          "unknown error")))
+
+(define (rsc-pipeline-forms forms src)
+  (let ((expanded (rsfrg-expand-syntax-list-result forms src)))
+    (if (not (nth 0 expanded))
+        (list #f (string-append "EXPANDERR: " (rsc-error-text expanded)))
+        (let ((core (rsfrg-lower-syntax-list-result (nth 1 expanded) src)))
+          (if (not (nth 0 core))
+              (list #f (string-append "COREERR: " (rsc-error-text core)))
+              (let ((resolved (rsfrg-resolve-program-result (nth 1 core) src)))
+                (if (not (nth 0 resolved))
+                    (list #f (string-append "RESERR: " (rsc-error-text resolved)))
+                    (let ((anf (rsfrg-anf-lower-result (nth 1 resolved) src)))
+                      (if (not (nth 0 anf))
+                          (list #f (string-append "ANFERR: " (rsc-error-text anf)))
+                          (list #t (rsfrg-optimize (nth 1 anf))))))))))))
+
+(define (rsc-closure-for-forms forms src)
+  (let ((pipeline (rsc-pipeline-forms forms src)))
+    (if (not (nth 0 pipeline))
+        pipeline
+        (let ((closure (rsfrg-closure-convert-result (nth 1 pipeline) src)))
+          (if (not (nth 0 closure))
+              (list #f (string-append "CLOSUREERR: " (rsc-error-text closure)))
+              closure)))))
+
+(define (rsc-summarize-forms forms src)
+  (let ((pipeline (rsc-pipeline-forms forms src)))
+    (if (not (nth 0 pipeline))
+        (list #f (nth 1 pipeline) "")
+        (list #t
+              (list "OK · pipeline summary"
+                    (string-append "Forms: "
+                      (write-to-string (length (nth 1 pipeline))))
+                    (string-append "Source: " src))
+              ""))))
+
+(define (rsc-compile-forms forms src key target)
+  (let ((closure (rsc-closure-for-forms forms src)))
+    (if (not (nth 0 closure))
+        (list #f (nth 1 closure) "")
+        (if (equal? target "asm")
+            (let ((asm (rsfrg-x86-compile-program-result (nth 1 closure) src)))
+              (if (not (nth 0 asm))
+                  (list #f (string-append "X86ERR: " (rsc-error-text asm)) "")
+                  (let ((path (rsc-output-path
+                                (string-append "redstone-asm:" key) src ".s")))
+                    (if (file-write path (nth 1 asm))
+                        (list #t
+                              (list "COMPILED ASM"
+                                    (string-append "Output: " path)
+                                    (string-append "Size: "
+                                      (write-to-string
+                                        (string-byte-length (nth 1 asm)))
+                                      " bytes"))
+                              path)
+                        (list #f "WRITEERR: could not write assembly output" "")))))
+            (let ((elf (rsfrg-x86-compile-elf-result (nth 1 closure) src)))
+              (if (not (nth 0 elf))
+                  (list #f (string-append "ELFERR: " (rsc-error-text elf)) "")
+                  (let ((path (rsc-output-path
+                                (string-append "redstone-elf:" key) src ".elf")))
+                    (if (rsfrg-elf64-write-file path (nth 1 elf))
+                        (list #t
+                              (list "WROTE ELF"
+                                    (string-append "Output: " path)
+                                    (string-append "Size: "
+                                      (write-to-string (length (nth 1 elf)))
+                                      " bytes"))
+                              path)
+                        (list #f "WRITEERR: could not write ELF output" "")))))))))
+
+(define (rsc-load-source-forms path)
+  (let ((loaded (rsfrg-load-source-result path)))
+    (if (nth 0 loaded)
+        loaded
+        (list #f (rsc-error-text loaded) ""))))
+
+(define (rsc-load-project-forms spec)
+  (let ((loaded (rsfrg-load-project-result spec)))
+    (if (nth 0 loaded)
+        loaded
+        (list #f (rsc-error-text loaded) ""))))
+
+(define (rsc-summarize-source path)
+  (let ((loaded (rsc-load-source-forms path)))
+    (if (not (nth 0 loaded))
+        (list #f (nth 1 loaded) "")
+        (rsc-summarize-forms (nth 1 loaded) path))))
+
+(define (rsc-summarize-project spec)
+  (let ((loaded (rsc-load-project-forms spec)))
+    (if (not (nth 0 loaded))
+        (list #f (nth 1 loaded) "")
+        (rsc-summarize-forms (nth 1 loaded) (nth 2 loaded)))))
+
+(define (rsc-compile-source path target)
+  (let ((loaded (rsc-load-source-forms path)))
+    (if (not (nth 0 loaded))
+        (list #f (nth 1 loaded) "")
+        (rsc-compile-forms (nth 1 loaded) path
+                           (string-append "source:" path) target))))
+
+(define (rsc-compile-project spec target)
+  (let ((loaded (rsc-load-project-forms spec)))
+    (if (not (nth 0 loaded))
+        (list #f (nth 1 loaded) "")
+        (rsc-compile-forms (nth 1 loaded) (nth 2 loaded)
+                           (string-append "project:" spec) target))))
+
+(define (rsc-assemble-file asm-path)
+  (let ((text (file-read asm-path)))
+    (if (not (string? text))
+        (list #f "IOERR: could not read assembly file" "")
+        (let ((image (rsfrg-asm-assemble-result text asm-path)))
+          (if (not (nth 0 image))
+              (list #f (string-append "ASMERR: " (rsc-error-text image)) "")
+              (let ((elf (rsfrg-elf64-emit-image-result (nth 1 image))))
+                (if (not (nth 0 elf))
+                    (list #f (string-append "ELFERR: " (rsc-error-text elf)) "")
+                    (let ((path (rsc-output-path
+                                  (string-append "redstone-assemble:" asm-path)
+                                  asm-path ".elf")))
+                      (if (rsfrg-elf64-write-file path (nth 1 elf))
+                          (list #t
+                                (list "WROTE ELF"
+                                      (string-append "Output: " path)
+                                      (string-append "Size: "
+                                        (write-to-string (length (nth 1 elf)))
+                                        " bytes"))
+                                path)
+                          (list #f "WRITEERR: could not write ELF output" ""))))))))))
+
+(define (rsc-find-id-index id prefix items index)
+  (cond
+    ((null? items) nil)
+    ((equal? id (rsc-index-id prefix index)) index)
+    (else (rsc-find-id-index id prefix (cdr items) (+ index 1)))))
+
+(define (rsc-find-project-root id projects index)
+  (cond
+    ((null? projects) nil)
+    ((equal? id (rsc-index-id "proj-" index)) (car (car projects)))
+    (else (rsc-find-project-root id (cdr projects) (+ index 1)))))
+
+(define (rsc-run-sentence sentence)
+  (if (null? sentence)
+      (list #f "No command selected" "")
+      (let ((verb (car sentence)))
+        (cond
+          ((equal? verb "summarize")
+           (if (equal? (nth 1 sentence) "source")
+               (let ((index (rsc-find-id-index
+                              (nth 2 sentence) "src-"
+                              (rsc-sources) 0)))
+                 (if (null? index)
+                     (list #f "Source selection is stale" "")
+                     (rsc-summarize-source (nth index (rsc-sources)))))
+               (let ((root (rsc-find-project-root
+                             (nth 2 sentence) (rsc-projects) 0)))
+                 (if (null? root)
+                     (list #f "Project selection is stale" "")
+                     (rsc-summarize-project root)))))
+          ((equal? verb "compile")
+           (let ((target (if (equal? (nth 4 sentence) "asm") "asm" "elf")))
+             (if (equal? (nth 1 sentence) "source")
+                 (let ((index (rsc-find-id-index
+                                (nth 2 sentence) "src-"
+                                (rsc-sources) 0)))
+                   (if (null? index)
+                       (list #f "Source selection is stale" "")
+                       (rsc-compile-source (nth index (rsc-sources)) target)))
+                 (let ((root (rsc-find-project-root
+                               (nth 2 sentence) (rsc-projects) 0)))
+                   (if (null? root)
+                       (list #f "Project selection is stale" "")
+                       (rsc-compile-project root target))))))
+          ((equal? verb "assemble")
+           (let ((index (rsc-find-id-index
+                          (nth 2 sentence) "asmf-"
+                          (rsc-generated-files) 0)))
+             (if (null? index)
+                 (list #f "Assembly file selection is stale" "")
+                 (rsc-assemble-file (nth index (rsc-generated-files))))))
+          (else (list #f "Unsupported Red Stone Forge command" ""))))))
+
+(define (rsc-take-lines items count reversed)
+  (if (or (<= count 0) (null? items))
+      (reverse reversed)
+      (rsc-take-lines (cdr items) (- count 1) (cons (car items) reversed))))
+
+(define (rsc-record-lines lines)
+  (append lines
+          (rsc-take-lines (entity-get redstone-cli-state "log")
+                          rsc-max-log-lines nil)))
+
+(define (rsc-record-result result)
+  (if (nth 0 result)
+      (let ((lines (nth 1 result)))
+        (entity-set redstone-cli-state "log" (rsc-record-lines lines))
+        (entity-set redstone-cli-state "status" (car lines))
+        (if (> (string-byte-length (nth 2 result)) 0)
+            (entity-set redstone-cli-state "last-output" (nth 2 result))
+            nil)
+        #t)
+      (let ((message (nth 1 result)))
+        (entity-set redstone-cli-state "log"
+          (rsc-record-lines (list "FAILED" message)))
+        (entity-set redstone-cli-state "status" message)
+        #f)))
+
+(define (rsc-execute)
+  (if (not (entity-get redstone-cli-state "compiler-loaded"))
+      (begin
+        (rsc-record-result
+          (list #f
+                (string-append "Compiler not loaded: "
+                  (entity-get redstone-cli-state "compiler-error"))
+                ""))
+        #f)
+      (let ((sentence (rsc-sentence)))
+        (let ((ran (try-eval (list 'rsc-run-sentence (list 'quote sentence)))))
+          (if (nth 0 ran)
+              (rsc-record-result (nth 1 ran))
+              (begin
+                (rsc-record-result
+                  (list #f
+                        (string-append "Runtime error: "
+                          (if (string? (nth 1 ran))
+                              (nth 1 ran)
+                              (write-to-string (nth 1 ran))))
+                        ""))
+                #f))))))
+
+(define (rsc-undo)
+  (let ((sentence (rsc-sentence)))
+    (if (null? sentence)
+        (begin
+          (entity-set redstone-cli-state "status" "Nothing to undo")
+          #f)
+        (begin
+          (let ((words (entity-get redstone-cli-state "words"))
+                (rules (entity-get redstone-cli-state "rules")))
+            (entity-set redstone-cli-state "sentence"
+              (ip-back words rules sentence nil)))
+          (entity-set redstone-cli-state "selected" 0)
+          (entity-set redstone-cli-state "page-start" 0)
+          (rsc-refresh-menu)
+          #t))))
+
+(define (rsc-choose-index index)
+  (let* ((ids (rsc-menu-ids))
+         (count (length ids)))
+    (if (or (null? ids) (< index 0) (>= index count))
+        #f
+        (let ((id (nth index ids)))
+          (cond
+            ((equal? id "@close") (rsc-close))
+            ((equal? id "@undo") (rsc-undo))
+            ((equal? id "@execute")
+             (begin
+               (rsc-execute)
+               (entity-set redstone-cli-state "sentence" nil)
+               (entity-set redstone-cli-state "selected" 0)
+               (entity-set redstone-cli-state "page-start" 0)
+               (rsc-refresh-grammar)
+               (rsc-refresh-menu)
+               #t))
+            (else
+             (let ((words (entity-get redstone-cli-state "words"))
+                   (rules (entity-get redstone-cli-state "rules")))
+               (entity-set redstone-cli-state "sentence"
+                 (ip-select words rules (rsc-sentence) nil id))
+               (entity-set redstone-cli-state "selected" 0)
+               (entity-set redstone-cli-state "page-start" 0)
+               (rsc-refresh-menu)
+               #t)))))))
+
+(define (rsc-label-index label labels index)
+  (cond
+    ((null? labels) nil)
+    ((equal? label (car labels)) index)
+    (else (rsc-label-index label (cdr labels) (+ index 1)))))
+
+(define (rsc-choose-label label)
+  (let ((index (rsc-label-index label (rsc-menu-labels) 0)))
+    (if (null? index)
+        #f
+        (rsc-choose-index index))))
+
+; ------------------------------------------------------------------- panel
+
+(define (rsc-center-panel)
+  (let ((size (display-size)))
+    (let ((position (ui-panel-position-clamp
+                      (/ (- (car size) rsc-panel-width) 2)
+                      (/ (- (nth 1 size) rsc-panel-height) 2)
+                      rsc-panel-width rsc-panel-height
+                      (car size) (nth 1 size))))
+      (entity-set redstone-cli-state "panel-x" (car position))
+      (entity-set redstone-cli-state "panel-y" (nth 1 position))
+      (entity-set redstone-cli-state "panel-dragging" #f))))
+
+(define (rsc-drag-update)
+  (let ((size (display-size))
+        (pos (display-mouse-pos)))
+    (let ((x (entity-get redstone-cli-state "panel-x"))
+          (y (entity-get redstone-cli-state "panel-y"))
+          (mx (car pos))
+          (my (nth 1 pos)))
+      (if (and (mouse-button-pressed? MOUSE-LEFT)
+               (ui-hit? x y rsc-panel-width 44 mx my))
+          (begin
+            (entity-set redstone-cli-state "panel-dragging" #t)
+            (entity-set redstone-cli-state "drag-offset-x" (- mx x))
+            (entity-set redstone-cli-state "drag-offset-y" (- my y))))
+      (if (mouse-button-released? MOUSE-LEFT)
+          (entity-set redstone-cli-state "panel-dragging" #f))
+      (if (and (entity-get redstone-cli-state "panel-dragging")
+               (mouse-button-held? MOUSE-LEFT))
+          (let ((new-position
+                  (ui-panel-drag-position
+                    mx my
+                    (entity-get redstone-cli-state "drag-offset-x")
+                    (entity-get redstone-cli-state "drag-offset-y")
+                    rsc-panel-width rsc-panel-height
+                    (car size) (nth 1 size))))
+            (entity-set redstone-cli-state "panel-x" (car new-position))
+            (entity-set redstone-cli-state "panel-y" (nth 1 new-position)))))))
+
+(define (rsc-open)
+  (rsc-ensure-compiler)
+  (rsc-refresh-grammar)
+  (entity-set redstone-cli-state "sentence" nil)
+  (entity-set redstone-cli-state "selected" 0)
+  (entity-set redstone-cli-state "page-start" 0)
+  (if (entity-get redstone-cli-state "compiler-loaded")
+      (entity-set redstone-cli-state "status"
+        (string-append "Red Stone Forge " rsc-version " · x86-64 Linux backend ready"))
+      nil)
+  (rsc-refresh-menu)
+  (rsc-center-panel)
+  (entity-set engine-command-state "mode" "redstone")
+  (entity-set engine-command-state "focused-panel" "redstone")
+  #t)
+
+(define (rsc-close)
+  (entity-set redstone-cli-state "panel-dragging" #f)
+  (entity-set engine-command-state "mode" "commands")
+  (entity-set engine-command-state "sentence" nil)
+  (entity-set engine-command-state "selected" 0)
+  (entity-set engine-command-state "focused-panel" "commands")
+  (engine-command-refresh-menu)
+  (engine-panel-center 840 590)
+  #t)
+
+(define (rsc-menu-row-hover mx my x y)
+  (let* ((header-y (+ y 158))
+         (row (ui-floor (/ (- my header-y) 28))))
+    (if (and (>= row 0) (< row rsc-menu-rows)
+             (>= mx (+ x 24)) (< mx (+ x (- rsc-panel-width 24)))
+             (>= my header-y) (< my (+ header-y (* rsc-menu-rows 28))))
+        row
+        nil)))
+
+(define (rsc-click mx my)
+  (let ((x (entity-get redstone-cli-state "panel-x"))
+        (y (entity-get redstone-cli-state "panel-y")))
+    (let ((row (rsc-menu-row-hover mx my x y)))
+      (if (not (null? row))
+          (let* ((index (+ (rsc-visible-page-start) row))
+                 (count (length (rsc-menu-labels))))
+            (if (< index count)
+                (begin
+                  (rsc-set-selected index)
+                  (rsc-choose-index index)
+                  #t)
+                #f))
+          #f))))
+
+(define (rsc-wheel dy)
+  (if (> dy 0)
+      (rsc-set-selected (- (entity-get redstone-cli-state "selected") 3))
+      (if (< dy 0)
+          (rsc-set-selected (+ (entity-get redstone-cli-state "selected") 3))
+          nil)))
+
+(define (rsc-update)
+  (rsc-drag-update)
+  (if (or (key-pressed? KEY-ESCAPE)
+          (engine-action-pressed? "command-menu"))
+      (rsc-close)
+      (begin
+        (if (key-pressed? KEY-UP)
+            (rsc-set-selected
+              (ui-menu-move (entity-get redstone-cli-state "selected")
+                            (length (rsc-menu-labels)) "up")))
+        (if (key-pressed? KEY-DOWN)
+            (rsc-set-selected
+              (ui-menu-move (entity-get redstone-cli-state "selected")
+                            (length (rsc-menu-labels)) "down")))
+        (if (key-pressed? KEY-HOME)
+            (rsc-set-selected 0))
+        (if (key-pressed? KEY-END)
+            (rsc-set-selected (- (length (rsc-menu-labels)) 1)))
+        (if (key-pressed? KEY-BACKSPACE)
+            (rsc-undo))
+        (if (key-pressed? KEY-F5)
+            (rsc-set-selected (- (entity-get redstone-cli-state "selected") 12)))
+        (if (key-pressed? KEY-F6)
+            (rsc-set-selected (+ (entity-get redstone-cli-state "selected") 12)))
+        (let ((pos (display-mouse-pos)))
+          (rsc-wheel (mouse-wheel-y))
+          (if (mouse-button-pressed? MOUSE-LEFT)
+              (rsc-click (car pos) (nth 1 pos))
+              nil))
+        (if (key-pressed? KEY-ENTER)
+            (rsc-choose-index (entity-get redstone-cli-state "selected"))
+            nil)
+        #t)))
+
+; ------------------------------------------------------------------ drawing
+
+(define (rsc-draw-menu-rows labels start row x y selected)
+  (if (or (>= row rsc-menu-rows) (>= (+ start row) (length labels)))
+      nil
+      (let ((index (+ start row))
+            (row-y (+ y (* row 28))))
+        (if (= index selected)
+            (draw-rect x row-y (- rsc-panel-width 48) 26 55 78 112 255 1)
+            (draw-rect x row-y (- rsc-panel-width 48) 26 25 30 40 255 1))
+        (ui-draw-colored-text
+          (rsc-truncate (nth index labels) 118)
+          (+ x 12) (+ row-y 4)
+          (if (= index selected) 242 205)
+          (if (= index selected) 246 216)
+          (if (= index selected) 255 232) 255 1)
+        (rsc-draw-menu-rows labels start (+ row 1) x y selected))))
+
+(define (rsc-draw-log-lines lines row x y)
+  (if (or (null? lines) (>= row 5))
+      nil
+      (begin
+        (ui-draw-colored-text (rsc-truncate (car lines) 142)
+          x (+ y (* row 18))
+          (if (= row 0) 195 165) (if (= row 0) 215 180)
+          (if (= row 0) 235 200) 255 0.9)
+        (rsc-draw-log-lines (cdr lines) (+ row 1) x y))))
+
+(define (rsc-render)
+  (let ((size (display-size))
+        (x (entity-get redstone-cli-state "panel-x"))
+        (y (entity-get redstone-cli-state "panel-y"))
+        (labels (rsc-menu-labels))
+        (selected (entity-get redstone-cli-state "selected"))
+        (start (rsc-visible-page-start)))
+    (draw-rect 0 0 (car size) (nth 1 size) 5 7 11 225 1)
+    (draw-rect x y rsc-panel-width rsc-panel-height 18 22 32 255 1)
+    (draw-rect x y rsc-panel-width 44
+      (if (entity-get redstone-cli-state "panel-dragging") 70 74)
+      91 120 255 1)
+    (ui-draw-rich-text-runs
+      (list (list "RED STONE FORGE " 115 205 255 255)
+            (list "CLI" 245 245 250 255)
+            (list "  · inverse parser · drag this title bar" 165 176 195 255))
+      (+ x 20) (+ y 12) 1)
+    (ui-draw-colored-text
+      "Up/Down select · Enter or click chooses · Backspace undoes · F1/Esc closes"
+      (+ x 22) (+ y 56) 190 200 215 255 1)
+    (ui-draw-colored-text
+      (string-append "Red Stone Forge " rsc-version
+                     " · output folder: " (rsc-cache-dir))
+      (+ x 22) (+ y 78) 150 170 195 255 0.9)
+    (draw-rect (+ x 20) (+ y 104) (- rsc-panel-width 40) 40 26 31 41 255 1)
+    (ui-draw-colored-text (rsc-truncate (rsc-menu-header) 118)
+      (+ x 32) (+ y 114) 150 225 255 255 1.1)
+    (draw-rect (+ x 20) (+ y 154) (- rsc-panel-width 40)
+               (+ 4 (* rsc-menu-rows 28)) 26 31 41 255 1)
+    (rsc-draw-menu-rows labels start 0 (+ x 24) (+ y 160) selected)
+    (if (> (length labels) rsc-menu-rows)
+        (ui-draw-colored-text
+          (string-append "Rows " (write-to-string (+ start 1)) "-"
+                         (write-to-string
+                           (ui-clamp (+ start rsc-menu-rows) 0 (length labels)))
+                         " of " (write-to-string (length labels))
+                         " · F5/F6 or wheel pages")
+          (+ x 32) (+ y 496) 150 170 195 255 0.8)
+        nil)
+    (draw-rect (+ x 20) (+ y 504) (- rsc-panel-width 40) 120 21 26 36 255 1)
+    (ui-draw-colored-text (rsc-truncate (rsc-status) 130)
+      (+ x 32) (+ y 514) 235 225 175 255 1)
+    (rsc-draw-log-lines (rsc-log) 0 (+ x 32) (+ y 542))
+    #t))

@@ -1,0 +1,152 @@
+; Headless checks for the in-window inverse-parser Red Stone Forge CLI.
+(define (rsc-test-check condition message)
+  (if condition #t (error message)))
+
+(define (display-size) (list 1280 720))
+(define (display-mouse-pos) (list 0 0))
+(define (key-pressed? key) #f)
+(define (key-held? key) #f)
+(define (mouse-button-pressed? button) #f)
+(define (mouse-button-released? button) #f)
+(define (mouse-button-held? button) #f)
+(define (mouse-wheel-y) 0)
+(define (measure-text text scale)
+  (list (* (string-char-length text) 8 scale) (* 16 scale)))
+(define (draw-rect x y w h r g b a filled) #t)
+(define (draw-text text x y r g b a scale)
+  (if (not (string? text)) (error "draw-text received non-string text") #t))
+
+(load-file "examples/lib/global_command.real")
+
+(define (rsc-test-label-index label labels index)
+  (cond
+    ((null? labels) nil)
+    ((equal? label (car labels)) index)
+    (else (rsc-test-label-index label (cdr labels) (+ index 1)))))
+
+(define (rsc-test-choose label)
+  (rsc-test-check (rsc-choose-label label)
+    (string-append "Missing CLI choice: " label))
+  #t)
+
+(define (rsc-test-ends-with? text suffix)
+  (let ((n (string-byte-length text))
+        (m (string-byte-length suffix)))
+    (and (>= n m)
+         (equal? (string-byte-drop text (- n m)) suffix))))
+
+(define (rsc-test-log-member? item lines)
+  (cond
+    ((null? lines) #f)
+    ((equal? item (car lines)) #t)
+    (else (rsc-test-log-member? item (cdr lines)))))
+
+(define (update)
+  (rsc-test-check
+    (not (null? (rsc-test-label-index "Red Stone Forge"
+                  (nth 1 (engine-command-menu)) 0)))
+    "Red Stone Forge entry missing from F1 commands")
+  (rsc-test-check (engine-command-choose "Red Stone Forge")
+                  "choosing Red Stone Forge failed")
+  (rsc-test-check (equal? (entity-get engine-command-state "mode") "redstone")
+                  "Red Stone Forge mode did not open")
+  (rsc-test-check (rsc-test-log-member? "Summarize" (rsc-menu-labels))
+                  "Summarize choice missing")
+  (rsc-test-check (rsc-test-log-member? "Compile" (rsc-menu-labels))
+                  "Compile choice missing")
+  (rsc-test-check (rsc-test-log-member? "Assemble" (rsc-menu-labels))
+                  "Assemble choice missing")
+  (rsc-test-check (rsc-render) "Red Stone Forge panel render failed")
+  (rsc-test-check (equal? (rsc-update) #t) "Red Stone Forge panel update failed")
+
+  (define source-path
+    "tests/fixtures/redstone-parity/cases/01-core-values.real")
+  (rsc-test-check
+    (not (null? (rsc-test-label-index source-path (rsc-sources) 0)))
+    "fixture source was not discovered")
+  (rsc-test-check
+    (not (null? (rsc-projects)))
+    "no manifest projects were discovered")
+
+  ; Compile a REAL source file to assembly through inverse-parser choices.
+  (rsc-test-choose "Compile")
+  (rsc-test-choose "Source")
+  (rsc-test-choose source-path)
+  (rsc-test-choose "To")
+  (rsc-test-choose "Assembly (.s)")
+  (rsc-test-choose "Execute")
+  (define asm-path (rsc-last-output))
+  (rsc-test-check (and (string? asm-path)
+                       (rsc-test-ends-with? asm-path ".s"))
+                  "assembly output path missing")
+  (rsc-test-check (file-exists? asm-path)
+                  "assembly output file was not written")
+  (rsc-test-check (rsc-test-log-member? "COMPILED ASM" (rsc-log))
+                  "compiled assembly log missing")
+  (define asm-text (file-read asm-path))
+  (rsc-test-check
+    (and (string? asm-text)
+         (equal? (string-byte-take asm-text 22) ".intel_syntax noprefix"))
+    "assembly output is not x86-64 assembly text")
+  (rsc-test-check (null? (rsc-sentence))
+                  "sentence was not reset after execution")
+  (rsc-test-check
+    (not (null? (rsc-test-label-index
+                  (rsc-basename asm-path)
+                  (map (lambda (path) (rsc-basename path))
+                       (rsc-generated-files)) 0)))
+    "generated assembly was not added to assemble choices")
+
+  ; Compile the same source to an ELF executable.
+  (rsc-test-choose "Compile")
+  (rsc-test-choose "Source")
+  (rsc-test-choose source-path)
+  (rsc-test-choose "To")
+  (rsc-test-choose "Executable (ELF)")
+  (rsc-test-choose "Execute")
+  (define elf-path (rsc-last-output))
+  (rsc-test-check (and (string? elf-path)
+                       (rsc-test-ends-with? elf-path ".elf"))
+                  "ELF output path missing")
+  (rsc-test-check (file-exists? elf-path)
+                  "ELF output file was not written")
+  (rsc-test-check (rsc-test-log-member? "WROTE ELF" (rsc-log))
+                  "ELF compile log missing")
+
+  ; Assemble the generated .s file with the --assemble equivalent.
+  (rsc-test-choose "Assemble")
+  (rsc-test-choose "File")
+  (rsc-test-choose (rsc-basename asm-path))
+  (rsc-test-choose "To")
+  (rsc-test-choose "Executable (ELF)")
+  (rsc-test-choose "Execute")
+  (define assembled-path (rsc-last-output))
+  (rsc-test-check (and (string? assembled-path)
+                       (rsc-test-ends-with? assembled-path ".elf"))
+                  "assembled ELF output path missing")
+  (rsc-test-check (file-exists? assembled-path)
+                  "assembled ELF output was not written")
+  (rsc-test-check (not (equal? assembled-path elf-path))
+                  "assemble reused the compile ELF output path")
+
+  ; Pipeline summary uses the same inverse-parser grammar.
+  (rsc-test-choose "Summarize")
+  (rsc-test-choose "Source")
+  (rsc-test-choose source-path)
+  (rsc-test-choose "Execute")
+  (rsc-test-check (equal? (car (rsc-log)) "OK · pipeline summary")
+                  "pipeline summary did not run")
+  (rsc-test-check (equal? (rsc-status) "OK · pipeline summary")
+                  "pipeline summary status mismatch")
+
+  ; Undo removes tokens before execution.
+  (rsc-test-choose "Compile")
+  (rsc-test-choose "Source")
+  (rsc-test-choose "Undo")
+  (rsc-test-check (equal? (rsc-sentence) (list "compile"))
+                  "undo did not remove the last token")
+
+  (rsc-test-check (rsc-close) "rsc-close failed")
+  (rsc-test-check (equal? (entity-get engine-command-state "mode") "commands")
+                  "close did not return to global commands")
+  (print "REDSTONE CLI WINDOW OK"))

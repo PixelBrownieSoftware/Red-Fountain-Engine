@@ -58,6 +58,7 @@ static char pending_launch_path[2048] = "";
 static const char *engine_bootstrap_watch_files[] = {
     "examples/config/keybindings.real",
     "examples/lib/global_command.real",
+    "examples/lib/redstone_cli.real",
     "red_fountain_pull.real",
 };
 
