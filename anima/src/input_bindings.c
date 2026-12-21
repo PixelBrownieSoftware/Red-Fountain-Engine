@@ -2,20 +2,17 @@
 #include "input_manager.h"
 #include "game_context.h"
 #include "lisp.h"
+#include "platform_driver.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef REDEN_HAVE_SDL3
-#include <SDL3/SDL.h>
-#endif
-
 /*
  * INPUT_BINDINGS.C
  *
- * Stateless input builtins for REAL. C owns the SDL3 polling (input_manager.c);
- * REAL owns the action mapping. These are pure queries against InputState,
- * no backend state required.
+ * Stateless input builtins for REAL. Platform drivers translate native events
+ * into neutral InputState; REAL owns the action mapping. These are pure
+ * queries against InputState plus platform-neutral text-input/clipboard calls.
  */
 
 static InputState *input_from_env(lisp_env *env) {
@@ -91,29 +88,19 @@ static lisp_value *builtin_text_input(lisp_env *env, lisp_value *args) {
 }
 
 static lisp_value *builtin_text_input_mode(lisp_env *env, lisp_value *args) {
-    (void)env;
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_BOOL ||
         args->data.cons.cdr->type != LISP_NIL) {
         lisp_transaction_error("input-text-mode expects one boolean");
         return lisp_nil();
     }
-#ifdef REDEN_HAVE_SDL3
-    SDL_Window *window = SDL_GetKeyboardFocus();
-    if (!window) {
-        lisp_transaction_error("input-text-mode: no focused window");
-        return lisp_nil();
-    }
-    bool enabled = args->data.cons.car->data.boolean;
-    if (SDL_TextInputActive(window) != enabled &&
-        !(enabled ? SDL_StartTextInput(window) : SDL_StopTextInput(window))) {
-        lisp_transaction_error("input-text-mode: SDL could not change text input");
+    GameContext *ctx = lisp_env_host_data(env);
+    if (!ctx || !ctx->platform ||
+        !platform_set_text_input_mode(ctx->platform,
+                                      args->data.cons.car->data.boolean)) {
+        lisp_transaction_error("input-text-mode: platform text input unavailable");
         return lisp_nil();
     }
     return lisp_bool(true);
-#else
-    lisp_transaction_error("input-text-mode: SDL3 is not available");
-    return lisp_nil();
-#endif
 }
 
 /* ============================ MOUSE ============================ */
@@ -398,43 +385,38 @@ static lisp_value *builtin_gamepad_trigger_value(lisp_env *env, lisp_value *args
 /* ============================ CLIPBOARD ============================ */
 
 static lisp_value *builtin_clipboard_get_text(lisp_env *env, lisp_value *args) {
-    (void)env;
     if (args->type != LISP_NIL) {
         lisp_transaction_error("clipboard-get-text expects no arguments");
         return lisp_nil();
     }
-#ifdef REDEN_HAVE_SDL3
-    char *text = SDL_GetClipboardText();
+    GameContext *ctx = lisp_env_host_data(env);
+    if (!ctx || !ctx->platform) {
+        lisp_transaction_error("clipboard-get-text: clipboard unavailable");
+        return lisp_nil();
+    }
+    char *text = platform_clipboard_get(ctx->platform);
     if (!text) {
         lisp_transaction_error("clipboard-get-text: no clipboard text");
         return lisp_nil();
     }
     lisp_value *result = lisp_string(text);
-    SDL_free(text);
+    platform_clipboard_free(ctx->platform, text);
     return result;
-#else
-    lisp_transaction_error("clipboard-get-text: SDL3 is not available");
-    return lisp_nil();
-#endif
 }
 
 static lisp_value *builtin_clipboard_set_text(lisp_env *env, lisp_value *args) {
-    (void)env;
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
         args->data.cons.cdr->type != LISP_NIL) {
         lisp_transaction_error("clipboard-set-text expects one string");
         return lisp_nil();
     }
-#ifdef REDEN_HAVE_SDL3
-    if (!SDL_SetClipboardText(args->data.cons.car->data.string)) {
-        lisp_transaction_error("clipboard-set-text failed");
+    GameContext *ctx = lisp_env_host_data(env);
+    if (!ctx || !ctx->platform ||
+        !platform_clipboard_set(ctx->platform, args->data.cons.car->data.string)) {
+        lisp_transaction_error("clipboard-set-text: clipboard unavailable");
         return lisp_nil();
     }
     return lisp_bool(true);
-#else
-    lisp_transaction_error("clipboard-set-text: SDL3 is not available");
-    return lisp_nil();
-#endif
 }
 
 void input_bindings_register(lisp_env *env) {

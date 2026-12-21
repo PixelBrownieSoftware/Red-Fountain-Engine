@@ -21,11 +21,6 @@ typedef struct {
     int dummy; /* no backend state needed */
 } FileIOBackend;
 
-static void *fileio_create(void) {
-    FileIOBackend *b = calloc(1, sizeof(*b));
-    return b; /* may be NULL on allocation failure */
-}
-
 static void fileio_destroy(void **backend) {
     if (backend && *backend) {
         free(*backend);
@@ -33,8 +28,12 @@ static void fileio_destroy(void **backend) {
     }
 }
 
-static bool fileio_init(void *backend, struct GameContext *ctx) {
-    (void)backend; (void)ctx;
+static bool fileio_init(void **backend, struct GameContext *ctx) {
+    (void)ctx;
+    if (!backend) return false;
+    FileIOBackend *b = calloc(1, sizeof(*b));
+    if (!b) return false;
+    *backend = b;
     return true;
 }
 
@@ -61,9 +60,8 @@ static void fileio_register_bindings(void *backend, struct lisp_env *env) {
 
 static const PlatformModule fileio_module = {
     .name = "file-io",
-    .create = fileio_create,
-    .destroy = fileio_destroy,
     .init = fileio_init,
+    .destroy = fileio_destroy,
     .shutdown = fileio_shutdown,
     .register_bindings = fileio_register_bindings,
 };

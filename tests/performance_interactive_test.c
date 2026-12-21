@@ -135,7 +135,7 @@ int main(void) {
                              "(\"Aé😀\")", codepoints, 3) == 0);
     CHECK(check_utf8_errors(game->game_env) == 0);
 
-    bool activity = input_poll_update(&game->input);
+    bool activity = platform_poll_events(game->platform, &game->input);
     if (activity) game_update(game, true);
     performance_sample("ready");
 
@@ -154,7 +154,7 @@ int main(void) {
     CHECK(SDL_PushEvent(&event));
 
     uint32_t previous = game->input.event_count;
-    CHECK(input_poll_update(&game->input));
+    CHECK(platform_poll_events(game->platform, &game->input));
     performance_input(&game->input, previous);
     CHECK(game_update(game, true));
     game_render(game);

@@ -46,6 +46,14 @@ x64). To use locally installed SDL instead of FetchContent, set
 `CMAKE_PREFIX_PATH` or pass `-DSDL3_DIR=... -DSDL3_ttf_DIR=...` at configure
 time.
 
+Platform/windowing backends are pluggable at compile time:
+`REDEN_PLATFORM_BACKEND=SDL` (default) or `HEADLESS`. Only the selected
+backend is compiled; `linux-headless`/`linux-headless-release` use the headless
+backend without SDL. `REDEN_WITH_SDL=OFF` remains an alias for `HEADLESS`.
+`PlatformDriver` owns the window, event loop, neutral input translation,
+clipboard/text-input mode and platform services; `RenderDriver` renders into
+the attached platform window through the generic draw command buffer.
+
 ## Running
 
 ```sh

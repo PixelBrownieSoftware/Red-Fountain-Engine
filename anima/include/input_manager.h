@@ -144,14 +144,30 @@ void input_init(InputState* input);
 void input_shutdown(InputState* input);
 
 /*
- * Event capture and state queries
+ * Platform-neutral event capture.
+ * Platform drivers call input_begin_frame(), then platform-neutral
+ * input_handle_* helpers for each event, then input_end_frame() to derive
+ * pressed/released latches. The input manager never knows about SDL or any
+ * other windowing backend.
  */
-void input_update(InputState* input);
-/* Poll without waiting; returns true if an input/window event was queued. */
-bool input_poll_update(InputState* input);
-/* Wait up to timeout_ms for an SDL event, then drain the queue. Returns true
- * when an input/window event was queued. Non-SDL builds return false. */
-bool input_wait_update(InputState* input, uint32_t timeout_ms);
+void input_begin_frame(InputState *input);
+bool input_end_frame(InputState *input);
+void input_handle_key(InputState *input, KeyCode key, bool down, bool repeat);
+void input_handle_text(InputState *input, const char *text);
+void input_handle_mouse_move(InputState *input, int32_t x, int32_t y);
+void input_handle_mouse_button(InputState *input, MouseButton button,
+                               bool down, int32_t x, int32_t y);
+void input_handle_mouse_wheel(InputState *input, int32_t x, int32_t y);
+void input_handle_window_resized(InputState *input, int32_t width, int32_t height);
+void input_handle_window_exposed(InputState *input);
+void input_handle_quit(InputState *input);
+void input_handle_gamepad_connected(InputState *input, uint32_t pad_index,
+                                    bool connected);
+void input_handle_gamepad_button(InputState *input, uint32_t pad_index,
+                                 GamepadButton button, bool down);
+void input_handle_gamepad_axis(InputState *input, uint32_t pad_index,
+                               GamepadAxis axis, float value);
+/* Drain queued events consumed by REAL's (input-events). */
 uint32_t input_take_events(InputState *input, InputEvent *events,
                            uint32_t capacity);
 

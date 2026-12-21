@@ -22,9 +22,8 @@ changes to `main.c`.
 struct PlatformModule {
     const char *name;          /* "renderer", "file-io", ... */
 
-    void *(*create)(void);                              /* allocate backend */
-    void (*destroy)(void **backend);                    /* free backend */
-    bool (*init)(void *backend, struct GameContext *ctx); /* open device, etc. */
+    bool (*init)(void **backend, struct GameContext *ctx); /* allocate + open */
+    void (*destroy)(void **backend);                       /* free backend */
     void (*shutdown)(void *backend, struct GameContext *ctx);
     void (*register_bindings)(void *backend, struct lisp_env *env); /* REAL builtins */
     void (*frame_begin)(void *backend);                 /* optional: begin/clear */
@@ -42,8 +41,9 @@ return `false` from `init()` and are skipped by `main.c`.
 1. Load `examples/config/engine.real` as passive S-expression data
 2. Find the `(modules ...)` entry — a list of module names
 3. For each registered module whose name appears in the config list:
-   - `create()` → allocate backend
-   - `init(backend, ctx)` → initialize (reads window config from `engine-config`)
+   - `init(&backend, ctx)` → allocate and initialize (reads window config from
+     `engine-config`; the renderer module initializes the selected
+     `PlatformDriver` and asks it for an attached `RenderDevice`)
    - `register_bindings(backend, env)` → expose REAL builtins
 4. In the game loop, call each module's `frame_begin()`, then REAL `render`,
    then each module's `render()`, then each module's `frame_end()`
@@ -67,8 +67,7 @@ regardless of config.
 
 | Phase | Who calls | What happens |
 |-------|-----------|--------------|
-| create | main.c | Allocate backend state |
-| init | main.c | Open SDL device, read window config |
+| init | main.c | Allocate backend state, open platform/window, read config |
 | register_bindings | main.c | Expose `renderer-init`, `file-read`, etc. to REAL |
 | frame_begin | main.c (each frame) | Open/clear frame (renderer only) |
 | render | main.c (each frame) | Module-owned drawing after REAL `render` |

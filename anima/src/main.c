@@ -34,6 +34,7 @@
 
 /* Platform module system */
 #include "platform_module.h"
+#include "platform_driver.h"
 
 /* Math builtins (stateless — registered directly, not via PlatformModule) */
 #include "math_bindings.h"
@@ -1043,6 +1044,12 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
     }
     ctx->rng_state = seed;
     ctx->step_us = headless ? (step_us ? step_us : 16667) : 0;
+    ctx->platform = platform_create_default();
+    if (!ctx->platform) {
+        fprintf(stderr, "[GAME] Could not create platform backend\n");
+        free(ctx);
+        return NULL;
+    }
     bool no_host_runtime = headless || cli;
     
     if (!no_host_runtime) {
@@ -1145,15 +1152,14 @@ GameContext *game_create(const char *game_file_path, const char *project_manifes
             // Only load modules listed in config.
             if (!config_module_enabled(modules, mod->name)) continue;
 
-            void *backend = mod->create();
-            if (!backend) {
-                fprintf(stderr, "[GAME] Module '%s': create() failed\n", mod->name);
+            void *backend = NULL;
+            if (!mod->init(&backend, ctx)) {
+                fprintf(stderr, "[GAME] Module '%s': init() failed\n", mod->name);
+                if (backend && mod->destroy) mod->destroy(&backend);
                 continue;
             }
-
-            if (!mod->init(backend, ctx)) {
-                fprintf(stderr, "[GAME] Module '%s': init() failed\n", mod->name);
-                mod->destroy(&backend);
+            if (!backend) {
+                fprintf(stderr, "[GAME] Module '%s': init() returned no backend\n", mod->name);
                 continue;
             }
 
@@ -1226,6 +1232,7 @@ void game_destroy(GameContext *ctx) {
         io_shutdown(ctx->io);
         free(ctx->io);
     }
+    platform_destroy(&ctx->platform);
     
     free(ctx);
 }
@@ -1386,7 +1393,7 @@ static void cli_restore_stdout(int saved) {
 static void browser_frame(void *context) {
     GameContext *game = context;
     uint32_t previous_count = game->input.event_count;
-    bool activity = input_poll_update(&game->input);
+    bool activity = platform_poll_events(game->platform, &game->input);
     if (activity) performance_input(&game->input, previous_count);
     bool redraw = game_update(game, activity);
     if (redraw) {
@@ -1567,7 +1574,7 @@ int main(int argc, char *argv[]) {
         }
 
         uint32_t previous_count = game->input.event_count;
-        bool input_activity = input_wait_update(&game->input, 100);
+        bool input_activity = platform_wait_events(game->platform, &game->input, 100);
         if (input_activity) performance_input(&game->input, previous_count);
         if (game_update(game, input_activity)) redraw = true;
     }

@@ -173,7 +173,7 @@ static lisp_value *builtin_renderer_available(lisp_env *env, lisp_value *args) {
     (void)args;
     RenderDevice *device = renderer_from_env(env);
     if (device) return lisp_bool(render_device_available(device));
-    return lisp_bool(renderer_2d_available());
+    return lisp_bool(false);
 }
 
 static lisp_value *builtin_renderer_init(lisp_env *env, lisp_value *args) {

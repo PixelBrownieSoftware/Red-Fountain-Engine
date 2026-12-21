@@ -2,6 +2,7 @@
 #define GAME_CONTEXT_H
 
 #include "platform_module.h"
+#include "platform_driver.h"
 #include "input_manager.h"
 #include "io_system.h"
 #include "lisp.h"
@@ -22,6 +23,7 @@ typedef struct {
 
 typedef struct GameContext {
     IOSystem *io;
+    Platform *platform;
     InputState input;
     lisp_env *game_env;
     

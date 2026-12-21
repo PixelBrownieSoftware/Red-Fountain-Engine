@@ -30,8 +30,13 @@ typedef uint32_t Renderer2DTexture;
 Renderer2D *renderer_2d_create(void);
 void renderer_2d_destroy(Renderer2D **r);
 
-/* Initialize window + graphics context. */
+/* Initialize window + graphics context. Standalone path creates its own window. */
 bool renderer_2d_init(Renderer2D *r, int width, int height, const char *title);
+/* Initialize a renderer attached to a platform-owned native window (opaque). */
+bool renderer_2d_init_attached(Renderer2D *r, void *native_window,
+                               int width, int height, const char *title);
+/* Apply the engine window icon to a platform-owned native window (opaque). */
+void renderer_2d_set_window_icon(void *native_window);
 
 /* Shutdown graphics context + window. */
 void renderer_2d_shutdown(Renderer2D *r);

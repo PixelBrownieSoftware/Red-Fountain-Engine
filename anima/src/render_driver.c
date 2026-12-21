@@ -667,6 +667,25 @@ RenderDevice *render_device_create_sdl(void) {
     return device;
 }
 
+RenderDevice *render_device_create_sdl_attached(void *native_window,
+                                                int width, int height,
+                                                const char *title) {
+    if (!native_window) return NULL;
+    Renderer2D *renderer = renderer_2d_create();
+    if (!renderer) return NULL;
+    if (!renderer_2d_init_attached(renderer, native_window,
+                                   width, height, title)) {
+        renderer_2d_destroy(&renderer);
+        return NULL;
+    }
+    RenderDevice *device = render_device_create(&render_driver_sdl, renderer);
+    if (!device) {
+        renderer_2d_destroy(&renderer);
+        return NULL;
+    }
+    return device;
+}
+
 /* ============================ RECORDING ADAPTER ============================ */
 
 typedef struct {

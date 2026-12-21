@@ -18,10 +18,6 @@
 #include <unistd.h>
 #define VESSEL_MKDIR(path) mkdir(path, 0700)
 #endif
-#ifdef REDEN_HAVE_SDL3
-#include <SDL3/SDL.h>
-#endif
-
 #define VESSEL_PATH_MAX 2048
 #define VESSEL_MAX_FILE (16u * 1024u * 1024u)
 #define VESSEL_HEADER_MAX 256u
@@ -98,16 +94,10 @@ static bool path_is_dir(const char *path) {
 #endif
 }
 
-static void fill_random(uint8_t *out, size_t count) {
-#ifdef REDEN_HAVE_SDL3
-    size_t offset = 0;
-    while (offset < count) {
-        uint32_t bits = SDL_rand_bits();
-        for (int i = 0; i < 4 && offset < count; i++) {
-            out[offset++] = (uint8_t)(bits >> (i * 8));
-        }
-    }
-#else
+static void fill_random(const GameContext *ctx, uint8_t *out, size_t count) {
+    if (ctx && ctx->platform &&
+        platform_random_bytes(ctx->platform, out, count))
+        return;
     FILE *random_file = fopen("/dev/urandom", "rb");
     size_t offset = 0;
     if (random_file) {
@@ -121,7 +111,6 @@ static void fill_random(uint8_t *out, size_t count) {
             out[offset] = (uint8_t)(seed >> 16);
         }
     }
-#endif
 }
 
 static void derive_key(const char *project_id, const uint8_t salt[16],
@@ -145,21 +134,17 @@ static bool vessel_directory(const GameContext *ctx, const char *project_id,
                              bool create, char *out, size_t out_size) {
     const char *override = getenv("REDEN_SAVE_DIR");
     char base[VESSEL_PATH_MAX];
-#ifdef REDEN_HAVE_SDL3
     if (!override || !*override) {
-        char *pref = SDL_GetPrefPath("RedFountainVessels", project_id);
-        if (!pref) {
-            fprintf(stderr, "[VESSEL] Could not determine save directory: %s\n",
-                    SDL_GetError());
-            return false;
+        char pref[VESSEL_PATH_MAX];
+        if (ctx && ctx->platform &&
+            platform_pref_path(ctx->platform, "RedFountainVessels", project_id,
+                               pref, sizeof(pref))) {
+            int written = snprintf(out, out_size, "%s", pref);
+            if (written <= 0 || (size_t)written >= out_size) return false;
+            if (create) return ensure_directory(out);
+            return true;
         }
-        int written = snprintf(out, out_size, "%s", pref);
-        SDL_free(pref);
-        if (written <= 0 || (size_t)written >= out_size) return false;
-        if (create) return ensure_directory(out);
-        return true;
     }
-#endif
     if (override && *override) {
         snprintf(base, sizeof(base), "%s", override);
     } else {
@@ -229,8 +214,8 @@ static bool vessel_save_file(const GameContext *ctx, const char *slot,
     memcpy(header + h, ctx->project_id, project_len); h += project_len;
     uint8_t salt[16];
     uint8_t nonce[24];
-    fill_random(salt, sizeof(salt));
-    fill_random(nonce, sizeof(nonce));
+    fill_random(ctx, salt, sizeof(salt));
+    fill_random(ctx, nonce, sizeof(nonce));
     memcpy(header + h, salt, sizeof(salt)); h += sizeof(salt);
     memcpy(header + h, nonce, sizeof(nonce)); h += sizeof(nonce);
     put_u32(header + h, (uint32_t)plain_len); h += 4;

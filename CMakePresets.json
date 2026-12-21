@@ -35,6 +35,7 @@
       "inherits": "linux-debug",
       "binaryDir": "${sourceDir}/build/linux-headless",
       "cacheVariables": {
+        "REDEN_PLATFORM_BACKEND": "HEADLESS",
         "REDEN_WITH_SDL": "OFF"
       }
     },

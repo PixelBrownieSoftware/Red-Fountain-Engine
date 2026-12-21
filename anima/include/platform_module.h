@@ -23,16 +23,12 @@ typedef struct PlatformModule PlatformModule;
 struct PlatformModule {
     const char *name;          /* e.g. "renderer", "file-io" */
 
-    /* Allocate backend state. Returns NULL if the module cannot be created
-     * (e.g. SDL3 not compiled in). */
-    void *(*create)(void);
+    /* Allocate/initialize backend state and store it in *backend. Return
+     * false on failure; main.c will destroy/skip the module. */
+    bool (*init)(void **backend, struct GameContext *ctx);
 
     /* Free backend state. */
     void (*destroy)(void **backend);
-
-    /* Initialize the backend (open SDL device, etc.). Return false on
-     * failure; main.c will destroy and skip the module. */
-    bool (*init)(void *backend, struct GameContext *ctx);
 
     /* Shut down the backend. */
     void (*shutdown)(void *backend, struct GameContext *ctx);

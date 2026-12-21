@@ -161,6 +161,7 @@ struct Renderer2D {
     char title[256];
 #ifdef REDEN_HAVE_SDL3
     SDL_Window *window;
+    bool owns_window;
     SDL_Renderer *renderer;
     SDL_Texture *textures[RENDERER2D_MAX_TEXTURES];
     uint32_t texture_count;
@@ -356,7 +357,8 @@ static void sdl_destroy(Renderer2D **r) {
 
 /* Load a PNG and set it as the window icon. The file is decoded here (the
  * "metal" image decode); the icon choice stays data in engine.real. */
-static void set_window_icon(Renderer2D *r) {
+static void sdl_set_window_icon(SDL_Window *window) {
+    if (!window) return;
     const char *candidates[] = {
         "redenfountaininteractivelogo.png",
         "assets/redenfountaininteractivelogo.png",
@@ -372,7 +374,7 @@ static void set_window_icon(Renderer2D *r) {
         }
         memcpy(surface->pixels, pixels, (size_t)w * (size_t)h * 4);
         stbi_image_free(pixels);
-        SDL_SetWindowIcon(r->window, surface);
+        SDL_SetWindowIcon(window, surface);
         SDL_DestroySurface(surface);
         return;
     }
@@ -382,25 +384,32 @@ static bool sdl_init(Renderer2D *r, int width, int height, const char *title) {
     if (!r) return false;
     if (r->available) return true;
 
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-        fprintf(stderr, "[RENDERER] SDL_Init failed: %s\n", SDL_GetError());
-        return false;
-    }
-
-    r->window = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE);
+    bool created_window = false;
     if (!r->window) {
-        fprintf(stderr, "[RENDERER] SDL_CreateWindow failed: %s\n", SDL_GetError());
-        SDL_Quit();
-        return false;
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            fprintf(stderr, "[RENDERER] SDL_Init failed: %s\n", SDL_GetError());
+            return false;
+        }
+        r->window = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE);
+        if (!r->window) {
+            fprintf(stderr, "[RENDERER] SDL_CreateWindow failed: %s\n", SDL_GetError());
+            SDL_Quit();
+            return false;
+        }
+        r->owns_window = true;
+        created_window = true;
+        sdl_set_window_icon(r->window);
     }
-    set_window_icon(r);
 
     r->renderer = SDL_CreateRenderer(r->window, NULL);
     if (!r->renderer) {
         fprintf(stderr, "[RENDERER] SDL_CreateRenderer failed: %s\n", SDL_GetError());
-        SDL_DestroyWindow(r->window);
-        r->window = NULL;
-        SDL_Quit();
+        if (created_window) {
+            SDL_DestroyWindow(r->window);
+            r->window = NULL;
+            r->owns_window = false;
+            SDL_Quit();
+        }
         return false;
     }
 
@@ -409,10 +418,13 @@ static bool sdl_init(Renderer2D *r, int width, int height, const char *title) {
                                            SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
         fprintf(stderr, "[RENDERER] Could not set logical size: %s\n", SDL_GetError());
         SDL_DestroyRenderer(r->renderer);
-        SDL_DestroyWindow(r->window);
         r->renderer = NULL;
-        r->window = NULL;
-        SDL_Quit();
+        if (created_window) {
+            SDL_DestroyWindow(r->window);
+            r->window = NULL;
+            r->owns_window = false;
+            SDL_Quit();
+        }
         return false;
     }
 #endif
@@ -491,14 +503,13 @@ static void sdl_shutdown(Renderer2D *r) {
         SDL_DestroyRenderer(r->renderer);
         r->renderer = NULL;
     }
-    if (r->window) {
+    if (r->owns_window && r->window) {
         SDL_DestroyWindow(r->window);
         r->window = NULL;
-    }
-    if (r->available) {
+        r->owns_window = false;
         SDL_Quit();
-        r->available = false;
     }
+    if (r->available) r->available = false;
 }
 
 static bool sdl_begin_frame(Renderer2D *r) {
@@ -1019,7 +1030,30 @@ bool renderer_2d_init(Renderer2D *r, int width, int height, const char *title) {
 #ifndef REDEN_HAVE_SDL3
     return stub_init(r, width, height, title);
 #else
+    if (!r) return false;
+    if (!r->window) r->owns_window = true;
     return sdl_init(r, width, height, title);
+#endif
+}
+
+bool renderer_2d_init_attached(Renderer2D *r, void *native_window,
+                               int width, int height, const char *title) {
+#ifndef REDEN_HAVE_SDL3
+    (void)r; (void)native_window; (void)width; (void)height; (void)title;
+    return false;
+#else
+    if (!r || !native_window) return false;
+    r->window = (SDL_Window *)native_window;
+    r->owns_window = false;
+    return sdl_init(r, width, height, title);
+#endif
+}
+
+void renderer_2d_set_window_icon(void *native_window) {
+#ifndef REDEN_HAVE_SDL3
+    (void)native_window;
+#else
+    sdl_set_window_icon((SDL_Window *)native_window);
 #endif
 }
 

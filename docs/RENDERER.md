@@ -26,6 +26,10 @@ shaders would add massive complexity for no benefit. Keep it in mind for later
 
 | File | Purpose |
 |------|---------|
+| `anima/include/platform_driver.h` | Compile-time selected window/event/input/platform `PlatformDriver` |
+| `anima/src/platform_driver.c` | Platform wrapper, compile-time backend dispatch |
+| `anima/src/platform_sdl.c` | SDL3 platform adapter: window, events, input, clipboard, services, attached renderer |
+| `anima/src/platform_headless.c` | Headless/no-window platform backend |
 | `anima/include/render_driver.h` | Renderer-neutral command buffer, `RenderDevice`/`RenderDriver` API and adapters |
 | `anima/src/render_driver.c` | Command buffer, device dispatch, SDL3 adapter and recording driver |
 | `anima/include/renderer_2d.h` | Low-level 2D backend interface (wrapped by the SDL driver) |
@@ -70,13 +74,35 @@ UI libraries do not change.
 
 ## Adapters
 
+### Compile-time platform selection
+
+CMake selects one platform backend at configure time:
+
+```sh
+cmake --preset linux-debug                                  # SDL
+cmake -S . -B build/headless -DREDEN_PLATFORM_BACKEND=HEADLESS
+```
+
+`REDEN_PLATFORM_BACKEND` accepts `SDL` (default) or `HEADLESS`. The legacy
+`REDEN_WITH_SDL=OFF` maps to `HEADLESS`. Only the selected
+`platform_sdl.c` or `platform_headless.c` adapter is compiled into Anima;
+headless builds do not include or link SDL. `PlatformDriver` owns window
+creation, event polling, neutral input translation, clipboard/text-input mode,
+random bytes and preference paths, and creates the attached `RenderDevice`.
+`RenderDriver` remains responsible for command-buffer execution and renderer
+capabilities. New window/backend systems implement `PlatformDriver` (and may
+pair with their own `RenderDriver`) without changing REAL.
+
 ### SDL3 adapter
 
-`render_device_create_sdl()` wraps `Renderer2D` with a driver whose `execute`
-maps each neutral command to the matching `renderer_2d_*` call. SDL windowing,
-textures, fonts and rendering stay inside `renderer_2d.c`; the adapter only
-converts command structs to backend calls. When SDL3 is not compiled in, the
-existing stub backend still builds and reports unavailable.
+`platform_sdl.c` creates the SDL window and calls
+`render_device_create_sdl_attached()` so the SDL `RenderDriver` renders into
+that platform-owned window. The driver's `execute` maps each neutral command to
+the matching `renderer_2d_*` call. SDL textures, fonts and rendering stay inside
+`renderer_2d.c`; `render_device_create_sdl()` remains as a standalone
+window-owning path for tests/tools, while the normal engine path attaches to
+the platform window. When SDL3 is not compiled in, the stub backend builds and
+reports unavailable.
 
 The `Renderer2D` type remains opaque. Its low-level API provides create/destroy,
 init/shutdown, frame lifecycle, clear, texture load/free/validate/size, image
@@ -252,12 +278,14 @@ backend is active.
 
 ## Headless mode
 
-`--headless` and `--cli` never initialize SDL3 or the renderer module. The
+`--headless` and `--cli` never initialize the platform or renderer module. The
 renderer builtins are still registered so compiled REAL projects resolve host
 names, but without an active renderer calls return errors/false. Headless game
 logic should keep draw calls out of `update` paths used by automated tests.
 The recording driver is available to C tests and hosts that want deterministic
-command recording without a window.
+command recording without a window. `REDEN_PLATFORM_BACKEND=HEADLESS` is a
+compile-time windowless build; `--headless`/`--cli` also work in SDL builds
+without opening a window.
 
 ## Current limitations
 

@@ -197,6 +197,10 @@ typedef struct RenderDriver {
 
 RenderDevice *render_device_create(const RenderDriver *driver, void *state);
 RenderDevice *render_device_create_sdl(void);
+/* Create an SDL-backed RenderDevice attached to a platform-owned window. */
+RenderDevice *render_device_create_sdl_attached(void *native_window,
+                                                int width, int height,
+                                                const char *title);
 RenderDevice *render_device_create_recording(int width, int height);
 void render_device_destroy(RenderDevice **device);
 

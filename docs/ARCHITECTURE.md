@@ -172,9 +172,17 @@ docs/
         (bindings ((move-forward "w") (jump "space")))))
 ```
 
+### Platform Driver (`platform_driver.h/c`)
+
+**Purpose:** Compile-time selected window, event loop, input translation and
+platform-services backend (`platform_sdl.c` or `platform_headless.c`). It owns
+the native window and supplies neutral `InputEvent`/`InputState` updates; SDL
+types stay inside `platform_sdl.c`. `REDEN_PLATFORM_BACKEND=SDL|HEADLESS`
+selects the compiled adapter. `RenderDriver` attaches to the platform window.
+
 ### Input Manager (`input_manager.h/c`)
 
-**Purpose:** Abstract keyboard, mouse, and gamepad input.
+**Purpose:** Platform-neutral keyboard, mouse, and gamepad state.
 
 **Key Features:**
 - Keyboard: 50+ common keys (A-Z, 0-9, arrows, function keys)
@@ -182,7 +190,7 @@ docs/
 - Gamepad: Up to 4 controllers, buttons, analog sticks, triggers
 - **Press/Release Detection:** Track button state changes (pressed this frame? released?)
 - **Deadzone Handling:** Automatic threshold for analog sticks and triggers
-- State management: `input_update()` each frame shifts state to detect changes
+- State management: platform drivers call `input_begin_frame()`, `input_handle_*()`, then `input_end_frame()`
 
 **Design:**
 - Stateful `InputState` tracks current and previous frame state
@@ -192,7 +200,7 @@ docs/
 
 **Example Usage (C each frame):**
 ```c
-input_update(&input);
+platform_poll_events(ctx->platform, &input);
 if (input_key_pressed(&input, KEY_A)) {
     printf("A pressed this frame\n");
 }

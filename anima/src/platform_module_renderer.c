@@ -1,5 +1,6 @@
 #include "platform_module.h"
 #include "render_driver.h"
+#include "platform_driver.h"
 #include "game_context.h"
 #include "lisp.h"
 #include "reload.h"
@@ -38,10 +39,6 @@ static int display_config_number(lisp_value *config, const char *key,
  * renderer_2d_* directly; it goes through this vtable.
  */
 
-static void *renderer_create(void) {
-    return render_device_create_sdl();
-}
-
 static void renderer_destroy(void **backend) {
     if (backend && *backend) {
         RenderDevice *device = *backend;
@@ -50,9 +47,8 @@ static void renderer_destroy(void **backend) {
     }
 }
 
-static bool renderer_init(void *backend, struct GameContext *ctx) {
-    RenderDevice *device = backend;
-    if (!device) return false;
+static bool renderer_init(void **backend, struct GameContext *ctx) {
+    if (!backend || !ctx || !ctx->platform) return false;
 
     /* Read window config from engine-config (passive S-expression data). */
     lisp_env *env = ctx->game_env;
@@ -100,7 +96,14 @@ static bool renderer_init(void *backend, struct GameContext *ctx) {
         }
     }
 
-    return render_device_init(device, width, height, title);
+    if (!platform_init(ctx->platform, width, height, title)) return false;
+    RenderDevice *device = platform_create_render_device(ctx->platform);
+    if (!device) {
+        platform_shutdown(ctx->platform);
+        return false;
+    }
+    *backend = device;
+    return true;
 }
 
 static void renderer_shutdown(void *backend, struct GameContext *ctx) {
@@ -130,9 +133,8 @@ static void renderer_frame_end(void *backend) {
 
 static const PlatformModule renderer_module = {
     .name = "renderer",
-    .create = renderer_create,
-    .destroy = renderer_destroy,
     .init = renderer_init,
+    .destroy = renderer_destroy,
     .shutdown = renderer_shutdown,
     .register_bindings = renderer_register_bindings,
     .frame_begin = renderer_frame_begin,
