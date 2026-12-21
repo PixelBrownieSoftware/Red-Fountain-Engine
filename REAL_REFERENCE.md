@@ -745,7 +745,13 @@ Load only what a project uses:
   `&rest`/`&optional`/destructuring parameters, `macroexpand`, `eval`, nested
   quasiquote, multiple values (`values`/`call-with-values`, including
   `let-values`), `define-module` with qualified exports/nested re-exports,
-  local expression-scoped macros and TCO for interpreted closure tail calls.
+  local expression-scoped macros, TCO for interpreted closure tail calls,
+  `catch`/`catch-result`/`throw`, structured `try-eval` results,
+  `load-string` with syntax/runtime source locations, `macro?`, `bindings`,
+  `special-form?`/`special-form-info`, `value-location`, dotted `read-data`
+  and a bounded recursion-limit error. Quasiquote expansion treats quoted
+  forms inside a template as data while still processing active unquotes, so
+  macro templates such as `'(begin ,@body)` expand correctly.
   The native compiler's compile-time expander (`expand.real`) also evaluates
   top-level `defmacro`/`define-macro` transformers at compile time, including
   helper functions defined earlier in the program and `gensym`, and removes

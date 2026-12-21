@@ -46,11 +46,18 @@
       platform/render/file-watch/frame primitives, REAL-owned event loop,
       redraw/update dispatch, project reload, bootstrap reload and pending
       compiled-launch processing; shim and SDL dummy integration tests.
+- [x] Evaluator language parity builtins: `catch`/`catch-result`/`throw`
+      (works with `guard`/`restart-case`), structured `try-eval` results,
+      `load-string` syntax/runtime locations, `macro?`, `bindings`,
+      `special-form?`/`special-form-info`, `value-location`, dotted `read-data`
+      and bounded recursion-limit diagnostics; quasiquote nested-quote template
+      handling fixed; macro/language parity fixture extended against the C
+      oracle.
 - [ ] Remaining runtime parity before promoting the REAL loop/runtime to
-      default and freezing the C interpreter as legacy: evaluator builtins
-      (`macro?`, `bindings`, structured `try-eval`/`load-string`, conditions/
-      restarts), compiled-project interactive equivalence checks, windowed
-      native runtime backend, and default-path promotion.
+      default and freezing the C interpreter as legacy: compiled-project
+      interactive equivalence checks, windowed native runtime backend, full
+      syntax-rules definition-site hygiene in the REAL expander, and
+      default-path promotion.
 
 ## Testing policy: REAL tests first, C as matchup
 

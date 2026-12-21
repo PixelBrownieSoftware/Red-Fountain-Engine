@@ -155,7 +155,9 @@
       ((equal? kind 'atom)
        (rsfrg-expand-call 'quote (list node) node))
       ((equal? kind 'quote)
-       (rsfrg-expand-call 'quote (list node) node))
+       (rsfrg-expand-qq-list-form 'quote
+         (rsfrg-expand-qq (rsfrg-node-data node) depth file)
+         node))
       (else
        (rsfrg-expand-fail "unsupported quasiquote node" node file)))))
 

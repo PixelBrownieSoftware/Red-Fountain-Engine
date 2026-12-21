@@ -53,11 +53,16 @@
 (define (rsfrg-node-list? node)
   (and (rsfrg-node? node) (equal? (rsfrg-node-kind node) 'list)))
 
+(define (rsfrg-datum-attach-tail items tail)
+  (if (null? items)
+      tail
+      (cons (car items) (rsfrg-datum-attach-tail (cdr items) tail))))
+
 (define (rsfrg-datum-items-loop items tail kept)
   (if (null? items)
       (if (null? tail)
           (reverse kept)
-          (append (reverse kept) (rsfrg->datum tail)))
+          (rsfrg-datum-attach-tail (reverse kept) (rsfrg->datum tail)))
       (rsfrg-datum-items-loop
         (cdr items) tail
         (cons (rsfrg->datum (car items)) kept))))

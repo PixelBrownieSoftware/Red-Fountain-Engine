@@ -285,8 +285,12 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   procedural macros with `&rest`, `&optional`, destructuring parameter patterns,
   quasiquote/gensym/helper lookup, `macroexpand`, `eval`, nested quasiquote,
   multiple values (`values`/`call-with-values`, so `let-values` works),
-  `define-module` exports/nested re-exports, local expression-scoped macros
-  and tail-call trampolining for interpreted closures); `expand.real` also
+  `define-module` exports/nested re-exports, local expression-scoped macros,
+  `catch`/`catch-result`/`throw`, `try-eval` structured error results,
+  `load-string` with source locations, `macro?`, `bindings`,
+  `special-form?`/`special-form-info`, `value-location`, recursion-limit
+  diagnostics and tail-call trampolining for interpreted closures);
+  `expand.real` also
   evaluates top-level procedural macros at compile time (including helper
   functions, `&rest`/destructuring parameters and `gensym`) for the native
   Red Stone Forge compiler, and the shared reader datum conversion is
