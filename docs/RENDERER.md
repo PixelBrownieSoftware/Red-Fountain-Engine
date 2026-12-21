@@ -2,12 +2,20 @@
 
 ## Design principle
 
-**C owns the graphics API; REAL owns everything else — including the camera.**
+**C owns the graphics driver and command buffer; REAL owns draw/UI policy —
+including the camera.**
+
+REAL emits renderer-neutral draw primitives (`draw-clear`, `draw-rect`,
+`draw-line`, `draw-text`, `draw-texture`, `draw-texture-region`). Those calls
+append small commands to a C-side command buffer instead of talking to SDL
+directly. At frame submit/end, the active `RenderDriver` consumes the buffer.
+SDL3 is one adapter; a recording/headless adapter uses the same interface for
+deterministic tests. No SDL types or pointers appear in REAL-facing APIs.
 
 Camera transforms (translation, rotation, zoom) are pure math. Math belongs in
 REAL, not C. C only draws at screen-space coordinates. If you want a camera,
 write a REAL function that converts world coordinates to screen coordinates
-before calling `renderer-draw-texture` or `renderer-draw-rect`.
+before calling `draw-texture` or `draw-rect`.
 
 **Shaders are not needed** for a 2D renderer at this stage. SDL3's 2D render
 API handles everything (color tint, alpha, additive/mod blend modes). Adding
@@ -18,51 +26,115 @@ shaders would add massive complexity for no benefit. Keep it in mind for later
 
 | File | Purpose |
 |------|---------|
-| `anima/include/renderer_2d.h` | Minimal backend interface |
+| `anima/include/render_driver.h` | Renderer-neutral command buffer, `RenderDevice`/`RenderDriver` API and adapters |
+| `anima/src/render_driver.c` | Command buffer, device dispatch, SDL3 adapter and recording driver |
+| `anima/include/renderer_2d.h` | Low-level 2D backend interface (wrapped by the SDL driver) |
 | `anima/src/renderer_2d.c` | SDL3 backend; stub when `REDEN_HAVE_SDL3` is not defined |
 | `anima/include/stb_image.h` | PNG/JPG/BMP/TGA/GIF/PSD/PNM image loader (public domain, single header) |
-| `anima/src/renderer_bindings.c` | REAL builtins |
+| `anima/src/renderer_bindings.c` | REAL builtins; enqueues generic commands and exposes driver capabilities |
 | `anima/include/math_bindings.h` | Math builtin declarations |
 | `anima/src/math_bindings.c` | sin, cos, tan, atan2, sqrt, pow (libm wrappers) |
 | `anima/include/platform_module.h` | `PlatformModule` vtable |
-| `anima/src/platform_module_renderer.c` | Renderer module adapter |
+| `anima/src/platform_module_renderer.c` | Renderer module adapter over a `RenderDevice` |
 
-## Backend interface
+## Command buffer and driver
 
-The `Renderer2D` type is opaque. SDL types never leak out of `renderer_2d.c`.
-The backend provides:
+`RenderCommandBuffer` stores a flat array of `RenderCommand` entries plus a
+text arena. Command kinds are renderer-neutral:
 
-- `renderer_2d_create()` / `renderer_2d_destroy()` — allocate/free
-- `renderer_2d_init(width, height, title)` — create window + graphics context
-- `renderer_2d_shutdown()` — tear down
-- `renderer_2d_begin_frame()` / `renderer_2d_end_frame()` / `renderer_2d_present()` — frame lifecycle
-- `renderer_2d_clear(r, g, b, a)` — clear screen
-- `renderer_2d_load_texture(path)` → handle — upload image to GPU (PNG, BMP, etc. via stb_image)
-- `renderer_2d_free_texture(handle)` — release GPU texture
-- `renderer_2d_draw_texture(handle, x, y, w, h, rotation, scale_x, scale_y)` — draw at screen-space coords
-- `renderer_2d_draw_rect(x, y, w, h, r, g, b, a, filled)` — draw rectangle at screen-space coords
-- `renderer_2d_draw_line(x1, y1, x2, y2, thickness, r, g, b, a)` — draw straight line at screen-space coords
-- `renderer_2d_font_texture()` → handle — embedded 8x8 bitmap font, uploaded on first use
-- `renderer_2d_draw_text(font, text, x, y, r, g, b, a, scale)` — draw text using embedded font
-- `renderer_2d_mouse_pos(&mx, &my)` → bool — get mouse position (screen-space)
-- `renderer_2d_available()` — is a backend compiled in?
-- `renderer_2d_size(r, &w, &h)` — window dimensions
+- `RENDER_COMMAND_CLEAR` — clear colour (RGBA bytes)
+- `RENDER_COMMAND_RECT` — position, size, RGBA and filled/outline flag
+- `RENDER_COMMAND_LINE` — endpoints, thickness and RGBA
+- `RENDER_COMMAND_TEXT` — screen position, scale, RGBA and text arena span
+- `RENDER_COMMAND_TEXTURE` — texture handle, destination, rotation and scale
+- `RENDER_COMMAND_TEXTURE_REGION` — source rectangle, destination, flips and rotation
 
-When SDL3 is not installed, a stub backend is compiled instead: all calls
-return `false`/nil, `renderer_2d_available()` returns `false`. This lets the
-engine build and run headless without SDL3.
+`RenderDevice` owns the active command buffer, a driver pointer and opaque
+driver state. Draw calls only append commands; they do not touch a graphics
+backend. Frame lifecycle:
 
-## Texture loading (PNG support)
+1. `render_device_begin_frame()` clears the previous command list and calls the
+   driver's frame-begin hook.
+2. Draw primitives enqueue commands.
+3. `render_device_end_frame()` submits the buffer through the driver and calls
+   its frame-end hook. `render_device_present()` presents the completed frame.
+4. `render_device_submit()` submits the current buffer without ending the frame
+   when a host wants explicit control.
 
-`renderer-load-texture` uses **stb_image** — a single public-domain header
-(`anima/include/stb_image.h`) that supports PNG, BMP, TGA, JPEG, GIF, PSD,
-PNM, and HDR. No external dependencies (unlike SDL3_image which needs to be
-installed separately).
+The `RenderDriver` vtable covers frame lifecycle, command execution, and
+capabilities that are not pure draw commands: text measurement, mouse position,
+cursor selection, display size, texture loading/freeing/validation and the
+procedural gradient atlas. `available`, `init`, `shutdown` and `destroy` own
+driver lifetime. Adding a backend means implementing this vtable; REAL code and
+UI libraries do not change.
 
-stb_image is:
-- **Stable**: widely used in games and tools for over a decade
-- **Modifiable**: it's one header file; you can edit it directly if needed
-- **Dependency-free**: no zlib, no libpng, just standard C
+## Adapters
+
+### SDL3 adapter
+
+`render_device_create_sdl()` wraps `Renderer2D` with a driver whose `execute`
+maps each neutral command to the matching `renderer_2d_*` call. SDL windowing,
+textures, fonts and rendering stay inside `renderer_2d.c`; the adapter only
+converts command structs to backend calls. When SDL3 is not compiled in, the
+existing stub backend still builds and reports unavailable.
+
+The `Renderer2D` type remains opaque. Its low-level API provides create/destroy,
+init/shutdown, frame lifecycle, clear, texture load/free/validate/size, image
+sizing/pixel reading, palette-swap textures, gradient atlas, line/rect/texture/
+text drawing, text measurement, mouse position, cursor and size control.
+
+### Recording / headless adapter
+
+`render_device_create_recording(width, height)` is a deterministic driver with
+no SDL dependency. It initializes in memory, records submit counts, validates
+monotonic texture handles, accepts every command, fixes text metrics at
+8×8 pixels per glyph scaled by `scale`, and returns mouse `(0, 0)`. Tests can
+inspect the command list through `render_device_commands(device)`,
+`render_command_text()` and `render_device_submit_count()`. This is the
+intended path for golden draw-list tests and future headless recording. See
+`tests/render_driver_test.c`.
+
+## REAL primitives
+
+Generic draw primitives are registered by `renderer_bindings_register()`:
+
+- `(display-available?)` — `#t` when the active driver is available
+- `(display-init width height title)` / `(display-shutdown)` — explicit
+  lifecycle for tools/hosts
+- `(display-begin-frame)` / `(display-end-frame)` / `(display-present)` —
+  frame lifecycle; `(display-submit)` submits the current command list
+- `(draw-clear r g b a)`
+- `(draw-rect x y w h r g b a filled)`
+- `(draw-line x1 y1 x2 y2 r g b a [thickness])`
+- `(draw-text text x y r g b a scale)`
+- `(draw-texture handle x y width height [rotation scale-x scale-y])`
+- `(draw-texture-region handle sx sy sw sh x y width height [flip-x flip-y rotation])`
+- `(measure-text text scale)` — `(width height)` from the active driver
+- `(display-mouse-pos)`, `(display-size)`, `(display-set-size width height)`,
+  `(display-set-cursor name)`
+- `(display-load-texture path)`, `(display-load-palette-texture path swaps)`,
+  `(display-gradient-atlas)`, `(display-free-texture handle)`
+- `(display-image-size path)`, `(display-image-pixel path x y)`
+
+Colours are 0–255; rectangle `filled` is numeric 1/0. `display-set-size`
+requires bounded integer dimensions (width 320–7680, height 240–4320).
+`display-set-cursor` accepts `"default"`, `"ew-resize"`, `"ns-resize"`,
+`"nwse-resize"`, `"nesw-resize"` or `"move"` and returns `#t`/`#f`.
+`draw-texture` draws the entire image centered on `(x y)`; positive rotation
+is clockwise. `draw-texture-region` draws a top-left destination rectangle
+with nearest-neighbor scaling and validates the source rectangle against the
+actual texture dimensions. `draw-image`/`draw-image-region` remain aliases of
+the texture primitives.
+
+The legacy `renderer-*` names (`renderer-clear`, `renderer-draw-rect`,
+`renderer-draw-line`, `renderer-draw-text`, `renderer-draw-texture`,
+`renderer-draw-texture-region`, `renderer-load-texture`, `renderer-mouse-pos`,
+`renderer-size`, `renderer-set-size`, `renderer-set-cursor`,
+`renderer-available?`, frame helpers, texture helpers and `measure-text`) are
+kept as compatibility bindings. They route through the same `RenderDevice` and
+command buffer, so existing projects keep working. New and migrated REAL code
+uses the generic names; `examples/lib/text-ui.real` and engine examples/libs
+have been migrated.
 
 Example REAL usage:
 
@@ -70,12 +142,35 @@ Example REAL usage:
 (define player-sprite nil)
 
 (define (init)
-  (set! player-sprite (renderer-load-texture "assets/sprites/player.png")))
+  (set! player-sprite (display-load-texture "assets/sprites/player.png")))
 
-(define (update)
-  (renderer-clear 20 24 32 255)
-  (renderer-draw-texture player-sprite 100 100 32 32))
+(define (render)
+  (draw-clear 20 24 32 255)
+  (draw-texture player-sprite 100 100 32 32)
+  (draw-rect 10 10 120 40 40 50 70 255 1)
+  (draw-text "score" 20 20 255 255 255 255 1.0))
 ```
+
+Inside the normal engine loop, `render` runs within the engine-owned frame; do
+not call frame begin/end/present yourself. In headless/CLI builds the renderer
+module is skipped and the bindings register without a backend; calls report
+clean errors or unavailable status instead of touching SDL.
+
+## Texture loading (PNG support)
+
+`display-load-texture` / `renderer-load-texture` uses **stb_image** — a single
+public-domain header (`anima/include/stb_image.h`) that supports PNG, BMP, TGA,
+JPEG, GIF, PSD, PNM, and HDR. No external dependencies (unlike SDL3_image which
+needs to be installed separately).
+
+stb_image is:
+- **Stable**: widely used in games and tools for over a decade
+- **Modifiable**: it's one header file; you can edit it directly if needed
+- **Dependency-free**: no zlib, no libpng, just standard C
+
+`display-load-palette-texture` applies up to 64 exact RGB replacements while
+preserving alpha. The caller must free handles; a freed handle must not be used
+again because its slot can be reused. Avoid loading on every rendered frame.
 
 ## Camera is in REAL
 
@@ -108,30 +203,31 @@ All call libm — fast and correct.
 
 ## Text rendering
 
-Uses an embedded 8x8 bitmap font (printable ASCII 32-126). The font is uploaded
-to a GPU texture on first use; `renderer-draw-text` draws each character as a
-textured quad.
+Text is measured and drawn through the active driver. The SDL adapter uses the
+embedded bitmap font by default (or SDL3_ttf when compiled with `REDEN_HAVE_TTF`
+and a font is available); the recording driver uses deterministic 8×8 metrics.
 
 ```lisp
-(renderer-draw-text "Hello, World" 10 10 255 255 255 255 1.0)
+(draw-text "Hello, World" 10 10 255 255 255 255 1.0)
 ```
 
-Arguments: `text x y [r g b a scale]`
-- `scale`: 1.0 = 8 pixels tall, 2.0 = 16 pixels tall, etc.
+Arguments: `text x y r g b a scale`
+- `scale`: 1.0 = 8 pixels tall for the bitmap font, 2.0 = 16 pixels tall, etc.
 - Color: 0..255 each channel
 
-No SDL3_ttf dependency — if you need scalable fonts, load a font atlas PNG
-with `renderer-load-texture` and draw characters manually with
-`renderer-draw-texture`.
+No SDL3_ttf dependency is required — if you need scalable fonts, load a font
+atlas PNG with `display-load-texture` and draw characters manually with
+`draw-texture-region`.
 
 ## Input hit-testing
 
-`renderer-mouse-pos` returns `(x y)` in screen-space coordinates. REAL can do
-hit-testing by comparing mouse position against rect bounds:
+`display-mouse-pos` (or legacy `renderer-mouse-pos`) returns `(x y)` in
+screen-space coordinates. REAL can do hit-testing by comparing mouse position
+against rect bounds:
 
 ```lisp
 (define (mouse-over? x y w h)
-  (let ((pos (renderer-mouse-pos)))
+  (let ((pos (display-mouse-pos)))
     (and (>= (car pos) x)
          (< (car pos) (+ x w))
          (>= (cadr pos) y)
@@ -147,21 +243,28 @@ specific UI that needs it.
 
 ## Pluggable backends
 
-The interface is designed so additional backends can be added behind the same
-`Renderer2D` type (e.g., software renderer, Vulkan backend). C compiles in one
-backend at a time via `REDEN_HAVE_SDL3`; REAL never knows which backend is
-active.
+Backends implement `RenderDriver` and are attached to a `RenderDevice` with
+`render_device_create(driver, state)`. The SDL adapter wraps `Renderer2D`; the
+recording adapter is built in; future software, Vulkan or web backends can
+implement the same vtable without changing REAL code. C currently compiles the
+SDL3 and stub `Renderer2D` paths via `REDEN_HAVE_SDL3`; REAL never knows which
+backend is active.
 
 ## Headless mode
 
-`--headless` never initializes SDL3 or the renderer. All draw/text/mouse
-builtins return nil/false. The headless game loop runs REAL `update` ticks
-deterministically and is suitable for automated tests.
+`--headless` and `--cli` never initialize SDL3 or the renderer module. The
+renderer builtins are still registered so compiled REAL projects resolve host
+names, but without an active renderer calls return errors/false. Headless game
+logic should keep draw calls out of `update` paths used by automated tests.
+The recording driver is available to C tests and hosts that want deterministic
+command recording without a window.
 
 ## Current limitations
 
-- No font scaling beyond integer scale (use larger font texture for HD)
-- No word wrapping or text alignment — REAL handles layout
+- No font scaling beyond integer scale for the bitmap fallback (use a TTF font
+  or larger atlas for HD)
+- No word wrapping or text alignment in C — REAL handles layout
 - No per-character color — whole string is one color
+- No batched draw-call submission yet; the command buffer preserves order
 - No keyboard/gamepad input builtins yet
 - No focus/navigation system

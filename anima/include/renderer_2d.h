@@ -54,6 +54,9 @@ Renderer2DTexture renderer_2d_load_palette_texture(Renderer2D *r, const char *pa
                                                    const Renderer2DColorSwap *swaps,
                                                    unsigned int count);
 void renderer_2d_free_texture(Renderer2D *r, Renderer2DTexture texture);
+bool renderer_2d_texture_valid(Renderer2D *r, Renderer2DTexture texture);
+bool renderer_2d_texture_size(Renderer2D *r, Renderer2DTexture texture,
+                              int *width, int *height);
 
 /* Font texture (embedded 8x8 bitmap font, uploaded at first use). */
 Renderer2DTexture renderer_2d_font_texture(Renderer2D *r);

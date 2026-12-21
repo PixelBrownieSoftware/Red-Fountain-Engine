@@ -3,6 +3,7 @@
 #undef main
 #include <SDL3/SDL.h>
 #include "renderer_2d.h"
+#include "render_driver.h"
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -107,16 +108,16 @@ int main(void) {
     CHECK(check_hook_collection(game) == 0);
     game_render(game);
 
-    Renderer2D *renderer = platform_module_backend_by_name(game, "renderer");
+    RenderDevice *renderer = platform_module_backend_by_name(game, "renderer");
     CHECK(renderer);
     float width, height;
-    CHECK(renderer_2d_measure_text(renderer, "Hello", 1, &width, &height));
+    CHECK(render_device_measure_text(renderer, "Hello", 1, &width, &height));
     double measured[] = {width, height};
     int x, y;
-    CHECK(renderer_2d_mouse_pos(renderer, &x, &y));
+    CHECK(render_device_mouse_pos(renderer, &x, &y));
     double mouse[] = {x, y};
     int w, h;
-    renderer_2d_size(renderer, &w, &h);
+    render_device_get_size(renderer, &w, &h);
     double dimensions[] = {w, h};
     double image_dimensions[] = {123, 192};
     uint8_t rgba[4];

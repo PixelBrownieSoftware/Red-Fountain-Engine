@@ -40,7 +40,7 @@
 (define (sbar-draw bar x y width height scale bg fg placeholder)
   (let ((focused (sbar-focused? bar))
         (field (sbar-field bar)))
-    (renderer-draw-rect x y width height
+    (draw-rect x y width height
       (nth 0 bg) (nth 1 bg) (nth 2 bg) 255 1)
     (let ((text (sbar-text bar)))
       (if (and (= (string-byte-length text) 0) (not focused))
@@ -55,7 +55,7 @@
                 (nth 0 fg) (nth 1 fg) (nth 2 fg) 255 scale)
               (if focused
                   (let ((caret (- (entity-get field "caret") start)))
-                    (renderer-draw-rect
+                    (draw-rect
                       (+ x 8 (string-width (string-take shown caret) scale))
                       (+ y 5) 2 (- height 10)
                       (nth 0 fg) (nth 1 fg) (nth 2 fg) 255 1)

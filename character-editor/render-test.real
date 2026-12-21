@@ -43,7 +43,7 @@
   (entity-set ce-state "part" 3)
   (ce-variant-click 35 585)
   (ce-original-render)
-  (if (renderer-draw-texture-region (car (entity-get ce-state "textures"))
+  (if (draw-texture-region (car (entity-get ce-state "textures"))
                                     9999 0 33 48 0 0 33 48)
       (error "Out-of-bounds sprite cell accepted"))
   (ce-select-layer 3)

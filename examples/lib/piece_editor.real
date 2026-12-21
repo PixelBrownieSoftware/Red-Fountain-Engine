@@ -277,7 +277,7 @@
 ; --------------------------------------------------------------- geometry
 
 (define (pe-panel-rect)
-  (let* ((size (renderer-size))
+  (let* ((size (display-size))
          (sw (car size))
          (sh (nth 1 size))
          (w (pe-min 1180 (pe-max 720 (- sw 48))))
@@ -583,7 +583,7 @@
 (define (piece-editor-draw)
   (if (not (pe-open?))
       nil
-      (let* ((size (renderer-size))
+      (let* ((size (display-size))
              (sw (car size))
              (sh (nth 1 size))
              (p (pe-panel-rect))
@@ -591,7 +591,7 @@
              (y (nth 1 p))
              (w (nth 2 p))
              (h (nth 3 p)))
-        (renderer-draw-rect 0 0 sw sh 8 7 18 205 1)
+        (draw-rect 0 0 sw sh 8 7 18 205 1)
         (vsu-fill vsu-panel x y w h)
         (vsu-draw-border x y w h 2 vsu-accent)
         (vsu-draw-text (string-append "EDIT PIECES · " (pe-title))

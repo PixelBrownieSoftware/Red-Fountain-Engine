@@ -29,14 +29,14 @@
     ((equal? (nth 0 (car records)) id) index)
     (else (workbench-find-record (cdr records) id (+ index 1)))))
 
-(define (renderer-size) (list 1280 720))
-(define (renderer-mouse-pos) (list 0 0))
+(define (display-size) (list 1280 720))
+(define (display-mouse-pos) (list 0 0))
 (define (measure-text text scale)
   (list (* (string-byte-length text) 8) 16))
-(define (renderer-clear r g b a) #t)
-(define (renderer-draw-rect x y w h r g b a filled) #t)
-(define (renderer-draw-line x1 y1 x2 y2 r g b a thickness) #t)
-(define (renderer-draw-text text x y r g b a scale) #t)
+(define (draw-clear r g b a) #t)
+(define (draw-rect x y w h r g b a filled) #t)
+(define (draw-line x1 y1 x2 y2 r g b a thickness) #t)
+(define (draw-text text x y r g b a scale) #t)
 
 (load-file "examples/launcher.real")
 

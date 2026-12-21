@@ -2,8 +2,8 @@
 (define (viewer-test-check condition message)
   (if condition #t (error message)))
 
-(define (renderer-size) (list 1280 720))
-(define (renderer-mouse-pos) (list 0 0))
+(define (display-size) (list 1280 720))
+(define (display-mouse-pos) (list 0 0))
 
 (define (viewer-test-index-of path files index)
   (if (null? files)

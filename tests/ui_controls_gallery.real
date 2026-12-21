@@ -14,9 +14,9 @@
             (if (equal? text "ab") 10
                 (* (string-char-length text) scale)))
         scale))
-(define (renderer-mouse-pos) (list 0 0))
-(define (renderer-draw-rect x y w h r g b a filled) #t)
-(define (renderer-draw-text text x y r g b a scale) #t)
+(define (display-mouse-pos) (list 0 0))
+(define (draw-rect x y w h r g b a filled) #t)
+(define (draw-text text x y r g b a scale) #t)
 
 (define (gallery-test-fill-cache count)
   (if (= count 0) nil

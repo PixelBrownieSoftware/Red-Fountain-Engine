@@ -235,7 +235,7 @@
   (let ((visible (edit-visible field width scale)) (selection (edit-selection field)))
     (let ((start (car visible)) (text (nth 1 visible)))
       (let ((end (+ start (string-char-length text))))
-        (renderer-draw-rect x y width height
+        (draw-rect x y width height
           (if focused? 55 30) (if focused? 75 34) (if focused? 110 42) 255 1)
         (ui-draw-selection text
           (list (- (ui-clamp (car selection) start end) start)

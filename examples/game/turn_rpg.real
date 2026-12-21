@@ -343,11 +343,11 @@
   (if (>= index 3)
       nil
       (begin
-        (renderer-draw-rect (+ 42 (* index 38)) 282 28 28 155 165 180 255 0)
+        (draw-rect (+ 42 (* index 38)) 282 28 28 155 165 180 255 0)
         (if (>= units 2)
-            (renderer-draw-rect (+ 46 (* index 38)) 286 20 20 240 190 70 255 1)
+            (draw-rect (+ 46 (* index 38)) 286 20 20 240 190 70 255 1)
             (if (= units 1)
-                (renderer-draw-rect (+ 46 (* index 38)) 286 10 20
+                (draw-rect (+ 46 (* index 38)) 286 10 20
                                     255 145 55 255 1)
                 nil))
         (rpg-draw-turn-icons (+ index 1)
@@ -599,9 +599,9 @@
             (selected (entity-get rpg-state "selected-stat"))
             (character (rpg-editor-character)))
         (if (= index selected)
-            (renderer-draw-rect 272 row-y 736 34 58 76 108 255 1))
+            (draw-rect 272 row-y 736 34 58 76 108 255 1))
         (ui-draw-label 290 row-y (nth 1 definition) 430 30 "left" 1 #f)
-        (renderer-draw-rect 760 row-y 230 30
+        (draw-rect 760 row-y 230 30
           (if (= index selected) 42 35)
           (if (= index selected) 54 42)
           (if (= index selected) 72 54) 255 1)
@@ -619,7 +619,7 @@
       (let ((definition (nth index (entity-get rpg-state "stat-definitions")))
             (row-y (+ 204 (* row 38))))
         (if (= index (entity-get rpg-state "selected-stat"))
-            (renderer-draw-rect 272 row-y 736 34 58 76 108 255 1))
+            (draw-rect 272 row-y 736 34 58 76 108 255 1))
         (ui-draw-label 290 row-y (nth 1 definition) 400 30 "left" 1 #f)
         (ui-draw-label 700 row-y
           (string-append "default: " (write-to-string (nth 2 definition)))
@@ -627,7 +627,7 @@
         (rpg-editor-draw-stat-types (+ index 1) (+ row 1)))))
 
 (define (rpg-editor-render)
-  (renderer-draw-rect 240 70 800 590 18 22 32 250 1)
+  (draw-rect 240 70 800 590 18 22 32 250 1)
   (if (equal? (entity-get rpg-state "editor-mode") "stats")
       (begin
         (ui-draw-label 280 88 "REAL Stat System Editor" 700 34 "left" 1 #f)

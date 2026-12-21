@@ -353,13 +353,13 @@
           (let ((t (pl-min t max-t)))
             (if (> t 0)
                 (begin
-                  (renderer-draw-rect x y w t
+                  (draw-rect x y w t
                     (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1)
-                  (renderer-draw-rect x (- (+ y h) t) w t
+                  (draw-rect x (- (+ y h) t) w t
                     (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1)
-                  (renderer-draw-rect x (+ y t) t (- h (* 2 t))
+                  (draw-rect x (+ y t) t (- h (* 2 t))
                     (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1)
-                  (renderer-draw-rect (- (+ x w) t) (+ y t) t (- h (* 2 t))
+                  (draw-rect (- (+ x w) t) (+ y t) t (- h (* 2 t))
                     (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1)
                   #t)
                 #f)))
@@ -369,7 +369,7 @@
   (let ((half (floor (/ size 2))))
     (map
       (lambda (point)
-        (renderer-draw-rect (- (nth 0 point) half) (- (nth 1 point) half)
+        (draw-rect (- (nth 0 point) half) (- (nth 1 point) half)
           size size
           (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1))
       (list (list x y) (list (+ x w) y)

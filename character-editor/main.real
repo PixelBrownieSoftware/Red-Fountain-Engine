@@ -259,13 +259,13 @@
 
 (define (ce-free textures)
   (if (null? textures) nil
-      (begin (renderer-free-texture (car textures))
+      (begin (display-free-texture (car textures))
              (ce-free (cdr textures)))))
 
 (define (ce-load layers swaps loaded)
   (if (null? layers)
       (reverse loaded)
-      (let ((texture (renderer-load-palette-texture (ce-layer-path (car layers)) swaps)))
+      (let ((texture (display-load-palette-texture (ce-layer-path (car layers)) swaps)))
         (if texture
             (ce-load (cdr layers) swaps (cons texture loaded))
             (begin (ce-free loaded)
@@ -309,12 +309,12 @@
       ((not (file-exists? path))
        (entity-set ce-state "status" "Cannot add image: file does not exist."))
       (else
-       (let ((size (renderer-image-size path))
-             (texture (renderer-load-palette-texture path nil)))
+       (let ((size (display-image-size path))
+             (texture (display-load-palette-texture path nil)))
          (if (not texture)
              (entity-set ce-state "status" "Cannot add image: could not load texture.")
              (begin
-               (renderer-free-texture texture)
+               (display-free-texture texture)
                (let ((index (ui-max (ce-base-count) (+ (entity-get ce-state "part") 1))))
                  (entity-set ce-state "layers"
                    (ce-insert (ce-layers) index
@@ -501,7 +501,7 @@
 
 (define (ce-refresh-layer-size layer)
   (if (equal? (nth 0 layer) "image")
-      (let ((size (renderer-image-size (nth 1 layer))))
+      (let ((size (display-image-size (nth 1 layer))))
         (ce-replace (ce-replace layer 7 (nth 0 size)) 8 (nth 1 size)))
       layer))
 
@@ -983,7 +983,7 @@
               (let ((origin (ce-source-origin layer))
                     (sx (if (nth 5 layer) (- (nth 7 layer) 1 lx) lx))
                     (sy (if (nth 6 layer) (- (nth 8 layer) 1 ly) ly)))
-                (let ((rgba (renderer-image-pixel (ce-layer-path layer)
+                (let ((rgba (display-image-pixel (ce-layer-path layer)
                               (+ (nth 0 origin) sx) (+ (nth 1 origin) sy))))
                   (if (> (nth 3 rgba) 0)
                       (list (nth 0 rgba) (nth 1 rgba) (nth 2 rgba))
@@ -1263,7 +1263,7 @@
         (ce-mouse-at mx my #f #f))))
 
 (define (on-mouse-wheel dx dy)
-  (let ((mouse (renderer-mouse-pos)))
+  (let ((mouse (display-mouse-pos)))
     (if (and (not (entity-get ce-state "view-drag")) (not (= dy 0))
              (ui-hit? 325 100 205 320 (nth 0 mouse) (nth 1 mouse)))
         (ce-view-zoom dy (nth 0 mouse) (nth 1 mouse)))))
@@ -1288,7 +1288,7 @@
       (let ((width (- right left)) (height (- bottom top)))
         (if (and (> width 0) (> height 0))
             (let ((local-x (- left dx)) (local-y (- top dy)))
-              (if (not (renderer-draw-texture-region texture
+              (if (not (draw-texture-region texture
                          (+ (nth 0 origin) (if fx (- w local-x width) local-x))
                          (+ (nth 1 origin) (if fy (- h local-y height) local-y))
                          width height (+ (ce-view-origin-x) (* left (entity-get ce-state "view-scale")))
@@ -1307,7 +1307,7 @@
         (cropw (nth 2 crop)) (croph (nth 3 crop)))
     (let ((row (ui-floor (/ cell cols)))
           (scale (colour-min (/ 58 cropw) (/ 65 croph))))
-      (if (not (renderer-draw-texture-region texture
+      (if (not (draw-texture-region texture
                  (+ (* (- cell (* row cols)) cw) (nth 0 crop))
                  (+ (* row ch) (nth 1 crop)) cropw croph
                  (+ x (/ (- 70 (* scale cropw)) 2)) (+ y 3)
@@ -1318,9 +1318,9 @@
   (if (null? cells) nil
       (let ((row (ui-floor (/ index 7))))
         (let ((x (+ 30 (* (- index (* row 7)) 76))) (y (+ 485 (* row 95))))
-          (renderer-draw-rect x y 70 90 38 43 54 255 1)
+          (draw-rect x y 70 90 38 43 54 255 1)
           (if (= index (nth 2 (ce-selected-layer)))
-              (renderer-draw-rect x y 70 90 180 205 255 255 0))
+              (draw-rect x y 70 90 180 205 255 255 0))
           (if (and (equal? (car part) "facial_hair") (= (car cells) 0))
               (ui-draw-label (+ x 5) (+ y 22) "None" 65 22 "left" 0.6 #f)
               (ce-draw-variant-art part texture (car cells) crop x y))
@@ -1333,9 +1333,9 @@
       (let ((row (ui-floor (/ index 7))) (entry (car sources)))
         (let ((x (+ 30 (* (- index (* row 7)) 76))) (y (+ 485 (* row 95)))
               (layer (car entry)) (texture (nth (nth 1 entry) (entity-get ce-state "textures"))))
-          (renderer-draw-rect x y 70 90 38 43 54 255 1)
+          (draw-rect x y 70 90 38 43 54 255 1)
           (if (equal? (ce-source-key layer) (ce-source-key (ce-selected-layer)))
-              (renderer-draw-rect x y 70 90 180 205 255 255 0))
+              (draw-rect x y 70 90 180 205 255 255 0))
           (if (equal? (nth 0 layer) "part")
               (let ((part (nth (nth 1 layer) ce-parts)))
                 (let ((variant (if (and (equal? (car part) "facial_hair") (= (nth 2 layer) 0))
@@ -1343,7 +1343,7 @@
                   (ce-draw-variant-art part texture (nth variant (nth 6 part))
                                        (nth (nth 1 layer) ce-part-crops) x y)))
               (let ((scale (colour-min (/ 58 (nth 7 layer)) (/ 65 (nth 8 layer)))))
-                (if (not (renderer-draw-texture-region texture 0 0 (nth 7 layer) (nth 8 layer)
+                (if (not (draw-texture-region texture 0 0 (nth 7 layer) (nth 8 layer)
                            (+ x (/ (- 70 (* scale (nth 7 layer))) 2)) (+ y 3)
                            (* scale (nth 7 layer)) (* scale (nth 8 layer))))
                     (error "Character editor could not draw image thumbnail"))))
@@ -1359,7 +1359,7 @@
       (let ((y (+ 120 (* index 28))))
         (if (and (entity-get ce-state "command-focus")
                  (= index (entity-get ce-state "command-selected")))
-            (renderer-draw-rect 30 y 245 28 62 81 110 255 1))
+            (draw-rect 30 y 245 28 62 81 110 255 1))
         (let ((label (nth 1 (car options))))
           (ui-draw-label 30 y (string-take label (edit-window-count label 228 0.8 0))
                          245 28 "left" 0.8 #f))
@@ -1373,10 +1373,10 @@
                           (entity-get ce-state "picked-extra") (nth (car indices) ce-colours))))
           (let ((swap (ce-find-swap swaps source)))
             (let ((rgb (if swap (list (nth 3 swap) (nth 4 swap) (nth 5 swap)) source)))
-              (renderer-draw-rect x y 24 24 (nth 0 rgb) (nth 1 rgb) (nth 2 rgb) 255 1)))
-          (renderer-draw-rect x y 24 24 105 110 120 255 0)
+              (draw-rect x y 24 24 (nth 0 rgb) (nth 1 rgb) (nth 2 rgb) 255 1)))
+          (draw-rect x y 24 24 105 110 120 255 0)
           (if (= (car indices) (entity-get ce-state "source"))
-              (renderer-draw-rect (- x 2) (- y 2) 28 28 255 255 255 255 0))
+              (draw-rect (- x 2) (- y 2) 28 28 255 255 255 255 0))
           (ce-draw-palette (cdr indices) (+ index 1) swaps)))))
 
 (define (ce-draw-rgb channel)
@@ -1385,8 +1385,8 @@
         (ui-draw-label 920 y (nth channel (list "R" "G" "B")) 20 30 "left" 0.7 #f)
         (colour-picker-rgb-gradient channel 945 (+ y 3) 120 24)
         (let ((thumb (+ 945 (* 119 (/ (nth channel (entity-get ce-state "rgb")) 255)))))
-          (renderer-draw-rect (- thumb 3) (+ y 1) 7 28 0 0 0 255 1)
-          (renderer-draw-rect (- thumb 1) (+ y 2) 3 26 255 255 255 255 1))
+          (draw-rect (- thumb 3) (+ y 1) 7 28 0 0 0 255 1)
+          (draw-rect (- thumb 1) (+ y 2) 3 26 255 255 255 255 1))
         (edit-draw (ce-field channel) 1080 y 60 30 0.7
                    (equal? channel (entity-get ce-state "field-focus")))
         (ce-draw-rgb (+ channel 1)))))
@@ -1408,7 +1408,7 @@
   (if (or (>= index end) (>= index (length (ce-layers)))) nil
       (let ((y (+ 110 (* (- index (- end 10)) 28))))
         (if (= index (entity-get ce-state "part"))
-            (renderer-draw-rect 1155 y 120 27 62 81 110 255 1))
+            (draw-rect 1155 y 120 27 62 81 110 255 1))
         (ui-draw-label 1155 y (ce-layer-label (nth index (ce-layers)) index) 120 27 "left" 0.65 #f)
         (ce-draw-layer-list (+ index 1) end))))
 
@@ -1422,7 +1422,7 @@
                            (if (= (string-byte-length path) 0)
                                (if (entity-get doc "base-path") "New model" "New character")
                                (ce-basename path "")))))
-              (renderer-draw-rect x 12 115 30
+              (draw-rect x 12 115 30
                 (if (= index (entity-get ce-tabs "selected")) 62 38)
                 (if (= index (entity-get ce-tabs "selected")) 81 43)
                 (if (= index (entity-get ce-tabs "selected")) 110 54) 255 1)
@@ -1440,7 +1440,7 @@
   (ce-ensure-source)
   (ce-refresh-textures)
   (ce-sync-fields 0)
-  (renderer-clear 16 18 24 255)
+  (draw-clear 16 18 24 255)
   (ui-draw-label 22 15 "Character editor" 300 30 "left" 1 #f)
   (let ((start (* 5 (ui-floor (/ (entity-get ce-tabs "selected") 5)))))
     (ce-draw-tabs start (+ start 5)))
@@ -1450,14 +1450,14 @@
   (ui-draw-button 1150 12 125 30 "+ From base" 0.6)
   (ui-draw-label 22 50 "C: commands   Arrows: layer/variant   A/D: palette   Drag layer   Wheel: zoom   Middle-drag: pan"
                  1220 25 "left" 0.75 #f)
-  (renderer-draw-rect 24 82 255 300 27 31 39 255 1)
+  (draw-rect 24 82 255 300 27 31 39 255 1)
   (let ((text (if (null? (entity-get ce-state "command")) "Choose a command"
                   (ip-sentence-text (entity-get ce-state "command-words")
                                     (entity-get ce-state "command")))))
     (ui-draw-label 30 85 (string-take text (edit-window-count text 228 0.8 0))
                    245 30 "left" 0.8 #f))
   (ce-draw-command-rows (entity-get ce-state "command-options") 0)
-  (renderer-draw-rect 310 95 235 330 35 38 48 255 1)
+  (draw-rect 310 95 235 330 35 38 48 255 1)
   (ui-draw-button 550 105 55 30 "+" 0.8)
   (ui-draw-button 550 140 55 30 "-" 0.8)
   (ui-draw-button 550 175 55 30 "Reset" 0.6)
@@ -1467,8 +1467,8 @@
   (ui-draw-label 630 80 "Pick saturation/value and hue" 300 25 "left" 0.8 #f)
   (let ((hsv (entity-get ce-state "hsv")) (rgb (entity-get ce-state "rgb")))
     (colour-picker-draw 640 115 192 (nth 0 hsv) (nth 1 hsv) (nth 2 hsv))
-    (renderer-draw-rect 920 120 50 50 (nth 0 (ce-source)) (nth 1 (ce-source)) (nth 2 (ce-source)) 255 1)
-    (renderer-draw-rect 980 120 50 50 (nth 0 rgb) (nth 1 rgb) (nth 2 rgb) 255 1)
+    (draw-rect 920 120 50 50 (nth 0 (ce-source)) (nth 1 (ce-source)) (nth 2 (ce-source)) 255 1)
+    (draw-rect 980 120 50 50 (nth 0 rgb) (nth 1 rgb) (nth 2 rgb) 255 1)
     (ui-draw-label 915 170 "Original        New" 230 25 "left" 0.7 #f)
     (ce-draw-rgb 0)
     (ui-draw-button 920 315 150 35 "Apply colour" 0.7))

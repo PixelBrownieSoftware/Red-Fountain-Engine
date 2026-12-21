@@ -119,14 +119,14 @@
 ; ============================ TEXT ALIGNMENT ============================
 
 (define (align-left x y line scale)
-  (renderer-draw-text line x y 255 255 255 255 scale))
+  (draw-text line x y 255 255 255 255 scale))
 
 (define (align-center x y line scale width)
   (let ((offset (ui-floor (/ (- width (string-width line scale)) 2))))
-    (renderer-draw-text line (+ x offset) y 255 255 255 255 scale)))
+    (draw-text line (+ x offset) y 255 255 255 255 scale)))
 
 (define (align-right x y line scale width)
-  (renderer-draw-text line (+ x (- width (string-width line scale))) y
+  (draw-text line (+ x (- width (string-width line scale))) y
                       255 255 255 255 scale))
 
 ; ============================ MULTI-LINE TEXT BOX ============================
@@ -201,12 +201,12 @@
 ; click detection still belongs to the host because only position is exposed.
 ; Named ui-draw-button so it does not replace the ui-button model in ui.real.
 (define (ui-draw-button x y width height text scale)
-  (let ((pos (renderer-mouse-pos)))
+  (let ((pos (display-mouse-pos)))
     (let ((mx (car pos))
           (my (car (cdr pos))))
       (let ((hover (and (>= mx x) (< mx (+ x width))
                         (>= my y) (< my (+ y height)))))
-        (renderer-draw-rect x y width height
+        (draw-rect x y width height
                             (if hover 80 50) (if hover 100 70)
                             (if hover 140 90) 255 1)
         (align-center x (+ y (/ (- height (line-height scale)) 2)) text scale width)
@@ -215,14 +215,14 @@
 ; Renderer text accepts one colour per draw call; rich text is composed from
 ; REAL-owned text/color runs without a markup parser or browser dependency.
 (define (ui-draw-colored-text text x y red green blue alpha scale)
-  (renderer-draw-text text x y red green blue alpha scale))
+  (draw-text text x y red green blue alpha scale))
 
 (define (ui-draw-rich-text-runs runs x y scale)
   (if (null? runs)
       x
       (let ((run (car runs))
             (text (nth 0 (car runs))))
-        (renderer-draw-text text x y
+        (draw-text text x y
           (nth 1 run) (nth 2 run) (nth 3 run) (nth 4 run) scale)
         (ui-draw-rich-text-runs (cdr runs)
           (+ x (string-width text scale)) y scale))))
@@ -232,14 +232,14 @@
         (thumb-y (+ y
           (ui-scrollbar-thumb-position value maximum height
             (ui-scrollbar-thumb-size height content-size page-size)))))
-    (renderer-draw-rect x y width height 32 37 48 255 1)
-    (renderer-draw-rect x thumb-y width thumb-height 105 130 164 255 1)
+    (draw-rect x y width height 32 37 48 255 1)
+    (draw-rect x thumb-y width thumb-height 105 130 164 255 1)
     (list x thumb-y width thumb-height)))
 
 ; Label with optional background rectangle and left/center/right alignment.
 (define (ui-draw-label x y text width height align scale bg)
   (if bg
-      (renderer-draw-rect x y width height 30 34 42 255 1))
+      (draw-rect x y width height 30 34 42 255 1))
   (if (equal? align "center")
       (align-center x (+ y (/ (- height (line-height scale)) 2)) text scale width)
       (if (equal? align "right")
@@ -253,11 +253,11 @@
   (if (>= a b) a b))
 
 (define (ui-draw-caret x y height scale)
-  (renderer-draw-rect x (+ y (/ (- height (line-height scale)) 2))
+  (draw-rect x (+ y (/ (- height (line-height scale)) 2))
                       (ui-max 2 scale) (line-height scale) 230 230 240 255 1))
 
 (define (ui-draw-text-field field x y width height scale focused)
-  (renderer-draw-rect x y width height
+  (draw-rect x y width height
                       (if focused 55 30) (if focused 75 34)
                       (if focused 110 42) 255 1)
   (align-left (+ x 8) (+ y (/ (- height (line-height scale)) 2)) (car field) scale)
@@ -267,19 +267,19 @@
 ; Checkbox/radio/slider/select/progress/textarea are intentionally simple
 ; compositions of rect/text primitives. REAL owns state, focus, and actions.
 (define (ui-draw-checkbox x y label checked focused scale)
-  (renderer-draw-rect x y 24 24
+  (draw-rect x y 24 24
                       (if focused 85 120) (if focused 145 130)
                       (if focused 220 145) 255 0)
   (if checked
-      (renderer-draw-rect (+ x 5) (+ y 5) 14 14 95 205 135 255 1))
+      (draw-rect (+ x 5) (+ y 5) 14 14 95 205 135 255 1))
   (align-left (+ x 34) (+ y (/ (- 24 (line-height scale)) 2)) label scale))
 
 (define (ui-draw-radio x y label selected focused scale)
-  (renderer-draw-rect x y 24 24
+  (draw-rect x y 24 24
                       (if focused 85 120) (if focused 145 130)
                       (if focused 220 145) 255 0)
   (if selected
-      (renderer-draw-rect (+ x 6) (+ y 6) 12 12 110 190 245 255 1))
+      (draw-rect (+ x 6) (+ y 6) 12 12 110 190 245 255 1))
   (align-left (+ x 34) (+ y (/ (- 24 (line-height scale)) 2)) label scale))
 
 (define (ui-draw-slider x y width label value minimum maximum focused scale)
@@ -289,11 +289,11 @@
                    0
                    (/ (- value minimum) (- maximum minimum)))))
     (align-left x (+ y (/ (- 24 (line-height scale)) 2)) label scale)
-    (renderer-draw-rect track-x (+ y 9) track-width 6 80 88 104 255 1)
-    (renderer-draw-rect track-x (+ y 9)
+    (draw-rect track-x (+ y 9) track-width 6 80 88 104 255 1)
+    (draw-rect track-x (+ y 9)
                         (* track-width ratio) 6
                         85 165 235 255 1)
-    (renderer-draw-rect (- (+ track-x (* track-width ratio)) 7) (+ y 2)
+    (draw-rect (- (+ track-x (* track-width ratio)) 7) (+ y 2)
                         14 20
                         (if focused 255 205) (if focused 205 215)
                         (if focused 105 225) 255 1)
@@ -302,7 +302,7 @@
 
 (define (ui-draw-select x y width label options selected focused scale)
   (align-left x (+ y (/ (- 32 (line-height scale)) 2)) label scale)
-  (renderer-draw-rect (+ x 150) y (- width 150) 32
+  (draw-rect (+ x 150) y (- width 150) 32
                       (if focused 55 35) (if focused 75 40)
                       (if focused 110 50) 255 0)
   (align-left (+ x 160) (+ y (/ (- 32 (line-height scale)) 2))
@@ -315,9 +315,9 @@
       nil
       (let ((row-height (ui-dropdown-row-height)))
         (if (= index active)
-            (renderer-draw-rect x y width row-height 55 75 110 255 1)
+            (draw-rect x y width row-height 55 75 110 255 1)
             (if (= index selected)
-                (renderer-draw-rect x y width row-height 42 51 68 255 1)
+                (draw-rect x y width row-height 42 51 68 255 1)
                 nil))
         (align-left (+ x 10) (+ y (/ (- row-height (line-height scale)) 2))
                     (car options) scale)
@@ -333,7 +333,7 @@
         (open (ui-dropdown-open? dropdown)))
     (align-left x (+ y (/ (- (ui-dropdown-trigger-height) (line-height scale)) 2))
                 label scale)
-    (renderer-draw-rect fx y fw (ui-dropdown-trigger-height)
+    (draw-rect fx y fw (ui-dropdown-trigger-height)
                         (if (or focused open) 55 35)
                         (if (or focused open) 75 40)
                         (if (or focused open) 110 50) 255 0)
@@ -346,7 +346,7 @@
     (if open
         (let ((py (+ y (ui-dropdown-trigger-height)))
               (row-height (ui-dropdown-row-height)))
-          (renderer-draw-rect fx py fw (* row-height (length options))
+          (draw-rect fx py fw (* row-height (length options))
                               25 27 35 255 1)
           (ui-draw-dropdown-rows options (ui-dropdown-selected dropdown)
                                  (ui-dropdown-active dropdown)
@@ -355,8 +355,8 @@
 (define (ui-draw-progress x y width label value maximum scale)
   (let ((ratio (if (<= maximum 0) 0 (/ value maximum))))
     (align-left x y label scale)
-    (renderer-draw-rect (+ x 150) (+ y 2) (- width 150) 20 40 44 54 255 1)
-    (renderer-draw-rect (+ x 150) (+ y 2) (* (- width 150) ratio) 20
+    (draw-rect (+ x 150) (+ y 2) (- width 150) 20 40 44 54 255 1)
+    (draw-rect (+ x 150) (+ y 2) (* (- width 150) ratio) 20
                         75 175 120 255 1)
     (align-left (+ x 158) (+ y 3)
                 (string-append (write-to-string value) " / "
@@ -364,7 +364,7 @@
                 scale)))
 
 (define (ui-draw-text-area field x y width height scale focused)
-  (renderer-draw-rect x y width height
+  (draw-rect x y width height
                       (if focused 50 32) (if focused 60 38)
                       (if focused 85 48) 255 0)
   (draw-text-box (car field) (+ x 8) (+ y 8) (- width 16) (- height 16)
@@ -378,7 +378,7 @@
     (if (> end start)
         (let ((prefix (string-take text start))
               (selected (string-take (string-drop text start) (- end start))))
-          (renderer-draw-rect (+ x 8 (string-width prefix scale))
+          (draw-rect (+ x 8 (string-width prefix scale))
                               (+ y (/ (- height (line-height scale)) 2))
                               (string-width selected scale) (line-height scale)
                               55 75 110 255 1))
@@ -466,9 +466,9 @@
       nil
       (let ((label (car options)))
         (if (= index hovered)
-            (renderer-draw-rect (+ x 2) y (- width 4) row-height 76 94 124 255 1)
+            (draw-rect (+ x 2) y (- width 4) row-height 76 94 124 255 1)
             (if (= index selected)
-                (renderer-draw-rect (+ x 2) y (- width 4) row-height 55 75 110 255 1)
+                (draw-rect (+ x 2) y (- width 4) row-height 55 75 110 255 1)
                 nil))
         (align-left (+ x 8) (+ y (/ (- row-height (line-height scale)) 2)) label scale)
         (ui-draw-menu-rows (cdr options) selected hovered x (+ y row-height)
@@ -478,10 +478,10 @@
   (let ((title (car description))
         (options (car (cdr description)))
         (header-height (+ (line-height scale) (* 12 scale))))
-    (let ((pos (renderer-mouse-pos)))
+    (let ((pos (display-mouse-pos)))
       (let ((hovered (ui-menu-hit description x y width row-height scale
                                   (car pos) (car (cdr pos)))))
-        (renderer-draw-rect x y width (+ header-height (* (length options) row-height))
+        (draw-rect x y width (+ header-height (* (length options) row-height))
                             25 27 35 255 1)
         (align-left (+ x 8) (+ y (* 6 scale)) title scale)
         (ui-draw-menu-rows options selected hovered x (+ y header-height)

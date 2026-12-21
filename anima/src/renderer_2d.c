@@ -214,6 +214,17 @@ static void stub_free_texture(Renderer2D *r, Renderer2DTexture texture) {
     (void)r; (void)texture;
 }
 
+static bool stub_texture_valid(Renderer2D *r, Renderer2DTexture texture) {
+    (void)r; (void)texture;
+    return false;
+}
+
+static bool stub_texture_size(Renderer2D *r, Renderer2DTexture texture,
+                              int *width, int *height) {
+    (void)r; (void)texture; (void)width; (void)height;
+    return false;
+}
+
 static bool stub_draw_texture(Renderer2D *r, Renderer2DTexture texture,
                               float x, float y, float w, float h,
                               float rotation, float scale_x, float scale_y) {
@@ -645,6 +656,25 @@ static void sdl_free_texture(Renderer2D *r, Renderer2DTexture texture) {
     }
 }
 
+static bool sdl_texture_valid(Renderer2D *r, Renderer2DTexture texture) {
+    if (!r || texture == RENDERER2D_TEXTURE_INVALID ||
+        texture > r->texture_count)
+        return false;
+    return r->textures[texture - 1] != NULL;
+}
+
+static bool sdl_texture_size(Renderer2D *r, Renderer2DTexture texture,
+                             int *width, int *height) {
+    if (!r || texture == RENDERER2D_TEXTURE_INVALID ||
+        texture > r->texture_count || !r->textures[texture - 1])
+        return false;
+    float w = 0, h = 0;
+    if (!SDL_GetTextureSize(r->textures[texture - 1], &w, &h)) return false;
+    if (width) *width = (int)w;
+    if (height) *height = (int)h;
+    return true;
+}
+
 static bool sdl_draw_texture(Renderer2D *r, Renderer2DTexture texture,
                              float x, float y, float w, float h,
                              float rotation, float scale_x, float scale_y) {
@@ -1065,6 +1095,23 @@ void renderer_2d_free_texture(Renderer2D *r, Renderer2DTexture texture) {
     stub_free_texture(r, texture);
 #else
     sdl_free_texture(r, texture);
+#endif
+}
+
+bool renderer_2d_texture_valid(Renderer2D *r, Renderer2DTexture texture) {
+#ifndef REDEN_HAVE_SDL3
+    return stub_texture_valid(r, texture);
+#else
+    return sdl_texture_valid(r, texture);
+#endif
+}
+
+bool renderer_2d_texture_size(Renderer2D *r, Renderer2DTexture texture,
+                              int *width, int *height) {
+#ifndef REDEN_HAVE_SDL3
+    return stub_texture_size(r, texture, width, height);
+#else
+    return sdl_texture_size(r, texture, width, height);
 #endif
 }
 

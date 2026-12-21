@@ -218,6 +218,10 @@ add_executable(gc_profile_test tests/gc_profile_test.c)
 target_link_libraries(gc_profile_test PRIVATE arbiter)
 add_test(NAME GCProfileTest COMMAND gc_profile_test)
 
+add_executable(render_driver_test tests/render_driver_test.c)
+target_link_libraries(render_driver_test PRIVATE anima)
+add_test(NAME RenderDriverTest COMMAND render_driver_test)
+
 if(TARGET SDL3::SDL3)
     add_executable(performance_interactive_test tests/performance_interactive_test.c)
     target_include_directories(performance_interactive_test PRIVATE anima/include arbiter/include)

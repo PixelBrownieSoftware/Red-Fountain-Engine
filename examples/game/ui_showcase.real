@@ -200,7 +200,7 @@
                 640 190 320 24 1)
   (ui-draw-button 640 400 160 32 "Click me" 1)
 
-  (let ((pos (renderer-mouse-pos)))
+  (let ((pos (display-mouse-pos)))
     (let ((info (string-append
                   "mouse " (write-to-string (car pos)) ","
                   (write-to-string (car (cdr pos)))

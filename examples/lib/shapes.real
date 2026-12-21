@@ -46,7 +46,7 @@
       (else 0))))
 
 (define (ui-draw-primitive-line x1 y1 x2 y2 colour thickness)
-  (renderer-draw-line x1 y1 x2 y2
+  (draw-line x1 y1 x2 y2
     (shapes-colour-r colour) (shapes-colour-g colour)
     (shapes-colour-b colour) (shapes-colour-a colour)
     thickness))

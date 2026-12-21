@@ -570,9 +570,14 @@ and `leon.real` are example character looks. The procedural colour-picker
 gradient atlas is generated at runtime by C and cached as a texture; no
 gradient PNG is required.
 
-REAL can load and draw PNGs via the renderer texture API. The image demo uses
-the Red Fountain logo (`redenfountaininteractivelogo.png`); keep image/license
-details in `REAL_REFERENCE.md` and `docs/RENDERER.md`.
+REAL can load and draw PNGs via the renderer texture API. REAL emits
+renderer-neutral draw commands (`draw-clear`, `draw-rect`, `draw-line`,
+`draw-text`, `draw-texture`, `draw-texture-region`) into a C-side command
+buffer; an SDL3 driver adapter executes them, while legacy `renderer-*` names
+remain compatibility aliases. A recording/headless driver provides
+deterministic command-list tests without SDL. The image demo uses the Red
+Fountain logo (`redenfountaininteractivelogo.png`); keep image/license details
+in `REAL_REFERENCE.md` and `docs/RENDERER.md`.
 
 ## REALITY and REAL source workflow
 

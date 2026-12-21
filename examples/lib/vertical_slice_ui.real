@@ -42,11 +42,11 @@
 ; --------------------------------------------------------------- primitives
 
 (define (vsu-fill colour x y w h)
-  (renderer-draw-rect x y w h
+  (draw-rect x y w h
     (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 1))
 
 (define (vsu-fill-alpha colour x y w h alpha)
-  (renderer-draw-rect x y w h
+  (draw-rect x y w h
     (nth 0 colour) (nth 1 colour) (nth 2 colour) alpha 1))
 
 (define (vsu-draw-border x y w h thickness colour)
@@ -65,7 +65,7 @@
         #f)))
 
 (define (vsu-draw-text text x y colour scale)
-  (renderer-draw-text text x y
+  (draw-text text x y
     (nth 0 colour) (nth 1 colour) (nth 2 colour) 255 scale))
 
 (define (vsu-draw-panel x y w h)
@@ -81,7 +81,7 @@
   (vsu-draw-text text x y vsu-muted scale))
 
 (define (vsu-draw-shell-button rect label active)
-  (let* ((pos (renderer-mouse-pos))
+  (let* ((pos (display-mouse-pos))
          (hover (pl-in-rect? rect (car pos) (nth 1 pos)))
          (fill (if active
                    vsu-accent

@@ -210,7 +210,7 @@
                     (entity-get gallery "dropdown")
                     (= (entity-get gallery "focus") 3) 1)
 
-  (renderer-draw-rect 600 125 620 440 31 36 48 255 1)
+  (draw-rect 600 125 620 440 31 36 48 255 1)
   (ui-draw-label 625 150 "Accessible description (text-only)" 570 28 "left" 1 #f)
   (draw-text-box (gallery-description) 625 195 560 70 "left" 1)
   (ui-draw-label 625 285 "Textarea example" 560 24 "left" 1 #f)

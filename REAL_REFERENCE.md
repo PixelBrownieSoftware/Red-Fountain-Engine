@@ -406,46 +406,64 @@ interpreter-global functions.
   text input report errors. `KEY-LGUI` and `KEY-RGUI` identify Command/Super.
   Browser system-clipboard paste was unavailable in the tested build; IME
   composition and a native accessibility bridge are not implemented.
-- Renderer examples: `(renderer-clear r g b a)`,
-  `(renderer-draw-rect x y w h r g b a filled)`,
-  `(renderer-draw-line x1 y1 x2 y2 r g b a [thickness])`,
-  `(renderer-draw-text text x y r g b a scale)`,
-  `(measure-text text scale)`, `(renderer-mouse-pos)`, `(renderer-size)`,
-  `(renderer-set-size width height)` and `(renderer-set-cursor name)`.
+- Renderer primitives are renderer/driver-agnostic: REAL enqueues commands into
+  a C-side command buffer and the active driver executes them at frame end. The
+  generic draw names are `(draw-clear r g b a)`,
+  `(draw-rect x y w h r g b a filled)`,
+  `(draw-line x1 y1 x2 y2 r g b a [thickness])`,
+  `(draw-text text x y r g b a scale)`, `(draw-texture handle x y width height)`
+  and `(draw-texture-region handle sx sy sw sh x y width height)`. Frame/lifecycle
+  helpers for explicit hosts are `(display-begin-frame)`, `(display-end-frame)`,
+  `(display-present)`, `(display-submit)`, `(display-init width height title)`,
+  `(display-shutdown)` and `(display-available?)`. Driver capabilities use
+  `(measure-text text scale)`, `(display-mouse-pos)`, `(display-size)`,
+  `(display-set-size width height)`, `(display-set-cursor name)`,
+  `(display-load-texture path)`, `(display-load-palette-texture path swaps)`,
+  `(display-gradient-atlas)`, `(display-free-texture handle)`,
+  `(display-image-size path)` and `(display-image-pixel path x y)`.
+  The older `renderer-*` names (`renderer-clear`, `renderer-draw-rect`,
+  `renderer-draw-line`, `renderer-draw-text`, `renderer-draw-texture`,
+  `renderer-draw-texture-region`, `renderer-load-texture`, `renderer-mouse-pos`,
+  `renderer-size`, `renderer-set-size`, `renderer-set-cursor`,
+  `renderer-available?`, frame helpers and texture helpers) remain as
+  compatibility aliases through the same command buffer. `draw-image` and
+  `draw-image-region` alias `draw-texture`/`draw-texture-region`.
   Colours are 0–255; rectangle `filled` is numeric 1/0.
-  `renderer-set-size` requires bounded integer dimensions (width 320–7680,
-  height 240–4320). `renderer-set-cursor` accepts `"default"`, `"ew-resize"`,
+  `display-set-size` requires bounded integer dimensions (width 320–7680,
+  height 240–4320). `display-set-cursor` accepts `"default"`, `"ew-resize"`,
   `"ns-resize"`, `"nwse-resize"`, `"nesw-resize"` or `"move"` and returns
-  `#t`/`#f`. Renderer functions need their enabled interactive backend.
+  `#t`/`#f`. Renderer functions need the enabled interactive backend. In
+  headless/CLI builds the renderer module is skipped; draw calls report clean
+  errors/false until a driver is attached.
   `examples/lib/shapes.real` builds presentation helpers on top:
   `ui-draw-line`, `ui-draw-dashed-line`, `ui-draw-dotted-line`,
   `ui-draw-polyline`, `ui-draw-quadratic-curve`, and the
   `ui-line-solid`/`ui-line-dashed`/`ui-line-dotted` styles.
-- `(renderer-load-texture path)` returns a numeric handle or `nil`;
-  `(renderer-draw-texture handle x y width height)` draws the entire image
-  centered on `(x y)`. Optional `rotation scale-x scale-y` rotate around that
-  centre in radians and scale the image. Positive angles rotate clockwise.
-  `(renderer-free-texture handle)` releases it. Numeric zero is truthy:
+- `(display-load-texture path)` returns a numeric handle or `nil`;
+  `(draw-texture handle x y width height)` draws the entire image centered on
+  `(x y)`. Optional `rotation scale-x scale-y` rotate around that centre in
+  radians and scale the image. Positive angles rotate clockwise.
+  `(display-free-texture handle)` releases it. Numeric zero is truthy:
   use `(if handle ...)`, not a C-style zero check.
 - Sound is not part of RedFountainEngine; the former SDL3/REAL sound module
   was moved to the separate BlueFountainEngine project. Do not expect
   `sound-*` builtins here.
-- `(renderer-draw-texture-region handle sx sy sw sh x y width height)` draws a
+- `(draw-texture-region handle sx sy sw sh x y width height)` draws a
   pixel-art source rectangle at a **top-left** destination, using nearest-neighbor
   scaling. Optional trailing booleans `flip-x flip-y` flip the source region;
   an optional final rotation in radians rotates around the destination centre.
   Rotation can also be supplied alone, without the flip booleans. Positive
   angles rotate clockwise. For example:
-  `(renderer-draw-texture-region sheet 0 0 32 32 100 100 64 64 #t #f 1.5708)`.
+  `(draw-texture-region sheet 0 0 32 32 100 100 64 64 #t #f 1.5708)`.
   It returns `#f` for a missing handle, out-of-bounds source or invalid
-  dimensions. `(renderer-image-pixel path x y)` reads original `(r g b a)`
+  dimensions. `(display-image-pixel path x y)` reads original `(r g b a)`
   bytes from a PNG/image and reports invalid paths or coordinates. It caches
   the last decoded path and checks file metadata before reuse. Size, timestamp
   or file identity changes invalidate the cache; unchanged metadata cannot
   guarantee detection of every possible change. Existing textures are not
   automatically reloaded.
-  `(renderer-image-size path)` returns `(width height)` in pixels.
-  `(renderer-load-palette-texture path swaps)` loads a texture with
+  `(display-image-size path)` returns `(width height)` in pixels.
+  `(display-load-palette-texture path swaps)` loads a texture with
   exact RGB replacements; each item of `swaps` is `(from-r from-g from-b to-r
   to-g to-b)` with integer components 0–255. Alpha is preserved, matching is
   against the original image, first matching swap wins, and the limit is 64.
@@ -624,15 +642,16 @@ only when an event arrives, not at a fixed frame rate.
       (entity-set counter "value" (- (entity-get counter "value") 1))))
 
 (define (render)
-  (renderer-clear 0 0 0 255)
-  (renderer-draw-text
+  (draw-clear 0 0 0 255)
+  (draw-text
     (string-append "Count: " (write-to-string (entity-get counter "value")))
     40 40 255 255 255 255 1))
 ```
 
 `render` runs within the engine-owned frame; do not call frame
-begin/present yourself. Text is rendered as one colour per draw call. Use
-`(measure-text "text" 1)` to obtain `(width height)` in pixels.
+begin/present yourself. Draw calls enqueue renderer-neutral commands that the
+active driver executes at frame end. Text is rendered as one colour per draw
+call. Use `(measure-text "text" 1)` to obtain `(width height)` in pixels.
 
 ## Existing REAL libraries
 
@@ -704,7 +723,7 @@ state, input routing and rendering. With both UI libraries loaded:
   `(ui-draw-button x y width height text scale)` draws and returns whether
   it is hovered; it does not detect clicks. Pair the hit test with
   `(mouse-button-pressed? MOUSE-LEFT)` in `update`, after loading input
-  constants. `(renderer-mouse-pos)` returns `(x y)`.
+  constants. `(display-mouse-pos)` returns `(x y)`.
 - `(ui-draw-label x y text width height align scale bg)` draws a label;
   alignment is `"left"`, `"center"` or `"right"`, and `bg` is truthy
   or false. `(draw-text-box text x y width height align scale)` wraps text.

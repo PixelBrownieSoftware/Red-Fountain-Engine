@@ -1,4 +1,5 @@
 #include "renderer_2d.h"
+#include "render_driver.h"
 #include "game_context.h"
 #include "platform_module.h"
 #include "lisp.h"
@@ -21,7 +22,7 @@
  * character as a textured quad. All SDL types stay inside renderer_2d.c.
  */
 
-static Renderer2D *renderer_from_env(lisp_env *env) {
+static RenderDevice *renderer_from_env(lisp_env *env) {
     if (!env) return NULL;
     GameContext *ctx = lisp_env_host_data(env);
     return platform_module_backend_by_name(ctx, "renderer");
@@ -51,7 +52,7 @@ static lisp_value *number_list(const double *numbers, size_t count) {
 /* ============================ TEXT RENDERING ============================ */
 
 static lisp_value *builtin_renderer_draw_text(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-draw-text: no renderer"); return lisp_nil(); }
 
     /* (draw-text text x y [r g b a scale]) */
@@ -96,20 +97,17 @@ static lisp_value *builtin_renderer_draw_text(lisp_env *env, lisp_value *args) {
         scale = cur->data.cons.car->data.number;
     }
 
-    Renderer2DTexture font = renderer_2d_font_texture(r);
-    if (font == RENDERER2D_TEXTURE_INVALID) return lisp_nil();
-
-    return lisp_bool(renderer_2d_draw_text(r, font, text,
-                                           (float)x, (float)y,
-                                           red, green, blue, alpha,
-                                           (float)scale));
+    return lisp_bool(render_device_draw_text(r, text,
+                                             (float)x, (float)y,
+                                             red, green, blue, alpha,
+                                             (float)scale));
 }
 
 /* ============================ TEXT MEASUREMENT ============================ */
 
 /* (measure-text text [scale]) -> (width height) in pixels */
 static lisp_value *builtin_measure_text(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("measure-text: no renderer"); return lisp_nil(); }
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING) {
         lisp_transaction_error("measure-text expects (text [scale])");
@@ -120,7 +118,7 @@ static lisp_value *builtin_measure_text(lisp_env *env, lisp_value *args) {
     if (args->data.cons.cdr->type == LISP_CONS)
         scale = args->data.cons.cdr->data.cons.car->data.number;
     float w = 0, h = 0;
-    if (!renderer_2d_measure_text(r, text, (float)scale, &w, &h)) return lisp_nil();
+    if (!render_device_measure_text(r, text, (float)scale, &w, &h)) return lisp_nil();
     double dimensions[] = {w, h};
     return number_list(dimensions, 2);
 }
@@ -129,10 +127,10 @@ static lisp_value *builtin_measure_text(lisp_env *env, lisp_value *args) {
 
 static lisp_value *builtin_renderer_mouse_pos(lisp_env *env, lisp_value *args) {
     (void)args;
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-mouse-pos: no renderer"); return lisp_nil(); }
     int mx = 0, my = 0;
-    if (!renderer_2d_mouse_pos(r, &mx, &my)) return lisp_nil();
+    if (!render_device_mouse_pos(r, &mx, &my)) return lisp_nil();
     double position[] = {mx, my};
     return number_list(position, 2);
 }
@@ -140,7 +138,7 @@ static lisp_value *builtin_renderer_mouse_pos(lisp_env *env, lisp_value *args) {
 /* ============================ CURSOR ============================ */
 
 static lisp_value *builtin_renderer_set_cursor(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) {
         lisp_transaction_error("renderer-set-cursor: no renderer");
         return lisp_bool(false);
@@ -166,18 +164,20 @@ static lisp_value *builtin_renderer_set_cursor(lisp_env *env, lisp_value *args) 
         lisp_transaction_error("renderer-set-cursor: unknown cursor name");
         return lisp_bool(false);
     }
-    return lisp_bool(renderer_2d_set_cursor(r, cursor));
+    return lisp_bool(render_device_set_cursor(r, (int)cursor));
 }
 
 /* ============================ EXISTING BUILTINS ============================ */
 
 static lisp_value *builtin_renderer_available(lisp_env *env, lisp_value *args) {
-    (void)env; (void)args;
+    (void)args;
+    RenderDevice *device = renderer_from_env(env);
+    if (device) return lisp_bool(render_device_available(device));
     return lisp_bool(renderer_2d_available());
 }
 
 static lisp_value *builtin_renderer_init(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) {
         lisp_transaction_error("renderer-init: no renderer backend available");
         return lisp_nil();
@@ -196,7 +196,7 @@ static lisp_value *builtin_renderer_init(lisp_env *env, lisp_value *args) {
         lisp_transaction_error("renderer-init: title must be a string");
         return lisp_nil();
     }
-    if (!renderer_2d_init(r, width, height, title_val->data.string)) {
+    if (!render_device_init(r, width, height, title_val->data.string)) {
         lisp_transaction_error("renderer-init: backend initialization failed");
         return lisp_nil();
     }
@@ -205,35 +205,42 @@ static lisp_value *builtin_renderer_init(lisp_env *env, lisp_value *args) {
 
 static lisp_value *builtin_renderer_shutdown(lisp_env *env, lisp_value *args) {
     (void)args;
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) return lisp_nil();
-    renderer_2d_shutdown(r);
+    render_device_shutdown(r);
     return lisp_nil();
 }
 
 static lisp_value *builtin_renderer_begin_frame(lisp_env *env, lisp_value *args) {
     (void)args;
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-begin-frame: no renderer"); return lisp_nil(); }
-    return lisp_bool(renderer_2d_begin_frame(r));
+    return lisp_bool(render_device_begin_frame(r));
 }
 
 static lisp_value *builtin_renderer_end_frame(lisp_env *env, lisp_value *args) {
     (void)args;
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-end-frame: no renderer"); return lisp_nil(); }
-    return lisp_bool(renderer_2d_end_frame(r));
+    return lisp_bool(render_device_end_frame(r));
 }
 
 static lisp_value *builtin_renderer_present(lisp_env *env, lisp_value *args) {
     (void)args;
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-present: no renderer"); return lisp_nil(); }
-    return lisp_bool(renderer_2d_present(r));
+    return lisp_bool(render_device_present(r));
+}
+
+static lisp_value *builtin_display_submit(lisp_env *env, lisp_value *args) {
+    (void)args;
+    RenderDevice *r = renderer_from_env(env);
+    if (!r) { lisp_transaction_error("display-submit: no renderer"); return lisp_nil(); }
+    return lisp_bool(render_device_submit(r));
 }
 
 static lisp_value *builtin_renderer_clear(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-clear: no renderer"); return lisp_nil(); }
     if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_CONS) {
         lisp_transaction_error("renderer-clear expects (r g b a)");
@@ -248,35 +255,35 @@ static lisp_value *builtin_renderer_clear(lisp_env *env, lisp_value *args) {
         lisp_transaction_error("renderer-clear: all arguments must be numbers");
         return lisp_nil();
     }
-    return lisp_bool(renderer_2d_clear(r,
+    return lisp_bool(render_device_clear(r,
         number_to_u8_val(r_val->data.number), number_to_u8_val(g_val->data.number),
         number_to_u8_val(b_val->data.number), number_to_u8_val(a_val->data.number)));
 }
 
 static lisp_value *builtin_renderer_load_texture(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-load-texture: no renderer"); return lisp_nil(); }
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
         args->data.cons.cdr->type != LISP_NIL) {
         lisp_transaction_error("renderer-load-texture expects exactly one string path");
         return lisp_nil();
     }
-    Renderer2DTexture handle = renderer_2d_load_texture(r, args->data.cons.car->data.string);
+    uint32_t handle = render_device_load_texture(r, args->data.cons.car->data.string);
     if (handle == RENDERER2D_TEXTURE_INVALID) return lisp_nil();
     return lisp_number((double)handle);
 }
 
 static lisp_value *builtin_renderer_gradient_atlas(lisp_env *env, lisp_value *args) {
     (void)args;
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-gradient-atlas: no renderer"); return lisp_nil(); }
-    Renderer2DTexture handle = renderer_2d_gradient_atlas(r);
+    uint32_t handle = render_device_gradient_atlas(r);
     if (handle == RENDERER2D_TEXTURE_INVALID) return lisp_nil();
     return lisp_number((double)handle);
 }
 
 static lisp_value *builtin_renderer_load_palette_texture(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-load-palette-texture: no renderer"); return lisp_nil(); }
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
         args->data.cons.cdr->type != LISP_CONS ||
@@ -284,7 +291,7 @@ static lisp_value *builtin_renderer_load_palette_texture(lisp_env *env, lisp_val
         lisp_transaction_error("renderer-load-palette-texture expects (path swaps)");
         return lisp_nil();
     }
-    Renderer2DColorSwap swaps[64];
+    RenderColorSwap swaps[64];
     unsigned int count = 0;
     lisp_value *entries = args->data.cons.cdr->data.cons.car;
     while (entries->type == LISP_CONS) {
@@ -320,13 +327,13 @@ static lisp_value *builtin_renderer_load_palette_texture(lisp_env *env, lisp_val
         lisp_transaction_error("renderer-load-palette-texture: swaps must be a list");
         return lisp_nil();
     }
-    Renderer2DTexture handle = renderer_2d_load_palette_texture(
+    uint32_t handle = render_device_load_palette_texture(
         r, args->data.cons.car->data.string, swaps, count);
     return handle == RENDERER2D_TEXTURE_INVALID ? lisp_nil() : lisp_number((double)handle);
 }
 
 static lisp_value *builtin_renderer_draw_texture_region(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-draw-texture-region: no renderer"); return lisp_nil(); }
     double values[9];
     lisp_value *cur = args;
@@ -366,7 +373,16 @@ static lisp_value *builtin_renderer_draw_texture_region(lisp_env *env, lisp_valu
         lisp_transaction_error("renderer-draw-texture-region: invalid arguments");
         return lisp_nil();
     }
-    return lisp_bool(renderer_2d_draw_texture_region_rotated(r, (Renderer2DTexture)values[0],
+    uint32_t texture = (uint32_t)values[0];
+    int texture_width = 0, texture_height = 0;
+    if (values[1] < 0 || values[2] < 0 || values[3] <= 0 || values[4] <= 0 ||
+        values[7] <= 0 || values[8] <= 0 ||
+        !render_device_texture_valid(r, texture) ||
+        !render_device_texture_size(r, texture, &texture_width, &texture_height) ||
+        values[1] + values[3] > (double)texture_width ||
+        values[2] + values[4] > (double)texture_height)
+        return lisp_bool(false);
+    return lisp_bool(render_device_draw_texture_region(r, texture,
         (float)values[1], (float)values[2], (float)values[3], (float)values[4],
         (float)values[5], (float)values[6], (float)values[7], (float)values[8],
         flip_x, flip_y, (float)rotation));
@@ -422,19 +438,19 @@ static lisp_value *builtin_renderer_image_pixel(lisp_env *env, lisp_value *args)
 }
 
 static lisp_value *builtin_renderer_free_texture(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-free-texture: no renderer"); return lisp_nil(); }
     if (args->type != LISP_CONS || args->data.cons.car->type != LISP_NUMBER ||
         args->data.cons.cdr->type != LISP_NIL) {
         lisp_transaction_error("renderer-free-texture expects exactly one number handle");
         return lisp_nil();
     }
-    renderer_2d_free_texture(r, (Renderer2DTexture)args->data.cons.car->data.number);
+    render_device_free_texture(r, (uint32_t)args->data.cons.car->data.number);
     return lisp_nil();
 }
 
 static lisp_value *builtin_renderer_draw_texture(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-draw-texture: no renderer"); return lisp_nil(); }
 
     if (args->type != LISP_CONS) {
@@ -467,13 +483,15 @@ static lisp_value *builtin_renderer_draw_texture(lisp_env *env, lisp_value *args
         scale_y = cur->data.cons.car->data.number;
     }
 
-    return lisp_bool(renderer_2d_draw_texture(r,
-        (Renderer2DTexture)texture, (float)x, (float)y, (float)w, (float)h,
+    if (!render_device_texture_valid(r, (uint32_t)texture))
+        return lisp_bool(false);
+    return lisp_bool(render_device_draw_texture(r,
+        (uint32_t)texture, (float)x, (float)y, (float)w, (float)h,
         (float)rotation, (float)scale_x, (float)scale_y));
 }
 
 static lisp_value *builtin_renderer_draw_rect(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-draw-rect: no renderer"); return lisp_nil(); }
 
     /* (rect x y w h r g b a [filled]) */
@@ -501,14 +519,14 @@ static lisp_value *builtin_renderer_draw_rect(lisp_env *env, lisp_value *args) {
     bool filled = true;
     if (cur->type == LISP_CONS) filled = (cur->data.cons.car->data.number != 0);
 
-    return lisp_bool(renderer_2d_draw_rect(r,
+    return lisp_bool(render_device_draw_rect(r,
         (float)x, (float)y, (float)w, (float)h,
         number_to_u8_val(red), number_to_u8_val(green),
         number_to_u8_val(blue), number_to_u8_val(alpha), filled));
 }
 
 static lisp_value *builtin_renderer_draw_line(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-draw-line: no renderer"); return lisp_nil(); }
 
     /* (renderer-draw-line x1 y1 x2 y2 r g b a [thickness]) */
@@ -543,7 +561,7 @@ static lisp_value *builtin_renderer_draw_line(lisp_env *env, lisp_value *args) {
         return lisp_nil();
     }
 
-    return lisp_bool(renderer_2d_draw_line(r,
+    return lisp_bool(render_device_draw_line(r,
         (float)x1, (float)y1, (float)x2, (float)y2, (float)thickness,
         number_to_u8_val(red), number_to_u8_val(green),
         number_to_u8_val(blue), number_to_u8_val(alpha)));
@@ -551,16 +569,16 @@ static lisp_value *builtin_renderer_draw_line(lisp_env *env, lisp_value *args) {
 
 static lisp_value *builtin_renderer_size(lisp_env *env, lisp_value *args) {
     (void)args;
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) { lisp_transaction_error("renderer-size: no renderer"); return lisp_nil(); }
     int w = 0, h = 0;
-    renderer_2d_size(r, &w, &h);
+    render_device_get_size(r, &w, &h);
     double dimensions[] = {w, h};
     return number_list(dimensions, 2);
 }
 
 static lisp_value *builtin_renderer_set_size(lisp_env *env, lisp_value *args) {
-    Renderer2D *r = renderer_from_env(env);
+    RenderDevice *r = renderer_from_env(env);
     if (!r) {
         lisp_transaction_error("renderer-set-size: no renderer");
         return lisp_bool(false);
@@ -581,7 +599,7 @@ static lisp_value *builtin_renderer_set_size(lisp_env *env, lisp_value *args) {
         lisp_transaction_error("renderer-set-size dimensions must be bounded integers");
         return lisp_bool(false);
     }
-    return lisp_bool(renderer_2d_set_size(r, (int)width, (int)height));
+    return lisp_bool(render_device_set_size(r, (int)width, (int)height));
 }
 
 void renderer_bindings_register(lisp_env *env) {
@@ -610,4 +628,61 @@ void renderer_bindings_register(lisp_env *env) {
     lisp_env_define(env, "renderer-set-size",
                     lisp_builtin(builtin_renderer_set_size, "renderer-set-size"));
     lisp_env_define(env, "measure-text", lisp_builtin(builtin_measure_text, "measure-text"));
+
+    /* Renderer-agnostic generic aliases for the Arbiter draw/driver protocol. */
+    lisp_env_define(env, "display-available?",
+                    lisp_builtin(builtin_renderer_available, "display-available?"));
+    lisp_env_define(env, "display-init",
+                    lisp_builtin(builtin_renderer_init, "display-init"));
+    lisp_env_define(env, "display-shutdown",
+                    lisp_builtin(builtin_renderer_shutdown, "display-shutdown"));
+    lisp_env_define(env, "display-begin-frame",
+                    lisp_builtin(builtin_renderer_begin_frame, "display-begin-frame"));
+    lisp_env_define(env, "display-end-frame",
+                    lisp_builtin(builtin_renderer_end_frame, "display-end-frame"));
+    lisp_env_define(env, "display-present",
+                    lisp_builtin(builtin_renderer_present, "display-present"));
+    lisp_env_define(env, "draw-clear",
+                    lisp_builtin(builtin_renderer_clear, "draw-clear"));
+    lisp_env_define(env, "draw-rect",
+                    lisp_builtin(builtin_renderer_draw_rect, "draw-rect"));
+    lisp_env_define(env, "draw-line",
+                    lisp_builtin(builtin_renderer_draw_line, "draw-line"));
+    lisp_env_define(env, "draw-text",
+                    lisp_builtin(builtin_renderer_draw_text, "draw-text"));
+    lisp_env_define(env, "display-submit",
+                    lisp_builtin(builtin_display_submit, "display-submit"));
+    lisp_env_define(env, "draw-texture",
+                    lisp_builtin(builtin_renderer_draw_texture, "draw-texture"));
+    lisp_env_define(env, "draw-texture-region",
+                    lisp_builtin(builtin_renderer_draw_texture_region,
+                                 "draw-texture-region"));
+    lisp_env_define(env, "draw-image",
+                    lisp_builtin(builtin_renderer_draw_texture, "draw-image"));
+    lisp_env_define(env, "draw-image-region",
+                    lisp_builtin(builtin_renderer_draw_texture_region,
+                                 "draw-image-region"));
+    lisp_env_define(env, "display-mouse-pos",
+                    lisp_builtin(builtin_renderer_mouse_pos, "display-mouse-pos"));
+    lisp_env_define(env, "display-set-cursor",
+                    lisp_builtin(builtin_renderer_set_cursor, "display-set-cursor"));
+    lisp_env_define(env, "display-size",
+                    lisp_builtin(builtin_renderer_size, "display-size"));
+    lisp_env_define(env, "display-set-size",
+                    lisp_builtin(builtin_renderer_set_size, "display-set-size"));
+    lisp_env_define(env, "display-load-texture",
+                    lisp_builtin(builtin_renderer_load_texture, "display-load-texture"));
+    lisp_env_define(env, "display-load-palette-texture",
+                    lisp_builtin(builtin_renderer_load_palette_texture,
+                                 "display-load-palette-texture"));
+    lisp_env_define(env, "display-gradient-atlas",
+                    lisp_builtin(builtin_renderer_gradient_atlas,
+                                 "display-gradient-atlas"));
+    lisp_env_define(env, "display-free-texture",
+                    lisp_builtin(builtin_renderer_free_texture,
+                                 "display-free-texture"));
+    lisp_env_define(env, "display-image-size",
+                    lisp_builtin(builtin_renderer_image_size, "display-image-size"));
+    lisp_env_define(env, "display-image-pixel",
+                    lisp_builtin(builtin_renderer_image_pixel, "display-image-pixel"));
 }

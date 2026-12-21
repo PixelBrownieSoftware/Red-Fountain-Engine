@@ -684,7 +684,7 @@
       nil
       (let ((y-row (de-row-y y row)))
         (if (selected-fn index)
-            (renderer-draw-rect x y-row width 24 55 78 112 255 1))
+            (draw-rect x y-row width 24 55 78 112 255 1))
         (ui-draw-colored-text (label-fn (car items) index)
           (+ x 6) (+ y-row 4)
           (if (selected-fn index) 235 190)
@@ -699,7 +699,7 @@
         nil
         (let ((y (de-row-y 132 row)))
           (if (= index (de-file-index))
-              (renderer-draw-rect 20 y 230 24 55 78 112 255 1))
+              (draw-rect 20 y 230 24 55 78 112 255 1))
           (ui-draw-colored-text (nth index files) 26 (+ y 4)
             (if (= index (de-file-index)) 235 190)
             (if (= index (de-file-index)) 242 205)
@@ -712,7 +712,7 @@
         nil
         (let ((y (de-row-y 132 row)))
           (if (= index (de-section-index))
-              (renderer-draw-rect 260 y 220 24 55 78 112 255 1))
+              (draw-rect 260 y 220 24 55 78 112 255 1))
           (ui-draw-colored-text (de-section-label (nth index sections))
             266 (+ y 4)
             (if (= index (de-section-index)) 235 190)
@@ -726,7 +726,7 @@
         nil
         (let ((y (de-row-y 132 row)))
           (if (= index (de-record-index))
-              (renderer-draw-rect 500 y 340 24 55 78 112 255 1))
+              (draw-rect 500 y 340 24 55 78 112 255 1))
           (ui-draw-colored-text (de-record-label (nth index records) index)
             506 (+ y 4)
             (if (= index (de-record-index)) 235 190)
@@ -742,7 +742,7 @@
         nil
         (let ((y (de-row-y 132 row)))
           (if (= index (de-field-index))
-              (renderer-draw-rect 860 y 360 24 55 78 112 255 1))
+              (draw-rect 860 y 360 24 55 78 112 255 1))
           (ui-draw-colored-text
             (string-append (de-field-label section-name index) ": "
               (string-take (write-data (nth index record)) 28))
@@ -753,8 +753,8 @@
           (de-draw-field-rows start (+ row 1) (+ index 1) section-name)))))
 
 (define (de-render)
-  (renderer-clear 14 16 22 255)
-  (let* ((size (renderer-size))
+  (draw-clear 14 16 22 255)
+  (let* ((size (display-size))
         (path (de-path))
         (dirty (entity-get data-editor-state "dirty"))
         (section (de-current-section))
@@ -772,10 +772,10 @@
     (ui-draw-colored-text
       "Tab pane · Up/Down select · Enter open/edit/apply · Esc back · Ctrl+S save"
       24 80 170 185 205 255 1)
-    (renderer-draw-rect 20 100 230 320 26 31 41 255 1)
-    (renderer-draw-rect 260 100 220 320 26 31 41 255 1)
-    (renderer-draw-rect 500 100 340 320 26 31 41 255 1)
-    (renderer-draw-rect 860 100 360 320 26 31 41 255 1)
+    (draw-rect 20 100 230 320 26 31 41 255 1)
+    (draw-rect 260 100 220 320 26 31 41 255 1)
+    (draw-rect 500 100 340 320 26 31 41 255 1)
+    (draw-rect 860 100 360 320 26 31 41 255 1)
     (ui-draw-colored-text "Files" 26 106 240 245 250 255 1)
     (ui-draw-colored-text "Sections" 266 106 240 245 250 255 1)
     (ui-draw-colored-text "Records" 506 106 240 245 250 255 1)
@@ -794,7 +794,7 @@
           nil))
     (if (de-editing?)
         (begin
-          (renderer-draw-rect 20 440 1200 64 34 40 54 255 1)
+          (draw-rect 20 440 1200 64 34 40 54 255 1)
           (ui-draw-colored-text
             (string-append "Edit field " (write-to-string (de-field-index()))
                            " (" (de-field-label section-name (de-field-index()))

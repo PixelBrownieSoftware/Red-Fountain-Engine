@@ -1,5 +1,5 @@
 #include "platform_module.h"
-#include "renderer_2d.h"
+#include "render_driver.h"
 #include "game_context.h"
 #include "lisp.h"
 #include "reload.h"
@@ -39,20 +39,20 @@ static int display_config_number(lisp_value *config, const char *key,
  */
 
 static void *renderer_create(void) {
-    return renderer_2d_create();
+    return render_device_create_sdl();
 }
 
 static void renderer_destroy(void **backend) {
     if (backend && *backend) {
-        Renderer2D *r = *backend;
-        renderer_2d_destroy(&r);
+        RenderDevice *device = *backend;
+        render_device_destroy(&device);
         *backend = NULL;
     }
 }
 
 static bool renderer_init(void *backend, struct GameContext *ctx) {
-    Renderer2D *r = backend;
-    if (!r) return false;
+    RenderDevice *device = backend;
+    if (!device) return false;
 
     /* Read window config from engine-config (passive S-expression data). */
     lisp_env *env = ctx->game_env;
@@ -100,13 +100,13 @@ static bool renderer_init(void *backend, struct GameContext *ctx) {
         }
     }
 
-    return renderer_2d_init(r, width, height, title);
+    return render_device_init(device, width, height, title);
 }
 
 static void renderer_shutdown(void *backend, struct GameContext *ctx) {
     (void)ctx;
-    Renderer2D *r = backend;
-    if (r) renderer_2d_shutdown(r);
+    RenderDevice *device = backend;
+    if (device) render_device_shutdown(device);
 }
 
 static void renderer_register_bindings(void *backend, struct lisp_env *env) {
@@ -115,17 +115,17 @@ static void renderer_register_bindings(void *backend, struct lisp_env *env) {
 }
 
 static void renderer_frame_begin(void *backend) {
-    Renderer2D *r = backend;
-    if (!r) return;
-    renderer_2d_begin_frame(r);
-    renderer_2d_clear(r, 20, 24, 32, 255);
+    RenderDevice *device = backend;
+    if (!device) return;
+    render_device_begin_frame(device);
+    render_device_clear(device, 20, 24, 32, 255);
 }
 
 static void renderer_frame_end(void *backend) {
-    Renderer2D *r = backend;
-    if (!r) return;
-    renderer_2d_end_frame(r);
-    renderer_2d_present(r);
+    RenderDevice *device = backend;
+    if (!device) return;
+    render_device_end_frame(device);
+    render_device_present(device);
 }
 
 static const PlatformModule renderer_module = {

@@ -1155,8 +1155,8 @@
   (if (not (entity-get rve-state "file-picker-open"))
       nil
       (begin
-        (renderer-draw-rect 420 150 700 430 25 28 36 255 1)
-        (renderer-draw-rect 420 150 700 36 38 44 55 255 1)
+        (draw-rect 420 150 700 430 25 28 36 255 1)
+        (draw-rect 420 150 700 36 38 44 55 255 1)
         (ui-draw-label 436 156 "Load assembly file — examples/asm" 600 26 "left" 0.85 #f)
         (let ((files (rve-picker-files))
               (scroll (entity-get rve-state "file-picker-scroll"))
@@ -1182,7 +1182,7 @@
             nil
             (let ((name (nth index files)))
               (if (= index selected)
-                  (renderer-draw-rect 432 y 656 22 55 75 110 255 1))
+                  (draw-rect 432 y 656 22 55 75 110 255 1))
               (align-left 444 (+ y 3) name 0.75)
               (rve-draw-picker-rows files scroll selected (+ local-row 1)))))))
 
@@ -1410,7 +1410,7 @@
     (else #t)))
 
 (define (rve-compiler-wheel dy)
-  (let ((pos (renderer-mouse-pos)))
+  (let ((pos (display-mouse-pos)))
     (if (and (not (= dy 0)) (>= (car pos) 630))
         (let* ((lines (entity-get rve-state "compiler-assembly-lines"))
                (maximum (ui-max 0 (- (length lines) rve-compiler-rows))))
@@ -1426,7 +1426,7 @@
       (let ((line (car lines))
             (row-y (+ y (* local-row 18))))
         (align-right (+ x 4) row-y (write-to-string (+ index 1)) 0.64 28)
-        (renderer-draw-text (string-take line max-cols)
+        (draw-text (string-take line max-cols)
                             (+ x 38) row-y 208 218 234 255 0.68)
         (rve-draw-compiler-code-lines (cdr lines) x y
                                       (+ local-row 1) (+ index 1) max-cols))))
@@ -1447,11 +1447,11 @@
                          scroll)))
          (final (ui-clamp wanted 0 maximum)))
     (entity-set rve-state "compiler-source-scroll" final)
-    (renderer-draw-rect 140 164 480 340 24 29 40 255 1)
-    (renderer-draw-rect 140 164 480 2 110 185 255 255 1)
+    (draw-rect 140 164 480 340 24 29 40 255 1)
+    (draw-rect 140 164 480 2 110 185 255 255 1)
     (let ((local-row (- caret-line final)))
       (if (and (>= local-row 0) (< local-row rve-compiler-rows))
-          (renderer-draw-rect 140 (+ 172 (* local-row 18)) 480 18
+          (draw-rect 140 (+ 172 (* local-row 18)) 480 18
                               38 48 65 255 1)
           nil)
       (rve-draw-compiler-code-lines
@@ -1470,8 +1470,8 @@
          (maximum (ui-max 0 (- (length lines) rve-compiler-rows)))
          (scroll (ui-clamp (entity-get rve-state "compiler-assembly-scroll") 0 maximum)))
     (entity-set rve-state "compiler-assembly-scroll" scroll)
-    (renderer-draw-rect 638 164 504 340 24 29 40 255 1)
-    (renderer-draw-rect 638 164 504 2 90 140 180 255 1)
+    (draw-rect 638 164 504 340 24 29 40 255 1)
+    (draw-rect 638 164 504 2 90 140 180 255 1)
     (if (null? lines)
         (draw-text-box "No assembly yet — fix the error and compile."
                        650 178 480 40 "left" 0.72)
@@ -1488,9 +1488,9 @@
   (if (not (entity-get rve-state "compiler-open"))
       nil
       (begin
-        (renderer-draw-rect 0 0 1280 720 5 7 11 220 1)
-        (renderer-draw-rect 120 64 1040 620 18 22 32 255 1)
-        (renderer-draw-rect 120 64 1040 38 38 44 55 255 1)
+        (draw-rect 0 0 1280 720 5 7 11 220 1)
+        (draw-rect 120 64 1040 620 18 22 32 255 1)
+        (draw-rect 120 64 1040 38 38 44 55 255 1)
         (ui-draw-label 140 72 "REAL compiler — generated assembly"
                        700 24 "left" 0.85 #f)
         (let ((sample (rve-compiler-current-sample)))
@@ -1937,7 +1937,7 @@
 (define (on-mouse-wheel dx dy)
   (if (entity-get rve-state "compiler-open")
       (rve-compiler-wheel dy)
-      (let ((pos (renderer-mouse-pos)))
+      (let ((pos (display-mouse-pos)))
         (if (and (not (= dy 0)) (>= (car pos) 32) (< (car pos) 400))
             (let ((max-scroll (ui-max 0 (- (rve-line-count) rve-page-size))))
               (entity-set rve-state "scroll"
@@ -1951,9 +1951,9 @@
                   (rve-keep-option-visible)))))))
 
 (define (rve-draw-button x y width height name label)
-  (let ((pos (renderer-mouse-pos)))
+  (let ((pos (display-mouse-pos)))
     (let ((hover (ui-hit? x y width height (car pos) (nth 1 pos))))
-      (renderer-draw-rect x y width height
+      (draw-rect x y width height
         (if hover 80 50) (if hover 100 70) (if hover 140 90) 255 1)
       (align-center x (+ y (/ (- height (line-height 0.8)) 2)) label 0.8 width))))
 
@@ -1967,16 +1967,16 @@
                                (= index (entity-get rve-state "line-drop-target")))))
         (if drop-target
             (begin
-              (renderer-draw-rect 32 y 566 27 72 60 36 255 1)
-              (renderer-draw-rect 32 y 4 27 238 196 92 255 1))
+              (draw-rect 32 y 566 27 72 60 36 255 1)
+              (draw-rect 32 y 4 27 238 196 92 255 1))
             (if selected
-                (renderer-draw-rect 32 y 566 27 43 58 82 255 1)))
-        (if selected (renderer-draw-rect 32 y 3 27 112 162 230 255 1))
+                (draw-rect 32 y 566 27 43 58 82 255 1)))
+        (if selected (draw-rect 32 y 3 27 112 162 230 255 1))
         (align-right 36 (+ y 5) (write-to-string (+ index 1)) 0.8 34)
         (let ((text (string-take (write-data line) 61)))
           (if selected
-              (renderer-draw-text text 82 (+ y 5) 240 250 255 255 0.8)
-              (renderer-draw-text text 82 (+ y 5) 198 208 222 255 0.8)))
+              (draw-text text 82 (+ y 5) 240 250 255 255 0.8)
+              (draw-text text 82 (+ y 5) 198 208 222 255 0.8)))
         (rve-draw-lines (+ index 1) end scroll))))
 
 (define (rve-draw-line-drag-ghost)
@@ -1984,7 +1984,7 @@
       (let ((target (entity-get rve-state "line-drop-target")))
         (if target
             (let ((y (+ 150 (* (- target (entity-get rve-state "scroll")) 28))))
-              (renderer-draw-rect 32 (- y 1) 352 2 238 196 92 255 1))
+              (draw-rect 32 (- y 1) 352 2 238 196 92 255 1))
             nil))
       nil))
 
@@ -1999,7 +1999,7 @@
         (let ((x (+ 424 (* col 181)))
               (y (+ 184 (* local-row 20))))
           (if (= index selected)
-              (renderer-draw-rect x y 171 19 55 75 110 255 1))
+              (draw-rect x y 171 19 55 75 110 255 1))
           (align-left (+ x 6) (+ y 2) (string-take (nth 1 item) 22) 0.66)))))
 
 (define (rve-draw-option-rows options selected scroll local-row)
@@ -2140,14 +2140,14 @@
 
 (define (rve-draw-reg-cell name value x y)
   (if (equal? value "nil")
-      (renderer-draw-text (string-append name " = nil") x y 105 114 130 255 0.68)
-      (renderer-draw-text (string-append name " = " (string-take value 16))
+      (draw-text (string-append name " = nil") x y 105 114 130 255 0.68)
+      (draw-text (string-append name " = " (string-take value 16))
                           x y 232 238 250 255 0.68)))
 
 (define (rve-draw-memory-row pairs x y)
   (if (null? pairs) nil
       (let ((addr (nth 0 (car pairs))) (value (nth 1 (car pairs))))
-        (renderer-draw-text
+        (draw-text
           (string-append (write-to-string addr) " = " (string-take value 22))
           x y 220 230 246 255 0.66)
         (rve-draw-memory-row (cdr pairs) x (+ y 18)))))
@@ -2163,7 +2163,7 @@
 (define (rve-draw-stack-row items x y index)
   (if (null? items) nil
       (let ((value (car items)))
-        (renderer-draw-text
+        (draw-text
           (string-append "#" (write-to-string index) " = " (string-take value 19))
           x y 220 230 246 255 0.66)
         (rve-draw-stack-row (cdr items) x (+ y 17) (+ index 1)))))
@@ -2200,12 +2200,12 @@
             (let ((left (rve-memory-take memory 4))
                   (right (rve-memory-take (rve-memory-drop memory 4) 4)))
               (if (null? memory)
-                  (renderer-draw-text "(none)" 822 436 105 114 130 255 0.68)
+                  (draw-text "(none)" 822 436 105 114 130 255 0.68)
                   (begin
                     (rve-draw-memory-row left 822 436)
                     (rve-draw-memory-row right 1022 436)
                     (if (> (length memory) 8)
-                        (renderer-draw-text
+                        (draw-text
                           (string-append "+" (write-to-string (- (length memory) 8)) " more")
                           822 500 180 190 205 255 0.65)
                         nil))))
@@ -2213,12 +2213,12 @@
             (let ((stack-left (rve-memory-take stack 4))
                   (stack-right (rve-memory-take (rve-memory-drop stack 4) 4)))
               (if (null? stack)
-                  (renderer-draw-text "(empty)" 822 536 105 114 130 255 0.68)
+                  (draw-text "(empty)" 822 536 105 114 130 255 0.68)
                   (begin
                     (rve-draw-stack-row stack-left 822 536 0)
                     (rve-draw-stack-row stack-right 1022 536 4)
                     (if (> (length stack) 8)
-                        (renderer-draw-text
+                        (draw-text
                           (string-append "+" (write-to-string (- (length stack) 8)) " more")
                           822 600 180 190 205 255 0.65)
                         nil))))
@@ -2228,7 +2228,7 @@
               822 634 400 44 "left" 0.7))))))
 
 (define (render)
-  (renderer-clear 16 18 24 255)
+  (draw-clear 16 18 24 255)
   (ui-draw-label 32 20 "REAL assembler — visual editor" 700 30 "left" 1 #f)
   (edit-draw (entity-get rve-state "path-field") 32 60 480 32 0.8
              (equal? (entity-get rve-state "focus") "path"))
@@ -2239,10 +2239,10 @@
   (rve-draw-button 1020 60 160 32 "compiler-open" "Compile REAL")
 
   ; Left: code-editor styling
-  (renderer-draw-rect 32 110 368 470 27 29 35 255 1)
-  (renderer-draw-rect 32 110 368 32 35 38 46 255 1)
-  (renderer-draw-rect 32 142 42 400 22 24 29 255 1)
-  (renderer-draw-rect 74 142 1 400 55 58 68 255 1)
+  (draw-rect 32 110 368 470 27 29 35 255 1)
+  (draw-rect 32 110 368 32 35 38 46 255 1)
+  (draw-rect 32 142 42 400 22 24 29 255 1)
+  (draw-rect 74 142 1 400 55 58 68 255 1)
   (ui-draw-label 40 114 "Assembly lines" 170 24 "left" 0.78 #f)
   (ui-draw-label 220 114 "drag rows" 165 24 "right" 0.62 #f)
   (rve-draw-lines (entity-get rve-state "scroll")
@@ -2260,7 +2260,7 @@
   (rve-draw-button 228 548 90 28 "delete" "Delete")
 
   ; Middle: inverse-parser line builder
-  (renderer-draw-rect 412 110 386 470 26 29 38 255 1)
+  (draw-rect 412 110 386 470 26 29 38 255 1)
   (ui-draw-label 420 116 "Inverse-parser line builder" 360 24 "left" 0.78 #f)
   (if (entity-get rve-state "editing")
       (begin
@@ -2287,12 +2287,12 @@
       (draw-text-box (rve-docs-text rvasm-docs) 424 146 366 405 "left" 0.62))
 
   ; Bottom left status
-  (renderer-draw-rect 32 590 766 110 22 25 33 255 1)
+  (draw-rect 32 590 766 110 22 25 33 255 1)
   (ui-draw-label 44 596 "Status" 80 22 "left" 0.75 #f)
   (draw-text-box (entity-get rve-state "status") 44 616 738 70 "left" 0.75)
 
   ; Far right: debug inspector
-  (renderer-draw-rect 810 110 430 580 22 25 32 255 1)
+  (draw-rect 810 110 430 580 22 25 32 255 1)
   (ui-draw-label 822 116 "Registers & memory" 300 24 "left" 0.85 #f)
   (rve-draw-button 822 146 90 28 "debug-start" "Debug")
   (rve-draw-button 918 146 100 28 "debug-continue" "Continue")
