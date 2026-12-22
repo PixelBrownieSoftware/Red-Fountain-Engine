@@ -144,7 +144,12 @@ closes the overlay; Escape with it closed quits. The overlay includes an
 in-window **Red Stone Forge** CLI built from inverse-parser choices:
 summarize/compile a REAL source file or manifest project to x86-64 assembly or
 an ELF executable, and assemble generated `.s` files. Outputs are written to
-the engine cache folder and the panel shows the output path and log.
+the engine cache folder and the panel shows the output path and log. **F4** (or
+F1 → **REPL**) toggles the engine-wide REAL REPL in the launcher and any
+project: Enter evaluates the current form with `load-string-global` in the live
+global environment (project functions, entities and persistent state are
+available immediately), Backspace edits, Esc closes, and session history is
+kept in the overlay.
 Interactive projects are event-driven: the host polls input and file changes
 and calls REAL hooks; it does not schedule simulation ticks. Headless mode
 calls `update` once per `--ticks` (or for `--duration-us`), using deterministic
@@ -653,9 +658,12 @@ Each world is a folder containing `manifest.real`:
   CLI remains the automation interface:
   `./build/linux-debug/game --headless --ticks 1 --project /path/to/world /path/to/world/tests/test.real`.
 
-The engine watches the manifest and its listed files and reloads the whole
-project atomically on change. Treat `.real` like a Lisp image: keep the native
-game running while editing, use the Debug REPL/Reload for incremental checks,
+The native runtime watches every `.real` file read through the bootstrap and
+project loader — the manifest, listed project files, engine libraries and
+dynamically loaded modules — not just the manifest file list. Saving a watched
+file reloads its project/bootstrap in place (engine library changes trigger a
+bootstrap + project reload). Treat `.real` like a Lisp image: keep the native
+game running while editing, use F4 / Debug REPL/Reload for incremental checks,
 and rely on `define-persistent` for state that must survive reloads; ordinary
 top-level forms re-run on reload. Rebuild/relaunch only for native
 C/platform/compiler-runtime changes. The engine repository never contains world

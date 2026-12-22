@@ -49,7 +49,10 @@ its libraries; uploading this document does not provide the runtime.
   (themes/links/zones/etc.). F1 opens global commands including **Red Stone
   Forge**, an inverse-parser in-window compiler CLI for summarizing/compiling
   REAL source files or manifest projects to x86-64 assembly/ELF and assembling
-  generated `.s` files. Project source files are listed in
+  generated `.s` files. F4 (or F1 → REPL) toggles the engine-wide REAL REPL
+  overlay in the launcher/any project; it evaluates forms in the live global
+  environment with `load-string-global` and keeps session history. Project
+  source files are listed in
   `manifest.real`; engine files use engine-root `load-file` paths, project
   data/assets use `(project-file "relative/path")`. Saves use the vessel API
   (`vessel-save`, `vessel-load`, `vessel-exists?`, `vessel-delete`,
@@ -768,7 +771,10 @@ Load only what a project uses:
   load/free/draw helpers, palette texture swaps, image size/pixel queries,
   keyboard/mouse/input-text/clipboard queries and `input-events`, plus `host-*`
   frame/file-watch primitives. Manifest projects load their listed files in
-  order with `project-id`/`project-file` context, and the encrypted `.resvsl`
+  order with `project-id`/`project-file` context, and the compiled source
+  loader reports every read `.real` file to the native host watcher so
+  engine-library and dynamic `load-file` dependencies reload live alongside
+  project files. The encrypted `.resvsl`
   vessel save surface (`vessel-save`/`vessel-load`/`vessel-path`/
   `vessel-directory`) is backed by the shared C vessel container. Host values
   cross the native ABI as raw numbers, string data pointers and event

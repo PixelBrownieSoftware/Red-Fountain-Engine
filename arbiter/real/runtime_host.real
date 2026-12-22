@@ -29,8 +29,35 @@
        path (string-append "/" (car files))) #t)
     (else (runtime-host-bootstrap-path-loop path (cdr files)))))
 
+(define (runtime-host-path-prefix? path prefix)
+  (let ((path-length (string-byte-length path))
+        (prefix-length (string-byte-length prefix)))
+    (and (>= path-length prefix-length)
+         (equal? (string-byte-take path prefix-length) prefix))))
+
+(define (runtime-host-path-contains? path needle)
+  (let ((path-length (string-byte-length path))
+        (needle-length (string-byte-length needle)))
+    (if (> needle-length path-length)
+        #f
+        (if (equal? (string-byte-take path needle-length) needle)
+            #t
+            (runtime-host-path-contains? (string-byte-drop path 1) needle)))))
+
+(define (runtime-host-engine-library-path? path)
+  (or (runtime-host-path-prefix? path "examples/lib/")
+      (runtime-host-path-prefix? path "./examples/lib/")
+      (runtime-host-path-contains? path "/examples/lib/")
+      (runtime-host-path-prefix? path "examples/config/")
+      (runtime-host-path-prefix? path "./examples/config/")
+      (runtime-host-path-contains? path "/examples/config/")
+      (runtime-host-path-prefix? path "arbiter/real/")
+      (runtime-host-path-prefix? path "./arbiter/real/")
+      (runtime-host-path-contains? path "/arbiter/real/")))
+
 (define (runtime-host-bootstrap-path? path)
-  (runtime-host-bootstrap-path-loop path runtime-host-bootstrap-files))
+  (or (runtime-host-bootstrap-path-loop path runtime-host-bootstrap-files)
+      (runtime-host-engine-library-path? path)))
 
 (define (runtime-host-changes-have-bootstrap? changes)
   (if (null? changes)

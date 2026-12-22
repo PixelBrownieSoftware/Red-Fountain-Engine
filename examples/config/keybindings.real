@@ -4,6 +4,7 @@
 
 (define engine-keybindings
   (list (list "command-menu" KEY-F1)
+        (list "repl" KEY-F4)
         (list "menu-up" KEY-UP)
         (list "menu-down" KEY-DOWN)
         (list "menu-confirm" KEY-ENTER)

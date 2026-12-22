@@ -256,6 +256,13 @@
 (define (engine-run-project-test manifest test-path)
   (rsfrg-eval-run-project-test-result manifest test-path))
 
+(define (runtime-native-load-observer path)
+  (if (and (nh-active) (string? path))
+      (begin
+        (native-host-call nh-op-watch-file path)
+        #t)
+      #t))
+
 (define (engine-load-file path)
   (let ((result (rsfrg-eval-file-result path)))
     (if (nth 0 result)
@@ -774,14 +781,16 @@
 
 (define (runtime-native-main)
   (if (nh-active)
-      (let ((window (runtime-native-window-config)))
+      (begin
+        (set! rsfrg-load-observer runtime-native-load-observer)
+        (let ((window (runtime-native-window-config)))
         (if (not (nh-bool
                    (native-host-call nh-op-platform-init
                      (nth 0 window) (nth 1 window) (nth 2 window))))
             (begin
               (print "RUNTIME-NATIVE-PLATFORM-ERR")
               (exit 1))
-            #t))
+            #t)))
       #t)
   (let ((shims
           (rsfrg-eval-file-result "arbiter/real/runtime_native_shims.real")))

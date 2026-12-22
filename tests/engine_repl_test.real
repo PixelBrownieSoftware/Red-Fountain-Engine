@@ -1,0 +1,76 @@
+; Headless checks for the engine-wide F4/F1 REAL REPL overlay.
+
+(define (display-size) (list 1280 720))
+(define (display-mouse-pos) (list 0 0))
+(define (measure-text text scale) (list (* (string-byte-length text) 8) 16))
+(define (draw-clear r g b a) #t)
+(define (draw-rect x y w h r g b a filled) #t)
+(define (draw-text text x y r g b a scale) #t)
+
+(define (repl-test-check condition message)
+  (if condition #t (error message)))
+
+(define (repl-test-latest)
+  (let ((history (entity-get engine-command-state "repl-history")))
+    (if (pair? history) (car history) nil)))
+
+(define (repl-test-contains? text needle)
+  (let ((text-length (string-byte-length text))
+        (needle-length (string-byte-length needle)))
+    (repl-test-contains-loop text needle text-length needle-length 0)))
+
+(define (repl-test-contains-loop text needle text-length needle-length index)
+  (if (> (+ index needle-length) text-length)
+      #f
+      (if (equal? (string-byte-take (string-byte-drop text index) needle-length)
+                  needle)
+          #t
+          (repl-test-contains-loop text needle text-length needle-length
+            (+ index 1)))))
+
+(define (update)
+  (repl-test-check
+    (equal? (engine-keybinding-find "repl" engine-keybindings) KEY-F4)
+    "F4 REPL keybinding missing")
+  (engine-command-refresh-menu)
+  (repl-test-check
+    (repl-test-contains-list? "REPL" (nth 1 (entity-get engine-command-state "menu")))
+    "REPL missing from F1 command menu")
+  (engine-repl-open)
+  (repl-test-check
+    (equal? (entity-get engine-command-state "mode") "repl")
+    "REPL open did not set mode")
+  (repl-test-check (engine-repl-evaluate-text "(+ 20 22)")
+    "REPL arithmetic evaluation failed")
+  (let ((latest (repl-test-latest)))
+    (repl-test-check (equal? (nth 0 latest) "(+ 20 22)")
+      "REPL history recorded wrong input")
+    (repl-test-check (equal? (nth 1 latest) "=> 42")
+      "REPL arithmetic result format mismatch")
+    (repl-test-check (equal? (nth 2 latest) #t)
+      "REPL success entry did not record success"))
+  (repl-test-check (engine-repl-evaluate-text "(define repl-probe-value 99)")
+    "REPL define evaluation failed")
+  (repl-test-check (engine-repl-evaluate-text "repl-probe-value")
+    "REPL could not read the value it defined")
+  (repl-test-check
+    (equal? (nth 1 (repl-test-latest)) "=> 99")
+    "REPL global binding did not persist")
+  (repl-test-check (not (engine-repl-evaluate-text "(car 5)"))
+    "REPL error evaluation reported success")
+  (repl-test-check
+    (repl-test-contains? (nth 1 (repl-test-latest)) "!!")
+    "REPL error result was not marked")
+  (repl-test-check (equal? (entity-get engine-command-state "repl-input") "")
+    "REPL submit did not clear the input field")
+  (engine-command-render)
+  (engine-command-close)
+  (repl-test-check (not (entity-get engine-command-state "open"))
+    "REPL close did not close the overlay")
+  (print "ENGINE-REPL-OK"))
+
+(define (repl-test-contains-list? item items)
+  (cond
+    ((null? items) #f)
+    ((equal? item (car items)) #t)
+    (else (repl-test-contains-list? item (cdr items)))))

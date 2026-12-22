@@ -62,8 +62,9 @@ contributors. `CLAUDE.md` points here.
   project/bootstrap in place; do not restart or rebuild the engine for
   `.real`-only edits, and avoid launching competing game instances just to test
   a reloadable change.
-- Use the Debug panel's Reload action or REPL for expression-level iteration.
-  Top-level forms are re-evaluated on reload, so keep reloadable top-level code
+- Use the engine-wide F4 / F1 → REPL overlay (or a project's Debug panel
+  Reload/REPL) for expression-level iteration. Top-level forms are re-evaluated
+  on reload, so keep reloadable top-level code
   idempotent and put one-shot side effects behind persistent guards or inside
   `update`/`render` callbacks.
 - `define-persistent` bindings and entities survive reloads and their

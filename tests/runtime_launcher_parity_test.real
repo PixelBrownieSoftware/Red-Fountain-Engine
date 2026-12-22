@@ -111,7 +111,10 @@
       "F1 command menu was not refreshed")
     (runtime-launcher-check
       (runtime-launcher-has? "Red Stone Forge" (nth 1 menu))
-      "Red Stone Forge missing from F1 menu"))
+      "Red Stone Forge missing from F1 menu")
+    (runtime-launcher-check
+      (runtime-launcher-has? "REPL" (nth 1 menu))
+      "REPL missing from F1 menu"))
   (engine-source-viewer-open)
   (let* ((files (entity-get engine-command-state "source-files"))
          (compiler-index (runtime-launcher-index-of

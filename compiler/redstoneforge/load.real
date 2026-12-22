@@ -6,6 +6,15 @@
 ; Only top-level load-file forms are consumed; a nested load-file remains an
 ; ordinary call and is rejected later by backends that do not support it.
 
+; Optional host hook invoked for every source file the loader reads. The native
+; runtime installs this to watch dynamic load-file dependencies for live reload.
+(define rsfrg-load-observer #f)
+
+(define (rsfrg-load-notify path)
+  (if (eq? rsfrg-load-observer #f)
+      #t
+      (rsfrg-load-observer path)))
+
 (define (rsfrg-load-member? path paths)
   (cond
     ((null? paths) #f)
@@ -118,6 +127,7 @@
               (cdr forms) file loaded root (cons (car forms) acc))))))
 
 (define (rsfrg-load-file-into path loaded root)
+  (rsfrg-load-notify path)
   (if (rsfrg-load-member? path loaded)
       (list #t nil loaded)
       (let ((read (rsfrg-r-read-file-result path)))
@@ -210,7 +220,8 @@
   (let ((manifest (rsfrg-load-manifest-path spec)))
     (if (not manifest)
         (list #f "Could not find project manifest" "io" spec 0 0 0)
-        (let ((read (rsfrg-r-read-file-result manifest)))
+        (let ((read (begin (rsfrg-load-notify manifest)
+                           (rsfrg-r-read-file-result manifest))))
           (if (not (nth 0 read))
               read
               (let ((datums (rsfrg-load-datums (nth 1 read))))

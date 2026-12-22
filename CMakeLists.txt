@@ -464,6 +464,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         ENVIRONMENT "STAGE1_FAST=1")
 endif()
 reden_add_real_test(EngineSourceViewerTest tests/engine_source_viewer_test.real)
+reden_add_real_test(EngineReplTest tests/engine_repl_test.real)
 reden_add_real_test(LoadingWindowTest tests/loading_window_test.real)
 reden_add_real_test(LauncherWorldWorkbenchTest tests/launcher_world_workbench_test.real)
 set_tests_properties(LauncherWorldWorkbenchTest PROPERTIES

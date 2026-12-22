@@ -69,6 +69,10 @@
     (else (rhl-order? expected (cdr actual)))))
 
 (define (rhl-run)
+  (rhl-check (runtime-host-bootstrap-path? "./examples/lib/text-ui.real")
+             "engine library path was not treated as bootstrap-reloadable")
+  (rhl-check (not (runtime-host-bootstrap-path? "worlds/demo/main.real"))
+             "project path should not be classified as bootstrap")
   (runtime-host-loop)
   (rhl-check (= rhl-renders 4) "host loop ran the wrong render count")
   (rhl-check (= rhl-updates 1) "host loop ran the wrong update count")
