@@ -22,6 +22,9 @@
 ; evaluator/host bindings that compiler module expects.
 
 (set! rsfrg-eval-include-dispatch-bindings #t)
+; Bound evaluator heap growth for source-evaluated projects and startup loads:
+; collect at evaluator closure-call safe points (threshold set in eval.real).
+(set! rsfrg-eval-gc-safe-points #t)
 
 (define (value-location value) nil)
 (define (list? value)

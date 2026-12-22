@@ -1582,6 +1582,7 @@
   (and (pair? value) (equal? (car value) 'rsfrg-tail-call)))
 
 (define (rsfrg-eval-apply-closure-loop closure args)
+  (rsfrg-eval-maybe-gc)
   (if (not (rsfrg-eval-closure? closure))
       (rsfrg-eval-fail "value is not an interpreted closure"))
   (let ((params (nth 1 closure))
@@ -1611,7 +1612,6 @@
 (define (rsfrg-eval-apply-value env value args)
   (cond
     ((rsfrg-eval-closure? value)
-     (rsfrg-eval-maybe-gc)
      (set! rsfrg-eval-call-depth (+ rsfrg-eval-call-depth 1))
      (if (> rsfrg-eval-call-depth rsfrg-eval-call-depth-limit)
          (rsfrg-eval-fail "Recursion limit exceeded")
@@ -1960,6 +1960,7 @@
     (else
      (begin
        (rsfrg-eval-top-form (car forms))
+       (rsfrg-eval-maybe-gc)
        (rsfrg-eval-top-forms (cdr forms))))))
 
 (define (rsfrg-eval-prepare-updates stage)
