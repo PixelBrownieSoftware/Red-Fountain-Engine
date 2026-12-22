@@ -217,6 +217,32 @@
 (define (ui-draw-colored-text text x y red green blue alpha scale)
   (draw-text text x y red green blue alpha scale))
 
+; Centered modal shown while a selected project is being loaded.
+(define (ui-draw-loading-window title)
+  (let* ((size (display-size))
+         (screen-w (car size))
+         (screen-h (nth 1 size))
+         (name (if (string? title) title ""))
+         (message (string-append "Loading " name))
+         (scale 1.25)
+         (text-w (string-width message scale))
+         (max-panel-w (if (> screen-w 80) (- screen-w 80) 0))
+         (want-w (+ text-w 72))
+         (panel-w (if (> want-w max-panel-w)
+                      max-panel-w
+                      (if (< want-w 360) 360 want-w)))
+         (panel-h 132)
+         (x (ui-floor (/ (- screen-w panel-w) 2)))
+         (y (ui-floor (/ (- screen-h panel-h) 2)))
+         (text-x (+ x (ui-floor (/ (- panel-w text-w) 2))))
+         (text-y (+ y (ui-floor (/ (- panel-h (line-height scale)) 2)))))
+    (draw-clear 10 12 18 255)
+    (draw-rect x y panel-w panel-h 24 29 46 255 1)
+    (draw-rect x y panel-w panel-h 67 79 118 255 0)
+    (draw-rect x y panel-w 4 112 160 220 255 1)
+    (draw-text message text-x text-y 245 245 250 255 scale)
+    #t))
+
 (define (ui-draw-rich-text-runs runs x y scale)
   (if (null? runs)
       x

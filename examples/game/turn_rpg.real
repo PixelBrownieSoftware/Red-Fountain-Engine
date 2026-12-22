@@ -472,7 +472,8 @@
       (if (equal? label "Fight again")
           (rpg-reset)
           (if (equal? label "Return to launcher")
-              (engine-launch-project "examples/launcher.real")
+              (engine-launch-project-with-loading
+                "examples/launcher.real" "Launcher")
               nil))))
 
 (define (rpg-menu-choose label)

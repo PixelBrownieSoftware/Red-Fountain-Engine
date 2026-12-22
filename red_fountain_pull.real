@@ -133,11 +133,29 @@
 (define (engine-startup-project)
   (engine-current-project))
 
+(define (engine-present-loading-window title)
+  ; Present one frame before the synchronous project load so slower worlds do
+  ; not look frozen while their files and state are replaced.
+  (let ((begin (try-eval '(host-render-frame-begin))))
+    (if (and (pair? begin) (nth 0 begin) (nth 1 begin))
+        (begin
+          (ui-draw-loading-window title)
+          (try-eval '(host-render-modules))
+          (try-eval '(host-render-frame-end))
+          #t)
+        #f)))
+
 (define (engine-launch-project path)
   ; Reset optional handlers so a previous project's hooks cannot leak across
   ; project switches, then load the new project's event declarations.
   (load-file "examples/lib/events.real")
   (launch-project path))
+
+(define (engine-launch-project-with-loading path title)
+  (if (and (string? title) (> (string-byte-length title) 0))
+      (engine-present-loading-window title)
+      #t)
+  (engine-launch-project path))
 
 (define (engine-start)
   ; Warm the global command choices before the user first opens F1.

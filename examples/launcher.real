@@ -373,7 +373,8 @@
   (let ((files (launcher-example-files)))
     (if (or (null? files) (< index 0) (>= index (length files)))
         #f
-        (engine-launch-project (nth index files)))))
+        (let ((path (nth index files)))
+          (engine-launch-project-with-loading path (project-label path))))))
 
 (define (on-key-pressed key)
   (if (de-open?)

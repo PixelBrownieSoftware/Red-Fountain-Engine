@@ -833,7 +833,8 @@
     (if (equal? sentence (list "return-launcher"))
         (begin
           (engine-command-close)
-          (engine-launch-project "examples/launcher.real"))
+          (engine-launch-project-with-loading
+            "examples/launcher.real" "Launcher"))
         (if (and (= (length sentence) 3)
                  (equal? (car sentence) "launch")
                  (equal? (nth 1 sentence) "project"))
@@ -841,7 +842,8 @@
               (if index
                    (let ((path (nth index (engine-project-files))))
                      (engine-command-close)
-                     (engine-launch-project path))
+                     (engine-launch-project-with-loading
+                       path (engine-command-project-label path)))
                   (error "Engine command: project not found")))
             (error "Engine command is incomplete")))))
 

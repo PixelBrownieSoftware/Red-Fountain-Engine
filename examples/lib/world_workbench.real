@@ -406,7 +406,8 @@
       (begin
         (set! ww-last-status
           (string-append "Opening " (ww-world-title world)))
-        (engine-launch-project (ww-world-manifest world)))))
+        (engine-launch-project-with-loading
+          (ww-world-manifest world) (ww-world-title world)))))
 
 (define (ww-run-test world test)
   (if (not (ww-world-selectable? world))

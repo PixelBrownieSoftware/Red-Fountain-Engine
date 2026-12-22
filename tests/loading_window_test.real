@@ -1,0 +1,92 @@
+; Headless checks for the loading window shown before switching projects.
+
+(define loading-events nil)
+(define loading-launched nil)
+
+(define (loading-record event)
+  (set! loading-events (append loading-events (list event))))
+
+(define (loading-check condition message)
+  (if condition #t (error message)))
+
+(define (display-size) (list 1280 720))
+(define (display-mouse-pos) (list 0 0))
+(define (measure-text text scale) (list (* (string-byte-length text) 8) 16))
+(define (draw-clear r g b a) (loading-record "clear") #t)
+(define (draw-rect x y w h r g b a filled)
+  (loading-record (list "rect" x y w h filled))
+  #t)
+(define (draw-text text x y r g b a scale)
+  (loading-record (list "text" text x y scale))
+  #t)
+(define (host-render-frame-begin) (loading-record "begin") #t)
+(define (host-render-modules) (loading-record "modules") #t)
+(define (host-render-frame-end) (loading-record "end") #t)
+(define (engine-launch-project path)
+  (set! loading-launched path)
+  (loading-record (list "launch" path))
+  #t)
+
+(define (loading-has-text? text events)
+  (cond
+    ((null? events) #f)
+    ((and (pair? (car events))
+          (equal? (nth 0 (car events)) "text")
+          (equal? (nth 1 (car events)) text))
+     #t)
+    (else (loading-has-text? text (cdr events)))))
+
+(define (loading-before? first second events)
+  (cond
+    ((null? events) #f)
+    ((equal? (car events) first)
+     (not (null? (loading-after? first events))))
+    ((equal? (car events) second) #f)
+    (else (loading-before? first second (cdr events)))))
+
+(define (loading-after? first events)
+  (cond
+    ((null? events) nil)
+    ((equal? (car events) first) events)
+    (else (loading-after? first (cdr events)))))
+
+(define (loading-last events)
+  (cond
+    ((null? events) nil)
+    ((null? (cdr events)) (car events))
+    (else (loading-last (cdr events)))))
+
+(define (update)
+  (set! loading-events nil)
+  (set! loading-launched nil)
+  (engine-launch-project-with-loading
+    "worlds/demo/manifest.real" "Delicate Potency")
+  (loading-check
+    (loading-has-text? "Loading Delicate Potency" loading-events)
+    "loading window did not draw the project loading label")
+  (loading-check
+    (equal? loading-launched "worlds/demo/manifest.real")
+    "loading wrapper did not launch the requested project")
+  (loading-check
+    (equal? (car loading-events) "begin")
+    "loading frame did not begin before drawing")
+  (loading-check
+    (loading-before? "end" (list "launch" "worlds/demo/manifest.real")
+      loading-events)
+    "loading frame was not presented before the project load")
+  (loading-check
+    (equal? (loading-last loading-events)
+            (list "launch" "worlds/demo/manifest.real"))
+    "project load did not happen after the loading frame")
+  (loading-check
+    (not (null? (loading-after? "modules" loading-events)))
+    "loading frame did not render modules")
+
+  (set! loading-events nil)
+  (set! loading-launched nil)
+  (engine-launch-project-with-loading "worlds/demo/main.real" "")
+  (loading-check
+    (equal? loading-events
+            (list (list "launch" "worlds/demo/main.real")))
+    "empty project title should skip the loading frame")
+  (print "LOADING-WINDOW-OK"))
