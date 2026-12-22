@@ -752,6 +752,9 @@
     (ui-draw-colored-text
       "Worlds follow the selected worlds folder. Tab/arrows select · Enter runs · F3 folder · F2 examples · F1 commands"
       32 58 222 188 184 255 1)
+    (ui-draw-colored-text
+      "Red Energy self-regenerates"
+      32 82 244 138 130 255 0.86)
     (if (launcher-show-examples?)
         (launcher-draw-examples)
         (begin
