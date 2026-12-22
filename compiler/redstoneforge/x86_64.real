@@ -2574,7 +2574,7 @@
     "inc r10"
     "jmp rsfrg_rt_intern_scan"
     "rsfrg_rt_intern_missing:"
-    "cmp r11, 16384"
+    "cmp r11, 65536"
     "jge rsfrg_rt_symbol_full"
     "mov rdi, r9"
     "add rdi, 17"
@@ -6429,7 +6429,7 @@
 ;   rsfrg_gc_start_map  16 MiB bitmap of valid 16-byte-aligned object starts
 ;   rsfrg_print_buf     32-byte decimal scratch for print
 ;   rsfrg_symbol_count  8-byte symbol intern table count
-;   rsfrg_symbol_table  131072 bytes = 16384 interned symbol pointers
+;   rsfrg_symbol_table  524288 bytes = 65536 interned symbol pointers
 ;   rsfrg_tail_args     8192 bytes = 1024 staged tail-call arguments
 ;   rsfrg_argc/rsfrg_argv  8-byte raw argc/argv captured at _start
 ;   rsfrg_stat_buf      144-byte Linux x86-64 struct stat scratch for file-read
@@ -6471,7 +6471,7 @@
     ".align 8"
     "rsfrg_symbol_count: .skip 8"
     ".align 8"
-    "rsfrg_symbol_table: .skip 131072"
+    "rsfrg_symbol_table: .skip 524288"
     ".align 8"
     "rsfrg_tail_args: .skip 8192"
     ".align 8"

@@ -256,7 +256,7 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   (`entity-create`/`entity-get`/`entity-set`), and data serialization
   (`write-data`/`read-data-file`),
   `catch-result`/`throw`/`error` with a 256-record handler stack, a guarded
-  16384-entry symbol intern table, stable dispatch cells, and `heap-used`/
+  65536-entry symbol intern table, stable dispatch cells, and `heap-used`/
   `gc-collect`/`gc-count`/`heap-live` GC builtins) and constant-stack
   tail-call optimization for closure calls in tail position
 - `compiler/redstoneforge/x86_asm.real` — rsfrg internal x86-64 machine-code assembler:
@@ -358,7 +358,7 @@ code points; `random-u32` uses the host headless LCG with fixed default seed 1
 stderr and exits 1
 immediately (not catchable
 by `catch-result`); `symbol-count` reports intern-table high-water and the
-table aborts cleanly at 16384 entries; `gensym` symbols are uninterned and
+table aborts cleanly at 65536 entries; `gensym` symbols are uninterned and
 GC-reclaimable, so expander/macro temporaries do not grow `symbol-count`;
 handler unwind aborts cleanly beyond
 256 nested `catch-result` frames; the ~2 GiB mmap-backed heap allocates through
@@ -520,7 +520,7 @@ globals are not visible to precompiled native code. Expander/macro `gensym`
 temporaries are uninterned and GC-reclaimable, so repeated reloads using
 `and`/`or`/`cond`/macros keep `symbol-count` and `heap-live` flat; source
 symbols interned via `string->symbol`/reader remain permanent intern-table
-roots up to the 16384-entry cap.
+roots up to the 65536-entry cap.
 
 ### Red Stone Forge parity harness
 

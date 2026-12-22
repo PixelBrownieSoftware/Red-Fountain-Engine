@@ -60,7 +60,7 @@
 ;   empty leading/trailing segments.  (gensym)/(gensym prefix) use a monotonic
 ;   counter and a 512-byte .bss buffer (prefix <= 480 bytes) to allocate a fresh
 ;   uninterned symbol object; gensyms are GC-reclaimable and do not increment
-;   the intern table.  The symbol intern table holds 16384 entries and aborts
+;   the intern table.  The symbol intern table holds 65536 entries and aborts
 ;   cleanly when full; (symbol-count) reports current intern count (intern
 ;   entries are GC roots and are not reclaimed, so this is also high-water).
 ;   (project-file path) joins path with the compile-time project root discovered
@@ -180,7 +180,7 @@
 (define rsfrg-abi-stat-size 144)
 (define rsfrg-abi-stat-size-offset 48)
 (define rsfrg-abi-file-buffer-size 4096)
-(define rsfrg-abi-symbol-table-limit 16384)
+(define rsfrg-abi-symbol-table-limit 65536)
 (define rsfrg-abi-gensym-buffer-size 512)
 (define rsfrg-abi-gensym-max-prefix 480)
 (define rsfrg-abi-handler-capacity 256)

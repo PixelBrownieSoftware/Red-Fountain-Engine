@@ -412,6 +412,9 @@ typedef struct {
     int height;
     int image_width;
     int image_height;
+    uint32_t color_map[3][256];
+    bool color_map_ready;
+    int color_map_bytes;
     bool initialized;
     bool text_input_enabled;
     void *im;
@@ -452,6 +455,7 @@ static bool x11_ensure_image(X11PlatformState *state, int width, int height) {
     state->image = image;
     state->image_width = width;
     state->image_height = height;
+    state->color_map_ready = false;
     return true;
 }
 
@@ -487,31 +491,61 @@ static void x11_present_surface(void *user, const uint8_t *pixels,
     }
     if (!x11_ensure_image(state, width, height)) return;
     XImage *image = state->image;
-    int rshift = x11_mask_shift(image->red_mask);
-    int gshift = x11_mask_shift(image->green_mask);
-    int bshift = x11_mask_shift(image->blue_mask);
     int bytes_per_pixel = image->bits_per_pixel / 8;
     if (bytes_per_pixel < 1) bytes_per_pixel = 1;
     int stride = image->bytes_per_line;
     uint8_t *dst_base = (uint8_t *)image->data;
-    for (int y = 0; y < height; y++) {
-        const uint8_t *src = pixels + (size_t)y * (size_t)width * 4u;
-        uint8_t *dst_row = dst_base + (size_t)y * (size_t)stride;
-        for (int x = 0; x < width; x++) {
-            uint8_t red = src[x * 4 + 0];
-            uint8_t green = src[x * 4 + 1];
-            uint8_t blue = src[x * 4 + 2];
-            unsigned long pixel =
-                x11_channel_value(red, image->red_mask, rshift) |
-                x11_channel_value(green, image->green_mask, gshift) |
-                x11_channel_value(blue, image->blue_mask, bshift);
-            uint8_t *out = dst_row + (size_t)x * (size_t)bytes_per_pixel;
-            if (image->byte_order == X11_MSB_FIRST) {
-                for (int b = 0; b < bytes_per_pixel; b++)
-                    out[b] = (uint8_t)(pixel >> (8 * (bytes_per_pixel - 1 - b)));
-            } else {
-                for (int b = 0; b < bytes_per_pixel; b++)
-                    out[b] = (uint8_t)(pixel >> (8 * b));
+    bool standard_bgrx = image->bits_per_pixel == 32 &&
+        image->byte_order == X11_LSB_FIRST &&
+        image->red_mask == 0xff0000ul &&
+        image->green_mask == 0xff00ul &&
+        image->blue_mask == 0xfful &&
+        bytes_per_pixel == 4;
+    if (standard_bgrx) {
+        for (int y = 0; y < height; y++) {
+            const uint8_t *src = pixels + (size_t)y * (size_t)width * 4u;
+            uint8_t *dst = dst_base + (size_t)y * (size_t)stride;
+            for (int x = 0; x < width; x++) {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+                dst[3] = 0;
+                src += 4;
+                dst += 4;
+            }
+        }
+    } else {
+        if (!state->color_map_ready ||
+            state->color_map_bytes != bytes_per_pixel) {
+            int rshift = x11_mask_shift(image->red_mask);
+            int gshift = x11_mask_shift(image->green_mask);
+            int bshift = x11_mask_shift(image->blue_mask);
+            for (int v = 0; v < 256; v++) {
+                state->color_map[0][v] = (uint32_t)x11_channel_value(
+                    (uint8_t)v, image->red_mask, rshift);
+                state->color_map[1][v] = (uint32_t)x11_channel_value(
+                    (uint8_t)v, image->green_mask, gshift);
+                state->color_map[2][v] = (uint32_t)x11_channel_value(
+                    (uint8_t)v, image->blue_mask, bshift);
+            }
+            state->color_map_bytes = bytes_per_pixel;
+            state->color_map_ready = true;
+        }
+        for (int y = 0; y < height; y++) {
+            const uint8_t *src = pixels + (size_t)y * (size_t)width * 4u;
+            uint8_t *dst_row = dst_base + (size_t)y * (size_t)stride;
+            for (int x = 0; x < width; x++) {
+                uint32_t pixel = state->color_map[0][src[0]] |
+                                 state->color_map[1][src[1]] |
+                                 state->color_map[2][src[2]];
+                uint8_t *out = dst_row + (size_t)x * (size_t)bytes_per_pixel;
+                if (image->byte_order == X11_MSB_FIRST) {
+                    for (int b = 0; b < bytes_per_pixel; b++)
+                        out[b] = (uint8_t)(pixel >> (8 * (bytes_per_pixel - 1 - b)));
+                } else {
+                    for (int b = 0; b < bytes_per_pixel; b++)
+                        out[b] = (uint8_t)(pixel >> (8 * b));
+                }
             }
         }
     }

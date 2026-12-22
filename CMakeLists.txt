@@ -104,6 +104,15 @@ else()
 endif()
 add_library(anima STATIC ${ANIMA_SOURCES} ${REDEN_LEGACY_ANIMA_SOURCES}
             third_party/monocypher/monocypher.c)
+# The CPU software rasterizer and its X11 presenter are pixel-loop heavy; at
+# -O0 (Debug presets) they make every frame take hundreds of milliseconds.
+# Keep debug info but optimize just those hot backend files.
+if(NOT MSVC AND NOT EMSCRIPTEN AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+        "${CMAKE_SOURCE_DIR}/anima/src/render_driver.c"
+        "${CMAKE_SOURCE_DIR}/anima/src/platform_x11.c"
+        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+endif()
 target_include_directories(anima PUBLIC
     anima/include
     "${REDEN_C_ARCHIVE_DIR}/anima/include"

@@ -387,7 +387,7 @@ cat >"$dir/symbol_overflow.real" <<'EOF'
       (let ((s (string-append "sym-" (write-to-string n))))
         (string->symbol s)
         (fill (- n 1)))))
-(fill 16384)
+(fill 65536)
 (print (symbol-count))
 (string->symbol "overflow")
 (print "unexpected")
@@ -400,7 +400,7 @@ else
     status=$?
     test "$status" -eq 1
 fi
-grep -q "^16384$" "$dir/symbol.out"
+grep -q "^65536$" "$dir/symbol.out"
 if grep -q "unexpected" "$dir/symbol.out"; then
     echo "rsfrg syscall test: execution continued after symbol overflow" >&2
     exit 1

@@ -96,7 +96,7 @@
               "stat size offset constant mismatch")
 (rsfrg-abi-check (equal? rsfrg-abi-file-buffer-size 4096)
               "file buffer size constant mismatch")
-(rsfrg-abi-check (equal? rsfrg-abi-symbol-table-limit 16384)
+(rsfrg-abi-check (equal? rsfrg-abi-symbol-table-limit 65536)
               "symbol table limit constant mismatch")
 (rsfrg-abi-check (equal? rsfrg-abi-gensym-buffer-size 512)
               "gensym buffer size constant mismatch")

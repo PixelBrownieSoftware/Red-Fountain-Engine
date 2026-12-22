@@ -1019,6 +1019,13 @@ static RenderTransform2D software_transform_multiply(const RenderTransform2D *a,
     return out;
 }
 
+/* Exact rounded division by 255 for 0..65025; avoids an integer divide per
+ * channel in the software rasterizer's inner pixel loops. */
+static inline uint8_t software_div255_round(unsigned value) {
+    unsigned t = value + 128u;
+    return (uint8_t)((t + (t >> 8)) >> 8);
+}
+
 static void software_put_pixel(SoftwareDriverState *s, int x, int y,
                                uint8_t red, uint8_t green,
                                uint8_t blue, uint8_t alpha) {
@@ -1035,9 +1042,9 @@ static void software_put_pixel(SoftwareDriverState *s, int x, int y,
         return;
     }
     unsigned inv = 255u - alpha;
-    p[0] = (uint8_t)((red * alpha + p[0] * inv + 127u) / 255u);
-    p[1] = (uint8_t)((green * alpha + p[1] * inv + 127u) / 255u);
-    p[2] = (uint8_t)((blue * alpha + p[2] * inv + 127u) / 255u);
+    p[0] = software_div255_round((unsigned)red * alpha + (unsigned)p[0] * inv);
+    p[1] = software_div255_round((unsigned)green * alpha + (unsigned)p[1] * inv);
+    p[2] = software_div255_round((unsigned)blue * alpha + (unsigned)p[2] * inv);
     p[3] = 255;
 }
 
@@ -1098,7 +1105,7 @@ static void software_fill_local_rect(SoftwareDriverState *s,
                                      float x, float y, float width, float height,
                                      uint8_t red, uint8_t green,
                                      uint8_t blue, uint8_t alpha) {
-    if (!s || width <= 0.0f || height <= 0.0f) return;
+    if (!s || !s->pixels || width <= 0.0f || height <= 0.0f || alpha == 0) return;
     const RenderTransform2D *m = &s->transform;
     if (m->a == 1.0f && m->b == 0.0f && m->c == 0.0f &&
         m->d == 1.0f && m->e == 0.0f && m->f == 0.0f) {
@@ -1110,9 +1117,46 @@ static void software_fill_local_rect(SoftwareDriverState *s,
         if (iy0 < s->clip.y0) iy0 = s->clip.y0;
         if (ix1 > s->clip.x1) ix1 = s->clip.x1;
         if (iy1 > s->clip.y1) iy1 = s->clip.y1;
-        for (int py = iy0; py < iy1; py++)
-            for (int px = ix0; px < ix1; px++)
-                software_put_pixel(s, px, py, red, green, blue, alpha);
+        if (ix0 >= ix1 || iy0 >= iy1) return;
+        size_t stride = (size_t)s->width * 4u;
+        uint8_t *base = s->pixels + (size_t)iy0 * stride + (size_t)ix0 * 4u;
+        if (alpha >= 255) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            uint32_t packed = (uint32_t)red |
+                              ((uint32_t)green << 8) |
+                              ((uint32_t)blue << 16) |
+                              ((uint32_t)alpha << 24);
+            for (int py = iy0; py < iy1; py++) {
+                uint8_t *row = base + (size_t)(py - iy0) * stride;
+                uint32_t *dst = (uint32_t *)(void *)row;
+                for (int px = ix0; px < ix1; px++) *dst++ = packed;
+            }
+#else
+            for (int py = iy0; py < iy1; py++) {
+                uint8_t *row = base + (size_t)(py - iy0) * stride;
+                for (int px = ix0; px < ix1; px++) {
+                    row[0] = red; row[1] = green; row[2] = blue; row[3] = 255;
+                    row += 4;
+                }
+            }
+#endif
+            return;
+        }
+        unsigned inv = 255u - alpha;
+        unsigned red_a = (unsigned)red * alpha;
+        unsigned green_a = (unsigned)green * alpha;
+        unsigned blue_a = (unsigned)blue * alpha;
+        for (int py = iy0; py < iy1; py++) {
+            uint8_t *row = base + (size_t)(py - iy0) * stride;
+            for (int px = ix0; px < ix1; px++) {
+                row[0] = software_div255_round(red_a + (unsigned)row[0] * inv);
+                row[1] = software_div255_round(green_a + (unsigned)row[1] * inv);
+                row[2] = software_div255_round(blue_a + (unsigned)row[2] * inv);
+                row[3] = 255;
+                row += 4;
+            }
+        }
         return;
     }
     float det = software_determinant(&s->transform);
@@ -1265,6 +1309,83 @@ static void software_draw_text_impl(SoftwareDriverState *s, const char *text,
     if (!s || !s->pixels || !text || scale <= 0.0f ||
         !isfinite(x) || !isfinite(y) || !isfinite(scale))
         return;
+    const RenderTransform2D *m = &s->transform;
+    if (m->a == 1.0f && m->b == 0.0f && m->c == 0.0f &&
+        m->d == 1.0f && m->e == 0.0f && m->f == 0.0f) {
+        int clip_x0 = s->clip.x0 < 0 ? 0 : s->clip.x0;
+        int clip_y0 = s->clip.y0 < 0 ? 0 : s->clip.y0;
+        int clip_x1 = s->clip.x1 > s->width ? s->width : s->clip.x1;
+        int clip_y1 = s->clip.y1 > s->height ? s->height : s->clip.y1;
+        if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) return;
+        size_t stride = (size_t)s->width * 4u;
+        const unsigned char *cursor = (const unsigned char *)text;
+        float pen_x = x;
+        while (*cursor) {
+            uint32_t codepoint = software_decode_utf8(&cursor);
+            if (!codepoint) break;
+            const RedenUiFontGlyph *glyph = software_ui_glyph(codepoint);
+            float glyph_x = pen_x + (float)glyph->x_offset * scale;
+            if (glyph->width > 0 && alpha > 0) {
+                for (int row = 0; row < REDEN_UI_FONT_LINE_HEIGHT; row++) {
+                    const uint8_t *coverage_row = reden_ui_font_bitmap +
+                        glyph->offset + (uint32_t)row * glyph->width;
+                    float gy = y + (float)row * scale;
+                    int iy0 = (int)floorf(gy);
+                    int iy1 = (int)ceilf(gy + scale);
+                    if (iy0 < clip_y0) iy0 = clip_y0;
+                    if (iy1 > clip_y1) iy1 = clip_y1;
+                    if (iy0 >= iy1) continue;
+                    for (int col = 0; col < glyph->width; col++) {
+                        uint8_t coverage = coverage_row[col];
+                        if (!coverage) continue;
+                        unsigned pixel_alpha = software_div255_round(
+                            (unsigned)coverage * alpha);
+                        if (pixel_alpha == 0) continue;
+                        float gx = glyph_x + (float)col * scale;
+                        int ix0 = (int)floorf(gx);
+                        int ix1 = (int)ceilf(gx + scale);
+                        if (ix0 < clip_x0) ix0 = clip_x0;
+                        if (ix1 > clip_x1) ix1 = clip_x1;
+                        if (ix0 >= ix1) continue;
+                        if (pixel_alpha >= 255) {
+                            for (int py = iy0; py < iy1; py++) {
+                                uint8_t *dst = s->pixels + (size_t)py * stride +
+                                               (size_t)ix0 * 4u;
+                                for (int px = ix0; px < ix1; px++) {
+                                    dst[0] = red;
+                                    dst[1] = green;
+                                    dst[2] = blue;
+                                    dst[3] = 255;
+                                    dst += 4;
+                                }
+                            }
+                        } else {
+                            unsigned inv = 255u - pixel_alpha;
+                            unsigned red_a = (unsigned)red * pixel_alpha;
+                            unsigned green_a = (unsigned)green * pixel_alpha;
+                            unsigned blue_a = (unsigned)blue * pixel_alpha;
+                            for (int py = iy0; py < iy1; py++) {
+                                uint8_t *dst = s->pixels + (size_t)py * stride +
+                                               (size_t)ix0 * 4u;
+                                for (int px = ix0; px < ix1; px++) {
+                                    dst[0] = software_div255_round(
+                                        red_a + (unsigned)dst[0] * inv);
+                                    dst[1] = software_div255_round(
+                                        green_a + (unsigned)dst[1] * inv);
+                                    dst[2] = software_div255_round(
+                                        blue_a + (unsigned)dst[2] * inv);
+                                    dst[3] = 255;
+                                    dst += 4;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pen_x += (float)glyph->advance * scale;
+        }
+        return;
+    }
     const unsigned char *cursor = (const unsigned char *)text;
     float pen_x = x;
     while (*cursor) {
@@ -1431,15 +1552,29 @@ static bool software_execute(void *raw, const RenderCommandBuffer *commands) {
     for (size_t i = 0; i < commands->count; i++) {
         const RenderCommand *command = &commands->commands[i];
         switch (command->kind) {
-            case RENDER_COMMAND_CLEAR:
+            case RENDER_COMMAND_CLEAR: {
                 if (!s->pixels) { ok = false; break; }
-                for (size_t p = 0; p < (size_t)s->width * (size_t)s->height; p++) {
-                    s->pixels[p * 4 + 0] = command->data.clear.red;
-                    s->pixels[p * 4 + 1] = command->data.clear.green;
-                    s->pixels[p * 4 + 2] = command->data.clear.blue;
-                    s->pixels[p * 4 + 3] = command->data.clear.alpha;
+                size_t count = (size_t)s->width * (size_t)s->height;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                uint32_t packed = (uint32_t)command->data.clear.red |
+                                  ((uint32_t)command->data.clear.green << 8) |
+                                  ((uint32_t)command->data.clear.blue << 16) |
+                                  ((uint32_t)command->data.clear.alpha << 24);
+                uint32_t *dst = (uint32_t *)(void *)s->pixels;
+                for (size_t p = 0; p < count; p++) dst[p] = packed;
+#else
+                uint8_t *dst = s->pixels;
+                for (size_t p = 0; p < count; p++) {
+                    dst[0] = command->data.clear.red;
+                    dst[1] = command->data.clear.green;
+                    dst[2] = command->data.clear.blue;
+                    dst[3] = command->data.clear.alpha;
+                    dst += 4;
                 }
+#endif
                 break;
+            }
             case RENDER_COMMAND_RECT:
                 software_draw_rect_impl(s,
                     command->data.rect.x, command->data.rect.y,
