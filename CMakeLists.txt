@@ -383,9 +383,17 @@ reden_add_real_test(HtmlUiTest tests/html_ui_test.real)
 reden_add_real_test(RuntimeHostLoopTest tests/runtime_host_loop_test.real)
 set_tests_properties(RuntimeHostLoopTest PROPERTIES
     PASS_REGULAR_EXPRESSION "RUNTIME-HOST-LOOP-OK")
-reden_add_real_test(RuntimeHostBridgeTest tests/runtime_host_bridge_test.real)
-set_tests_properties(RuntimeHostBridgeTest PROPERTIES
-    PASS_REGULAR_EXPRESSION "RUNTIME-HOST-BRIDGE-OK")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
+    add_test(NAME RuntimeHostBridgeTest
+        COMMAND "${REAL_RUNTIME_NATIVE_BIN}" tests/runtime_host_bridge_test.real)
+    set_tests_properties(RuntimeHostBridgeTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "RUNTIME-HOST-BRIDGE-OK")
+else()
+    reden_add_real_test(RuntimeHostBridgeTest tests/runtime_host_bridge_test.real)
+    set_tests_properties(RuntimeHostBridgeTest PROPERTIES
+        PASS_REGULAR_EXPRESSION "RUNTIME-HOST-BRIDGE-OK")
+endif()
 reden_add_real_test(RedstoneCliWindowTest tests/redstone_cli_window_test.real)
 set_tests_properties(RedstoneCliWindowTest PROPERTIES
     ENVIRONMENT "REDEN_CACHE_DIR=${CMAKE_BINARY_DIR}/test-cache-redstone"
@@ -452,41 +460,29 @@ set_tests_properties(LauncherWorldWorkbenchTest PROPERTIES
     ENVIRONMENT "REDEN_WORLDS_DIR=${CMAKE_SOURCE_DIR}/tests/fixtures;REDEN_CONFIG_DIR=${CMAKE_BINARY_DIR}/test-config-launcher"
     TIMEOUT 60)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
-    add_test(NAME RuntimeBootstrapRealTest
-        COMMAND game --headless --ticks 1 --real-runtime tests/runtime_bootstrap_test.real)
-    set_tests_properties(RuntimeBootstrapRealTest PROPERTIES
-        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60
-        PASS_REGULAR_EXPRESSION "RUNTIME-BOOTSTRAP-PARITY-OK")
-    if(REDEN_PLATFORM_BACKEND STREQUAL "HEADLESS")
-        add_test(NAME RuntimeBootstrapNativeTest
-            COMMAND "${REAL_RUNTIME_NATIVE_BIN}" tests/runtime_bootstrap_test.real)
-        set_tests_properties(RuntimeBootstrapNativeTest PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60
-            PASS_REGULAR_EXPRESSION "RUNTIME-BOOTSTRAP-PARITY-OK")
-        add_test(NAME RuntimeBootstrapParityTest
-            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_bootstrap_parity_test.sh"
-                    "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
-                    tests/runtime_bootstrap_test.real)
-        set_tests_properties(RuntimeBootstrapParityTest PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
-        add_test(NAME RuntimeLauncherParityTest
-            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_launcher_parity_test.sh"
-                    "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
-                    tests/runtime_launcher_parity_test.real)
-        set_tests_properties(RuntimeLauncherParityTest PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
-        add_test(NAME RuntimeMacroParityTest
-            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_macro_parity_test.sh"
-                    "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
-                    tests/runtime_macro_parity_test.real)
-        set_tests_properties(RuntimeMacroParityTest PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
-        add_test(NAME RuntimeEngineWorldNativeTest
-            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_engine_world_test.sh"
-                    "${REAL_RUNTIME_NATIVE_BIN}")
-        set_tests_properties(RuntimeEngineWorldNativeTest PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 150)
-    endif()
+    add_test(NAME RuntimeBootstrapParityTest
+        COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_bootstrap_parity_test.sh"
+                "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
+                tests/runtime_bootstrap_test.real)
+    set_tests_properties(RuntimeBootstrapParityTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+    add_test(NAME RuntimeLauncherParityTest
+        COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_launcher_parity_test.sh"
+                "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
+                tests/runtime_launcher_parity_test.real)
+    set_tests_properties(RuntimeLauncherParityTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
+    add_test(NAME RuntimeMacroParityTest
+        COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_macro_parity_test.sh"
+                "$<TARGET_FILE:game>" "${REAL_RUNTIME_NATIVE_BIN}"
+                tests/runtime_macro_parity_test.real)
+    set_tests_properties(RuntimeMacroParityTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+    add_test(NAME RuntimeEngineWorldNativeTest
+        COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_engine_world_test.sh"
+                "${REAL_RUNTIME_NATIVE_BIN}")
+    set_tests_properties(RuntimeEngineWorldNativeTest PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 150)
 endif()
 if(NOT CMAKE_CROSSCOMPILING)
     add_test(NAME RealSelfHostTest COMMAND game --headless --ticks 1 tests/real_selfhost_test.real)

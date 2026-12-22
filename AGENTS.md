@@ -20,10 +20,14 @@ contributors. `CLAUDE.md` points here.
 4. **Ask before destructive or ambiguous changes.** Preserve user work and
    existing local changes. Prefer best practices and explain tradeoffs when a
    decision affects architecture, licensing or public release.
-5. **Legacy C interpreter lives in `archive/c-interpreter/`.** It is an
-   explicit opt-in compatibility/oracle path (`--real-runtime`,
-   `--real-host-loop`, `--c-host-loop`, headless/CLI/oracle tests). Do not add
-   new runtime/UI/compiler policy there; extend REAL under `arbiter/real/`,
+5. **Do not use the C interpreter unless absolutely necessary.** The legacy C
+   interpreter lives in `archive/c-interpreter/` and is an explicit opt-in
+   compatibility/oracle path (`--real-runtime`, `--real-host-loop`,
+   `--c-host-loop`, headless/CLI/oracle tests). Use the native REAL runtime and
+   REAL evaluator/RVM by default; only touch or route work through the C
+   interpreter for C-host/platform integration, explicit compatibility/oracle
+   comparisons, or when a task truly requires it. Do not add new
+   runtime/UI/compiler policy there; extend REAL under `arbiter/real/`,
    `examples/lib/`, or `compiler/`.
 6. **REAL tests first; C is the matchup.** Write future REAL language, runtime,
    compiler, UI and library tests in REAL and run them on the REAL path. Use
@@ -31,6 +35,9 @@ contributors. `CLAUDE.md` points here.
    test implementation. Reserve C tests for C platform/render drivers, OS
    bindings, memory safety and host integration. See `TODO.md` for the public
    roadmap, including shrinking the C host and the native RISC-V backend tasks.
+7. **Edit numbers directly, not with `+`/`-` buttons.** For numeric fields in
+   UI, do not implement `+` and `-` stepper buttons. Let the user type the
+   number directly or use a slider/scrubber instead.
 
 ## Build and test pipeline
 
