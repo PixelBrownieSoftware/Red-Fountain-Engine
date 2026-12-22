@@ -1,8 +1,10 @@
 # REAL VM v0 (bootstrap)
 
-`arbiter/src/real_vm.c` is a deliberately small stage-0 register VM written in
-C. It executes bytecode assembled by `compiler/rvasm.real` (written in REAL).
-The existing C interpreter remains the reference semantics and bootstrap host.
+`archive/c-interpreter/arbiter/src/real_vm.c` is the legacy stage-0 register
+VM written in C, kept as an opt-in oracle. It executes bytecode assembled by
+`compiler/rvasm.real` (written in REAL). The C interpreter remains the
+reference semantics and bootstrap host for opt-in/headless paths; the native
+runtime uses the REAL-owned `compiler/redstoneforge/rvm_runtime.real`.
 
 ## Bytecode
 
@@ -506,21 +508,27 @@ standard `examples/lib/prelude.real` and `examples/lib/real_macros.real` into
 the same seen set, reads `manifest.real` `files`/`entry` paths relative to the
 manifest directory and compiles them in order). `compiler/real_build.real`
 provides `rb-build-project-bytecode`, `rb-build-project-file`,
-`rb-write-bytecode`, `rb-load-bytecode`, `rb-run-bytecode-file`,
-`rb-start-world-file`, and `rb-reload-world-file` to compile, serialize,
-restore, call hooks on, and hot-reload `rvm-code` project artifacts with
-`write-data`/`read-all`. Compiled-world hooks (`update`, `render`, event
+`rb-run-bytecode-file`, `rb-start-world-file`, and `rb-reload-world-file` to
+compile, serialize, restore, call hooks on, and hot-reload `rvm-code` project
+artifacts with `write-data`/`read-all`; it loads
+`compiler/real_world_build.real`, which owns `rb-write-bytecode`,
+`rb-load-bytecode`, the chunked bytecode serializer, and the engine-world
+build/cache helpers. Compiled-world hooks (`update`, `render`, event
 callbacks) execute through `rvm-world-call` with persistent globals/memory;
 `rb-reload-world-file` rebuilds and restarts a world after source changes.
 The engine bridge tries manifest projects on the compiled world path first:
-`engine-compiled-launch` lazily loads `compiler/real_build.real` and prefers a
-full compiled engine-bootstrap world (`rb-build-engine-world-bytecode`: the
-REAL bootstrap, engine libraries, events and project sources compiled as one
-bytecode world). Full-world artifacts are cached under the platform cache
-directory with a source mtime/size stamp (`engine-cache-path` /
-`engine-source-stamp`, `REDEN_CACHE_DIR` override); `REDEN_BUILD_ENGINE_WORLD=1`
-builds or refreshes the cache, and `REDEN_ENGINE_WORLD_ARTIFACT` loads an
-explicit test artifact. When the full world is active, C invokes compiled
+`engine-compiled-launch` prefers a full compiled engine-bootstrap world
+(`rb-build-engine-world-bytecode`: the REAL bootstrap, engine libraries,
+events and project sources compiled as one bytecode world). The builder lives
+in `compiler/real_world_build.real` (with `real_expr_compiler.real`/`rvasm.real`);
+the native runtime compiles those modules into its ELF image and exposes
+`rb-build-engine-world-cached` as a native dispatch binding, so it does not
+load the compiler into the evaluator. The C-interpreter/headless path lazily
+loads `compiler/real_build.real`. Full-world artifacts are cached under the
+platform cache directory with a content/size source stamp (`engine-cache-path`
+/ `engine-source-stamp`, `REDEN_CACHE_DIR` override); `REDEN_BUILD_ENGINE_WORLD=1`
+builds or refreshes the cache, later fresh caches are reused automatically, and
+`REDEN_ENGINE_WORLD_ARTIFACT` loads an explicit test artifact. When the full world is active, C invokes compiled
 `engine-update`/`engine-render`/`engine-reload-project` labels directly, and
 navigation/input/overlay logic runs in compiled REAL with no C-interpreter
 dispatch. If no fresh full-world artifact is available, it falls back to the

@@ -12,6 +12,25 @@
 (load-file "examples/lib/text-ui.real")
 (load-file "arbiter/real/inverse_parser.real")
 
+; In-window compiler pipeline entry points are compiled as host calls and
+; resolved after (rsc-ensure-compiler) loads the compiler into the host env.
+; The quoted names keep the forms valid no-op calls for source evaluation
+; while real_expr_compiler scans the original declare-host forms.
+(define (declare-host name arity) nil)
+(declare-host 'rsfrg-expand-syntax-list-result 2)
+(declare-host 'rsfrg-lower-syntax-list-result 2)
+(declare-host 'rsfrg-resolve-program-result 2)
+(declare-host 'rsfrg-anf-lower-result 2)
+(declare-host 'rsfrg-optimize 1)
+(declare-host 'rsfrg-closure-convert-result 2)
+(declare-host 'rsfrg-x86-compile-program-result 2)
+(declare-host 'rsfrg-x86-compile-elf-result 2)
+(declare-host 'rsfrg-elf64-write-file 2)
+(declare-host 'rsfrg-load-source-result 1)
+(declare-host 'rsfrg-load-project-result 1)
+(declare-host 'rsfrg-asm-assemble-result 2)
+(declare-host 'rsfrg-elf64-emit-image-result 1)
+
 (define rsc-version "0.1.0")
 (define rsc-menu-rows 12)
 (define rsc-panel-width 1020)

@@ -6426,7 +6426,7 @@
 ;   rsfrg_gc_count      completed mark-sweep collections
 ;   rsfrg_gc_in_progress reentrancy guard
 ;   rsfrg_gc_mark_stack 2 MiB mark worklist (262144 object pointers)
-;   rsfrg_gc_start_map  8 MiB bitmap of valid 16-byte-aligned object starts
+;   rsfrg_gc_start_map  16 MiB bitmap of valid 16-byte-aligned object starts
 ;   rsfrg_print_buf     32-byte decimal scratch for print
 ;   rsfrg_symbol_count  8-byte symbol intern table count
 ;   rsfrg_symbol_table  131072 bytes = 16384 interned symbol pointers
@@ -6465,7 +6465,7 @@
     ".align 8"
     "rsfrg_gc_mark_stack: .skip 2097152"
     ".align 16"
-    "rsfrg_gc_start_map: .skip 8388608"
+    "rsfrg_gc_start_map: .skip 16777216"
     ".align 8"
     "rsfrg_print_buf: .skip 32"
     ".align 8"
@@ -6559,7 +6559,7 @@
              (list
                "mov rax, 9"
                "xor rdi, rdi"
-               "mov rsi, 1073741824"
+               "mov rsi, 2147483647"
                "mov rdx, 3"
                "mov r10, 34"
                "mov r8, -1"
@@ -6569,7 +6569,7 @@
                "jl rsfrg_rt_heap_error"
                "mov [rip + rsfrg_heap_base], rax"
                "mov [rip + rsfrg_heap_ptr], rax"
-               "lea rcx, [rax + 1073741824]"
+               "lea rcx, [rax + 2147483647]"
                "mov [rip + rsfrg_heap_end], rcx")
              (rsfrg-x86-compile-top irs frame)
              (list

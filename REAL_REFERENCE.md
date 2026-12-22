@@ -773,8 +773,13 @@ Load only what a project uses:
   `compiler/redstoneforge/rvm_runtime.real`; variadic host wrappers including
   optional `draw-rect`/`draw-line`/`draw-texture`/`draw-texture-region`/
   `measure-text` arguments and `rvm-world-call` are loaded from
-  `arbiter/real/runtime_native_shims.real`. The C interpreter remains in tree
-  behind explicit opt-in flags as the differential oracle/headless/CLI path.
+  `arbiter/real/runtime_native_shims.real`. The engine-bootstrap bytecode
+  builder (`compiler/real_world_build.real`, with `real_expr_compiler.real`
+  and `rvasm.real`) is compiled into the native runtime image so full
+  engine-world builds run natively and cache source-stamped artifacts. The C
+  interpreter sources and C host bindings live under `archive/c-interpreter/`
+  and remain compiled explicitly behind opt-in flags as the differential
+  oracle/headless/CLI path.
   The native evaluator now also implements isolated `engine-run-project-test` execution,
   source form/span helpers for error diagnostics, and F1 source-viewer line
   reads, plus top-level procedural macros (`defmacro`/`define-macro`) with
@@ -948,8 +953,8 @@ world data, actions and presentation on top of this reusable controller.
 
 ### Project layout and practical checks
 
-`arbiter/src/` implements the interpreter; `arbiter/real/` provides REAL
-libraries. `anima/src/` contains the platform host and bindings.
+`archive/c-interpreter/` holds the opt-in C interpreter and its C host
+bindings; `arbiter/real/` provides REAL libraries. `anima/src/` contains the platform host and bindings.
 `red_fountain_pull.real` bootstraps the game and dispatches callbacks;
 `examples/` holds reusable libraries, launcher and public examples. Project
 code should use REAL for policy and existing native bindings for platform

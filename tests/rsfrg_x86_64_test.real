@@ -448,7 +448,7 @@
                    "rsfrg_gc_mark_stack: .skip 2097152")
                    "missing GC mark worklist")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
-                   "rsfrg_gc_start_map: .skip 8388608")
+                   "rsfrg_gc_start_map: .skip 16777216")
                    "missing GC start bitmap")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
                    "rsfrg_rt_alloc_free_loop:")

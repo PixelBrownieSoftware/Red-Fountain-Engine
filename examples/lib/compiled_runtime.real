@@ -5,6 +5,18 @@
 (define compiled-runtime-ready #f)
 (define compiled-runtime-last-error nil)
 
+(define (ec-name-member? name names)
+  (cond
+    ((null? names) #f)
+    ((equal? name (car names)) #t)
+    (else (ec-name-member? name (cdr names)))))
+
+; The native runtime image compiles the engine-world builder natively (exposed
+; as a dispatch binding). In that case avoid loading the compiler into the
+; evaluator and run the fast native builder directly.
+(define (ec-native-world-builder-available?)
+  (ec-name-member? 'rb-build-engine-world-cached (bindings)))
+
 (define (engine-compiled-ensure-runtime)
   (if compiled-runtime-ready
       #t
@@ -97,6 +109,7 @@
           "compiler/real_expr_compiler.real"
           "compiler/rvasm.real"
           "compiler/real_build.real"
+          "compiler/real_world_build.real"
           "examples/lib/compiled_runtime.real")))
 
 (define (ec-project-cache-file manifest-path)
@@ -130,6 +143,7 @@
         "compiler/real_expr_compiler.real"
         "compiler/rvasm.real"
         "compiler/real_build.real"
+        "compiler/real_world_build.real"
         "examples/lib/compiled_runtime.real"))
 
 (define (ec-project-compiler-stamp manifest-path)
@@ -155,6 +169,13 @@
         (file-read failure)
         "project compiler skipped (cached unsupported project)")))
 
+(define (ec-try-engine-world-expr expr)
+  (if (ec-native-world-builder-available?)
+      (try-eval expr)
+      (if (engine-compiled-ensure-runtime)
+          (try-eval expr)
+          (list #f compiled-runtime-last-error))))
+
 (define (engine-compiled-launch-full manifest-path)
   (let ((artifact (getenv "REDEN_ENGINE_WORLD_ARTIFACT")))
     (cond
@@ -170,7 +191,7 @@
                #f))))
       ((equal? (getenv "REDEN_BUILD_ENGINE_WORLD") "1")
        (let ((built
-               (try-eval
+               (ec-try-engine-world-expr
                  (list 'rb-build-engine-world-cached manifest-path))))
          (if (not (nth 0 built))
              (begin
@@ -182,11 +203,11 @@
                manifest-path))))
       (else
        (let ((fresh
-               (try-eval
+               (ec-try-engine-world-expr
                  (list 'rb-engine-world-cache-fresh? manifest-path))))
          (if (and (nth 0 fresh) (nth 1 fresh))
              (let ((loaded
-                     (try-eval
+                     (ec-try-engine-world-expr
                        (list 'rb-load-engine-world-cache manifest-path))))
                (if (nth 0 loaded)
                    (engine-compiled-start-bytecode
@@ -237,8 +258,8 @@
                  (car forms)
                  "[GAME] Running compiled project: "
                  manifest-path)))))
-      ((not (engine-compiled-ensure-runtime)) #f)
       ((engine-compiled-launch-full manifest-path) #t)
+      ((not (engine-compiled-ensure-runtime)) #f)
       (else (engine-compiled-launch-project manifest-path)))))
 
 (define (engine-compiled-last-error)

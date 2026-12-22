@@ -1,14 +1,9 @@
 ; Project build/cache helpers for compiled REAL projects.
-; Requires compiler/rvasm.real and compiler/real_expr_compiler.real.
-(load-file "compiler/rvasm.real")
-(load-file "compiler/real_expr_compiler.real")
+; Requires compiler/real_world_build.real (rvasm + real_expr_compiler).
+(load-file "compiler/real_world_build.real")
 
 (define (rb-build-project-bytecode manifest-path)
   (rvasm-assemble (rxc-compile-project manifest-path)))
-
-(define (rb-write-bytecode path bytecode)
-  (file-write path (write-data bytecode))
-  path)
 
 (define (rb-build-project-file manifest-path output-path)
   (rb-write-bytecode output-path (rb-build-project-bytecode manifest-path)))
@@ -23,6 +18,7 @@
           "compiler/real_expr_compiler.real"
           "compiler/rvasm.real"
           "compiler/real_build.real"
+          "compiler/real_world_build.real"
           "examples/lib/compiled_runtime.real")))
 
 ; A failed project compilation (for example a UI world that uses host-only
@@ -38,6 +34,7 @@
         "compiler/real_expr_compiler.real"
         "compiler/rvasm.real"
         "compiler/real_build.real"
+        "compiler/real_world_build.real"
         "examples/lib/compiled_runtime.real"))
 
 (define (rb-project-compiler-stamp manifest-path)
@@ -134,59 +131,8 @@
                   (file-write stamp-file (rb-project-cache-stamp manifest-path))
                   (nth 1 built)))))))
 
-(define (rb-load-bytecode path)
-  (car (read-all (file-read path))))
-
 (define (rb-run-bytecode-file path)
   (rvm-run-silent (rb-load-bytecode path)))
-
-(define (rb-build-engine-world-bytecode manifest-path)
-  (let* ((boot (rxc-read-source-list (list "red_fountain_pull.real") nil))
-         (project (rxc-read-source-list (rxc-manifest-files manifest-path)
-                                        (nth 1 boot)))
-         (forms (map rxc-source-unwrap
-                     (append (nth 0 boot) (nth 0 project)))))
-    (rvasm-assemble (rxc-compile-program forms))))
-
-(define (rb-build-engine-world-file manifest-path output-path)
-  (rb-write-bytecode output-path
-                     (rb-build-engine-world-bytecode manifest-path)))
-
-(define (rb-engine-world-sources manifest-path)
-  (let* ((boot (rxc-read-source-list (list "red_fountain_pull.real") nil))
-         (project (rxc-read-source-list (rxc-manifest-files manifest-path)
-                                        (nth 1 boot))))
-    (append (nth 1 project) (list manifest-path))))
-
-(define (rb-engine-world-stamp manifest-path)
-  (engine-source-stamp (rb-engine-world-sources manifest-path)))
-
-(define (rb-engine-world-cache-file manifest-path)
-  (engine-cache-path manifest-path))
-
-(define (rb-engine-world-cache-stamp-file manifest-path)
-  (string-append (rb-engine-world-cache-file manifest-path) ".stamp"))
-
-(define (rb-engine-world-cache-fresh? manifest-path)
-  (let* ((artifact (rb-engine-world-cache-file manifest-path))
-         (stamp-file (rb-engine-world-cache-stamp-file manifest-path)))
-    (and (file-exists? artifact)
-         (file-exists? stamp-file)
-         (equal? (file-read stamp-file)
-                 (rb-engine-world-stamp manifest-path)))))
-
-(define (rb-load-engine-world-cache manifest-path)
-  (rb-load-bytecode (rb-engine-world-cache-file manifest-path)))
-
-(define (rb-build-engine-world-cached manifest-path)
-  (if (rb-engine-world-cache-fresh? manifest-path)
-      (rb-load-engine-world-cache manifest-path)
-      (let ((bytecode (rb-build-engine-world-bytecode manifest-path))
-            (artifact (rb-engine-world-cache-file manifest-path))
-            (stamp-file (rb-engine-world-cache-stamp-file manifest-path)))
-        (rb-write-bytecode artifact bytecode)
-        (file-write stamp-file (rb-engine-world-stamp manifest-path))
-        bytecode)))
 
 (define (rb-start-world-file path)
   (rvm-world-start (rb-load-bytecode path)))

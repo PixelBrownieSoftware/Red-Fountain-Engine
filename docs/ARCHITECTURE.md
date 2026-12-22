@@ -78,22 +78,19 @@ anima/
 - Minimal state; expose raw data to Lisp
 - POSIX compatible (Linux, Windows via shim)
 
-### `/arbiter/`
+### `/arbiter/` and `/archive/c-interpreter/`
 
-The Lisp scripting layer (future). Will contain REAL language implementation, standard library, and example game code.
+`arbiter/real/` contains the REAL standard library and runtime modules.
+The legacy C interpreter, lisp runtime, stage-0 RVM VM and C host-binding
+sources live under `archive/c-interpreter/` as the opt-in oracle/headless/CLI
+compatibility path; desktop interactive runs use the native REAL runtime.
 
 ```
-arbiter/
-├── src/
-│   ├── interpreter.c     # REAL Lisp evaluator
-│   ├── environment.c     # Symbol table, variable binding
-│   └── builtin.c         # Builtin functions (print, +, *, define, etc.)
-├── include/
-│   └── real.h            # Public Lisp API
-└── stdlib/
-    ├── core.real         # Basic functions
-    ├── entities.real     # Entity system
-    └── game.real         # Game-loop hooks
+arbiter/real/               # REAL runtime modules and libraries
+archive/c-interpreter/
+├── arbiter/src/            # Legacy C evaluator, lisp runtime, VM
+├── arbiter/include/        # Legacy C runtime headers
+└── anima/{src,include}/    # Legacy C interpreter host bindings
 ```
 
 ### `/examples/`

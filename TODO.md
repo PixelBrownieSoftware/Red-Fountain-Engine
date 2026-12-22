@@ -8,7 +8,7 @@
 - Keep C limited to platform drivers, render drivers, OS/file/process
   primitives, memory-safety boundaries and low-level bindings that REAL calls.
 - Prefer extending REAL modules, the REAL VM/compiler and Red Stone Forge over
-  adding policy to `anima/src` or `arbiter/src`.
+  adding policy to `anima/src` or `archive/c-interpreter/arbiter/src`.
 - Treat the C-hosted interpreter as a compatibility oracle and migration
   scaffold: as REAL implementations mature, the C path should become smaller
   and less required for normal apps.
@@ -91,18 +91,30 @@
       world runner in REAL, manifest projects compile/launch through the
       native evaluator with `REDEN_FORCE_PROJECT_COMPILE=1`/cache/artifact
       support, and compiled engine-update/render labels dispatch through the
-      REAL host loop. `NativeRuntimeSdlTest` covers compiled project and
-      engine-label execution.
+      REAL host loop. Full engine-bootstrap world builds compile natively into
+      the runtime image (`compiler/real_world_build.real` +
+      `real_expr_compiler.real`/`rvasm.real`) with a source-stamped cache,
+      automatic reuse, and `REDEN_BUILD_ENGINE_WORLD=1` refresh support.
+      `NativeRuntimeSdlTest` and the native engine-world test cover compiled
+      project and engine-label execution.
 - [x] Promoted the native REAL runtime to the desktop interactive default;
       the C interpreter is now opt-in via `--real-runtime`/`--real-host-loop`
       (C-hosted REAL loop) and `--c-host-loop`/`--legacy-host-loop` (legacy C
-      loop/bootstrap). Headless/CLI/oracle tests still compile and use the C
-      interpreter, so its sources stay in tree as the opt-in compatibility
-      oracle rather than moving to an archive folder yet.
-- [ ] Optional future cleanup: full automatic engine-bootstrap world builds for
-      the in-window Forge CLI bindings under the native runtime, and moving the
-      opt-in C interpreter sources into an archive folder once headless/CLI
-      and differential tests no longer require them in place.
+      loop/bootstrap). The C interpreter/lisp/VM sources (formerly
+      `arbiter/src` and `arbiter/include`) and legacy C host bindings
+      (`*_bindings.c`, `project.c` and headers) now live under
+      `archive/c-interpreter/`; CMake explicitly compiles them for the
+      opt-in/headless/CLI/oracle paths.
+- [x] Full automatic engine-bootstrap world builds under the native runtime:
+      `compiler/real_world_build.real` is compiled natively with the RVM
+      compiler modules, the evaluator gained `syntax-alias` /
+      `current-environment` parity builtins for engine bootstrap sources, and
+      engine-world cache freshness is checked by the native runtime. The
+      Red Stone Forge GC heap cap was raised to ~2 GiB (signed-32-bit-safe
+      mmap size, with a 16 MiB GC object-start bitmap) so the combined native
+      runtime image compiles. Also fixed native RVM runtime issues exposed by
+      the full world (`callable?` for RVM closures, opcode-handler statuses
+      and the run-loop stop condition).
 
 ## Testing policy: REAL tests first, C as matchup
 

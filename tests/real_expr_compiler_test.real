@@ -787,6 +787,17 @@
   (equal? (rvm-run-silent (rvasm-assemble declared-host-program))
           (list "(3 4)" 4 "(1 2)"))
   "Declared host bindings produced wrong output")
+(define quoted-declared-host-program
+  (rxc-compile-program
+    '((define (declare-host name arity) nil)
+      (declare-host 'write-to-string 1)
+      (declare-host 'string-byte-length 1)
+      (print (write-to-string (list 5 6)))
+      (print (string-byte-length "xyz")))))
+(rxc-test-check
+  (equal? (rvm-run-silent (rvasm-assemble quoted-declared-host-program))
+          (list "(5 6)" 3))
+  "Quoted declare-host forms produced wrong output")
 
 ; Manifest-aware project compilation resolves project-relative files in order.
 (define compiled-project

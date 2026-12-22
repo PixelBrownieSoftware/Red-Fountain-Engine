@@ -17,6 +17,13 @@
 (define (rvasm-error message)
   (error (string-append "RVASM: " message)))
 
+(define rvasm-gc-hook nil)
+
+(define (rvasm-gc-safe-point)
+  (if (null? rvasm-gc-hook)
+      #t
+      (rvasm-gc-hook)))
+
 (define rvasm-docs
   (list
     (list 'halt "(halt)" "Stop the program successfully.")
@@ -455,8 +462,10 @@
                             current-source lines sources)
   (if (null? instructions)
       (list labels index (reverse lines) (reverse sources))
-      (let ((instr (car instructions)))
-        (cond
+      (begin
+        (rvasm-gc-safe-point)
+        (let ((instr (car instructions)))
+          (cond
           ((rvasm-label-form? instr)
            (rvasm-check-length instr 2)
            (let ((name (nth 1 instr)))
@@ -487,7 +496,7 @@
                       (rvasm-repeat line-number size) lines)))
              (rvasm-first-pass (cdr instructions)
                (+ index size) labels (+ line-number 1)
-               current-source next-lines sources)))))))
+               current-source next-lines sources))))))))
 
 (define (rvasm-first-pass-start instructions)
   (rvasm-first-pass instructions 0
@@ -814,15 +823,17 @@
 (define (rvasm-encode-all instructions labels consts const-count total-words reversed-words)
   (if (null? instructions)
       (list (reverse reversed-words) (reverse consts))
-      (let ((instr (car instructions)))
-        (if (or (rvasm-label-form? instr) (rvasm-src-form? instr))
-            (rvasm-encode-all (cdr instructions) labels consts const-count total-words
-                              reversed-words)
-            (let ((encoded (rvasm-encode-instruction instr labels consts const-count total-words)))
-              (rvasm-encode-all (cdr instructions) labels
-                                (nth 1 encoded) (nth 2 encoded) total-words
-                                (rvasm-prepend-reversed (nth 0 encoded)
-                                                        reversed-words)))))))
+      (begin
+        (rvasm-gc-safe-point)
+        (let ((instr (car instructions)))
+          (if (or (rvasm-label-form? instr) (rvasm-src-form? instr))
+              (rvasm-encode-all (cdr instructions) labels consts const-count total-words
+                                reversed-words)
+              (let ((encoded (rvasm-encode-instruction instr labels consts const-count total-words)))
+                (rvasm-encode-all (cdr instructions) labels
+                                  (nth 1 encoded) (nth 2 encoded) total-words
+                                  (rvasm-prepend-reversed (nth 0 encoded)
+                                                          reversed-words))))))))
 
 (define (rvasm-repeat value count)
   (if (<= count 0) nil

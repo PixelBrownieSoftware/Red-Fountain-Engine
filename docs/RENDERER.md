@@ -43,9 +43,9 @@ shaders would add massive complexity for no benefit. Keep it in mind for later
 | `anima/include/renderer_2d.h` | Low-level 2D backend interface (wrapped by the SDL driver) |
 | `anima/src/renderer_2d.c` | SDL3 backend; stub when `REDEN_HAVE_SDL3` is not defined |
 | `anima/include/stb_image.h` | PNG/JPG/BMP/TGA/GIF/PSD/PNM image loader (public domain, single header) |
-| `anima/src/renderer_bindings.c` | REAL builtins; enqueues generic commands and exposes driver capabilities |
+| `archive/c-interpreter/anima/src/renderer_bindings.c` | REAL builtins; enqueues generic commands and exposes driver capabilities |
 | `anima/include/math_bindings.h` | Math builtin declarations |
-| `anima/src/math_bindings.c` | sin, cos, tan, atan2, sqrt, pow (libm wrappers) |
+| `archive/c-interpreter/anima/src/math_bindings.c` | sin, cos, tan, atan2, sqrt, pow (libm wrappers) |
 | `anima/include/platform_module.h` | `PlatformModule` vtable |
 | `anima/src/platform_module_renderer.c` | Renderer module adapter over a `RenderDevice` |
 

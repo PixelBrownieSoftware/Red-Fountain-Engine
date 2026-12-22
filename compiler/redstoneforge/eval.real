@@ -45,6 +45,7 @@
 (define rsfrg-eval-include-dispatch-bindings #f)
 (define rsfrg-eval-gc-safe-points #f)
 (define rsfrg-eval-gc-call-counter 0)
+(define rsfrg-eval-gc-threshold 16384)
 
 ; ------------------------------------------------------------- error helpers
 
@@ -283,10 +284,17 @@
                     (nth 1 global-entry)
                     (if rsfrg-eval-detached
                         #f
-                        (let ((index (rsfrg-eval-dispatch-index name)))
-                          (if (null? index)
-                              #f
-                              (rsfrg-eval-dispatch-cell index)))))))))))
+                        (let ((index
+                        (if (or (equal? name 'bindings)
+                                (equal? name 'read-all)
+                                (equal? name 'value-location)
+                                (equal? name 'syntax-alias)
+                                (equal? name 'current-environment))
+                            nil
+                            (rsfrg-eval-dispatch-index name))))
+                  (if (null? index)
+                      #f
+                      (rsfrg-eval-dispatch-cell index)))))))))))
 
 (define (rsfrg-eval-sync-dispatch! name value)
   (if (if rsfrg-eval-isolated #t rsfrg-eval-detached)
@@ -349,6 +357,17 @@
                       (begin
                         (dispatch-set! index (rsfrg-eval-externalize value))
                         value))))))))
+
+(define (rsfrg-eval-define-alias name value)
+  (if rsfrg-eval-transaction-active
+      (rsfrg-eval-stage-put name value #t)
+      (let ((entry (rsfrg-eval-globals-find name)))
+        (if entry
+            (rsfrg-eval-cell-set! (nth 1 entry) value)
+            (set! rsfrg-eval-globals
+                  (cons (list name (rsfrg-eval-make-cell value))
+                        rsfrg-eval-globals)))))
+  name)
 
 ; ------------------------------------------------------------- host paths
 
@@ -417,6 +436,27 @@
                       (rsfrg-eval-path-join home ".config")
                       "RedFountainEngine")
                     ".redenfountain-config")))))))
+
+(define (rsfrg-eval-cache-key-char-ok? code)
+  (or (and (>= code 48) (<= code 57))
+      (and (>= code 65) (<= code 90))
+      (and (>= code 97) (<= code 122))
+      (= code 45) (= code 46) (= code 95)))
+
+(define (rsfrg-eval-cache-key-loop key index length acc)
+  (if (>= index length)
+      acc
+      (let* ((code (string-byte-code key index))
+             (char (if (rsfrg-eval-cache-key-char-ok? code)
+                       (string-byte-take (string-byte-drop key index) 1)
+                       "_")))
+        (rsfrg-eval-cache-key-loop key (+ index 1) length
+          (string-append acc char)))))
+
+(define (rsfrg-eval-cache-key-name key)
+  (let* ((length (string-byte-length key))
+         (limit (if (> length 180) 180 length)))
+    (rsfrg-eval-cache-key-loop key 0 limit "")))
 
 (define (rsfrg-eval-cache-directory)
   (let ((override (getenv "REDEN_CACHE_DIR")))
@@ -899,6 +939,7 @@
         'engine-user-config-path 'engine-cache-path 'engine-source-stamp 'input-text-mode 'source-forms 'source-spans
         'engine-run-project-test 'macroexpand 'eval 'eval-global 'values 'call-with-values
         'catch 'catch-result 'throw 'bindings 'macro? 'special-form?
+        'syntax-alias 'current-environment
         'value-location 'load-string 'load-string-global 'error))
 
 (define (rsfrg-eval-builtin? name)
@@ -953,7 +994,9 @@
       (equal? name 'values) (equal? name 'call-with-values)
       (equal? name 'catch) (equal? name 'catch-result) (equal? name 'throw)
       (equal? name 'bindings) (equal? name 'macro?)
-      (equal? name 'special-form?) (equal? name 'value-location)
+      (equal? name 'special-form?)
+      (equal? name 'syntax-alias) (equal? name 'current-environment)
+      (equal? name 'value-location)
       (equal? name 'load-string) (equal? name 'load-string-global)
       (equal? name 'error)))
 
@@ -1122,8 +1165,13 @@
      (sqrt (rsfrg-eval-expect-number (car args) name)))
     ((equal? name 'callable?)
      (rsfrg-eval-expect-count args 1 name)
-     (or (rsfrg-eval-closure? (car args))
-         (callable? (car args))))
+     (let ((value (car args)))
+       (or (rsfrg-eval-closure? value)
+           (and (pair? value)
+                (equal? (car value) 'rvm-closure)
+                (pair? (cdr value))
+                (number? (nth 1 value)))
+           (callable? value))))
     ((equal? name 'entity-create)
      (rsfrg-eval-expect-count args 1 name)
      (entity-create (rsfrg-eval-expect-string (car args) name)))
@@ -1272,6 +1320,25 @@
     ((equal? name 'macro?)
      (rsfrg-eval-expect-count args 1 name)
      (rsfrg-eval-macro-value? (car args)))
+    ((equal? name 'current-environment)
+     (rsfrg-eval-expect-count args 0 name)
+     env)
+    ((equal? name 'syntax-alias)
+     (rsfrg-eval-expect-count args 2 name)
+     (let* ((environment (car args))
+            (symbol (nth 1 args)))
+       (if (or (not (pair? environment)) (not (symbol? symbol)))
+           nil
+           (let ((cell (rsfrg-eval-env-find environment symbol)))
+             (if cell
+                 (let ((alias (gensym "__hyg_")))
+                   (if (symbol? alias)
+                       (begin
+                         (rsfrg-eval-define-alias alias
+                           (rsfrg-eval-cell-ref cell))
+                         alias)
+                       nil))
+                 nil)))))
     ((equal? name 'special-form?)
      (rsfrg-eval-expect-count args 1 name)
      (and (symbol? (car args))
@@ -1322,7 +1389,7 @@
             (directory (rsfrg-eval-cache-directory)))
        (mkdir directory)
        (rsfrg-eval-path-join directory
-         (string-append key ".rvm"))))
+         (string-append (rsfrg-eval-cache-key-name key) ".rvm"))))
     ((equal? name 'engine-source-stamp)
      (rsfrg-eval-expect-count args 1 name)
      (write-to-string (car args)))
@@ -1534,7 +1601,7 @@
   (if rsfrg-eval-gc-safe-points
       (begin
         (set! rsfrg-eval-gc-call-counter (+ rsfrg-eval-gc-call-counter 1))
-        (if (>= rsfrg-eval-gc-call-counter 4096)
+        (if (>= rsfrg-eval-gc-call-counter rsfrg-eval-gc-threshold)
             (begin
               (set! rsfrg-eval-gc-call-counter 0)
               (gc-collect))

@@ -1,0 +1,102 @@
+; Engine-bootstrap world compilation and cache helpers.
+; Requires compiler/rvasm.real and compiler/real_expr_compiler.real.
+(load-file "compiler/rvasm.real")
+(load-file "compiler/real_expr_compiler.real")
+
+(define (rb-data-list-chunks value tail)
+  (if (not (pair? value))
+      (if (null? value)
+          tail
+          (cons " . " (rb-data-chunks value tail)))
+      (if (null? (cdr value))
+          (rb-data-chunks (car value) tail)
+          (if (pair? (cdr value))
+              (rb-data-chunks (car value)
+                (cons " " (rb-data-list-chunks (cdr value) tail)))
+              (rb-data-chunks (car value)
+                (cons " . " (rb-data-chunks (cdr value) tail)))))))
+
+(define (rb-data-chunks value tail)
+  (if (not (pair? value))
+      (cons (write-data value) tail)
+      (cons "(" (rb-data-list-chunks value (cons ")" tail)))))
+
+(define (rb-join-chunk-pairs chunks acc)
+  (cond
+    ((null? chunks) (reverse acc))
+    ((null? (cdr chunks)) (reverse (cons (car chunks) acc)))
+    (else
+      (rb-join-chunk-pairs (cdr (cdr chunks))
+        (cons (string-append (car chunks) (car (cdr chunks))) acc)))))
+
+(define (rb-join-chunks chunks)
+  (cond
+    ((null? chunks) "")
+    ((null? (cdr chunks)) (car chunks))
+    (else (rb-join-chunks (rb-join-chunk-pairs chunks nil)))))
+
+; Serialize through a chunk list so long lists (for example RVM word streams)
+; do not repeatedly copy one growing string, which is quadratic in the native
+; `write-data` runtime.
+(define (rb-serialize-data value)
+  (rb-join-chunks (rb-data-chunks value nil)))
+
+(define (rb-write-bytecode path bytecode)
+  (file-write path (rb-serialize-data bytecode))
+  path)
+
+(define (rb-load-bytecode path)
+  (car (read-all (file-read path))))
+
+(define (rb-build-engine-world-bytecode manifest-path)
+  (let* ((boot (rxc-read-source-list (list "red_fountain_pull.real") nil))
+         (project (rxc-read-source-list (rxc-manifest-files manifest-path)
+                                        (nth 1 boot)))
+         (forms (map rxc-source-unwrap
+                     (append (nth 0 boot) (nth 0 project)))))
+    (rvasm-assemble (rxc-compile-program forms))))
+
+(define (rb-build-engine-world-file manifest-path output-path)
+  (rb-write-bytecode output-path
+                     (rb-build-engine-world-bytecode manifest-path)))
+
+(define (rb-engine-world-sources manifest-path)
+  (let* ((boot (rxc-read-source-list (list "red_fountain_pull.real") nil))
+         (project (rxc-read-source-list (rxc-manifest-files manifest-path)
+                                        (nth 1 boot))))
+    (append (nth 1 project)
+            (list manifest-path
+                  "compiler/real_expr_compiler.real"
+                  "compiler/rvasm.real"
+                  "compiler/real_world_build.real"
+                  "compiler/real_build.real"))))
+
+(define (rb-engine-world-stamp manifest-path)
+  (engine-source-stamp (rb-engine-world-sources manifest-path)))
+
+(define (rb-engine-world-cache-file manifest-path)
+  (engine-cache-path manifest-path))
+
+(define (rb-engine-world-cache-stamp-file manifest-path)
+  (string-append (rb-engine-world-cache-file manifest-path) ".stamp"))
+
+(define (rb-engine-world-cache-fresh? manifest-path)
+  (let* ((artifact (rb-engine-world-cache-file manifest-path))
+         (stamp-file (rb-engine-world-cache-stamp-file manifest-path)))
+    (and (file-exists? artifact)
+         (file-exists? stamp-file)
+         (equal? (file-read stamp-file)
+                 (rb-engine-world-stamp manifest-path)))))
+
+(define (rb-load-engine-world-cache manifest-path)
+  (rb-load-bytecode (rb-engine-world-cache-file manifest-path)))
+
+(define (rb-build-engine-world-cached manifest-path)
+  (if (rb-engine-world-cache-fresh? manifest-path)
+      (rb-load-engine-world-cache manifest-path)
+      (let ((bytecode (rb-build-engine-world-bytecode manifest-path))
+            (artifact (rb-engine-world-cache-file manifest-path))
+            (stamp-file (rb-engine-world-cache-stamp-file manifest-path)))
+        (rb-write-bytecode artifact bytecode)
+        (file-write stamp-file (rb-engine-world-stamp manifest-path))
+        bytecode)))

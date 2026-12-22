@@ -223,7 +223,7 @@ The Inverse Parser will live in the **Arbiter layer** because:
 3. It manages sentence state during interaction
 
 ```c
-// arbiter/include/inverse_parser.h
+// archive/c-interpreter/arbiter/include/inverse_parser.h
 
 typedef struct {
     const char* verb;           // Current action

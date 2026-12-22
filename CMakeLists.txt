@@ -82,8 +82,13 @@ if(REDEN_WITH_SDL)
     endif()
 endif()
 
+# Legacy opt-in C interpreter sources live under archive/c-interpreter/.
+set(REDEN_C_ARCHIVE_DIR "${CMAKE_SOURCE_DIR}/archive/c-interpreter")
+
 # Anima (C host/platform layer)
 file(GLOB ANIMA_SOURCES CONFIGURE_DEPENDS "anima/src/*.c")
+file(GLOB REDEN_LEGACY_ANIMA_SOURCES CONFIGURE_DEPENDS
+     "${REDEN_C_ARCHIVE_DIR}/anima/src/*.c")
 list(FILTER ANIMA_SOURCES EXCLUDE REGEX "main\\.c$")
 list(FILTER ANIMA_SOURCES EXCLUDE REGEX "platform_(sdl|headless|x11|win32)\\.c$")
 list(FILTER ANIMA_SOURCES EXCLUDE REGEX "win32_entry\\.c$")
@@ -97,8 +102,13 @@ elseif(REDEN_PLATFORM_BACKEND STREQUAL "WIN32")
 else()
     list(APPEND ANIMA_SOURCES "${CMAKE_SOURCE_DIR}/anima/src/platform_headless.c")
 endif()
-add_library(anima STATIC ${ANIMA_SOURCES} third_party/monocypher/monocypher.c)
-target_include_directories(anima PUBLIC anima/include PRIVATE arbiter/include third_party/monocypher)
+add_library(anima STATIC ${ANIMA_SOURCES} ${REDEN_LEGACY_ANIMA_SOURCES}
+            third_party/monocypher/monocypher.c)
+target_include_directories(anima PUBLIC
+    anima/include
+    "${REDEN_C_ARCHIVE_DIR}/anima/include"
+    "${REDEN_C_ARCHIVE_DIR}/arbiter/include"
+    PRIVATE third_party/monocypher)
 if(NOT MSVC AND NOT (REDEN_PLATFORM_BACKEND STREQUAL "WIN32"))
     target_link_libraries(anima PUBLIC m)
 endif()
@@ -124,10 +134,12 @@ else()
     target_compile_definitions(anima PUBLIC REDEN_BACKEND_HEADLESS=1)
 endif()
 
-# Arbiter (REAL interpreter and runtime)
-file(GLOB ARBITER_SOURCES CONFIGURE_DEPENDS "arbiter/src/*.c")
+# Arbiter (legacy C interpreter and runtime oracle)
+file(GLOB ARBITER_SOURCES CONFIGURE_DEPENDS
+     "${REDEN_C_ARCHIVE_DIR}/arbiter/src/*.c")
 add_library(arbiter STATIC ${ARBITER_SOURCES})
-target_include_directories(arbiter PUBLIC arbiter/include)
+target_include_directories(arbiter PUBLIC
+    "${REDEN_C_ARCHIVE_DIR}/arbiter/include")
 if(REDEN_PLATFORM_BACKEND STREQUAL "WIN32")
     # Windows imports come from the platform/Wine import libraries; no m/dl.
 elseif(MSVC)
@@ -139,7 +151,10 @@ endif()
 # Game executable. REAL content and worlds are loaded from files at runtime.
 add_executable(game anima/src/main.c)
 target_link_libraries(game PRIVATE anima arbiter)
-target_include_directories(game PRIVATE anima/include arbiter/include)
+target_include_directories(game PRIVATE
+    anima/include
+    "${REDEN_C_ARCHIVE_DIR}/anima/include"
+    "${REDEN_C_ARCHIVE_DIR}/arbiter/include")
 if(REDEN_PLATFORM_BACKEND STREQUAL "WIN32")
     target_link_libraries(game PRIVATE shell32 ucrtbase msvcrt kernel32)
     target_link_options(game PRIVATE "-nostdlib" "-Wl,--entry=reden_entry" "-Wl,--stack,16777216")
@@ -247,7 +262,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
     set(REAL_RUNTIME_NATIVE_BIN "${CMAKE_BINARY_DIR}/bin/real-runtime-native")
     add_custom_command(
         OUTPUT "${REAL_RUNTIME_NATIVE_BIN}"
-        COMMAND "${REDSTONE_BIN}" --elf
+        COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
+                rsfrg-native-runtime
+                "${REDSTONE_BIN}" --elf
                 "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_native.real"
                 "${REAL_RUNTIME_NATIVE_BIN}"
         COMMAND chmod +x "${REAL_RUNTIME_NATIVE_BIN}"
@@ -262,6 +279,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
                 "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/macro.real"
                 "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/reader.real"
                 "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/load.real"
+                "${CMAKE_SOURCE_DIR}/compiler/real_world_build.real"
+                "${CMAKE_SOURCE_DIR}/compiler/real_build.real"
+                "${CMAKE_SOURCE_DIR}/compiler/real_expr_compiler.real"
+                "${CMAKE_SOURCE_DIR}/compiler/rvasm.real"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Building REAL native runtime seed (${REAL_RUNTIME_NATIVE_BIN})"
         VERBATIM)
@@ -315,7 +336,10 @@ add_test(NAME PlatformDriverTest COMMAND platform_driver_test)
 
 add_executable(draw_stack_bindings_test tests/draw_stack_bindings_test.c)
 target_link_libraries(draw_stack_bindings_test PRIVATE anima arbiter)
-target_include_directories(draw_stack_bindings_test PRIVATE anima/include arbiter/include)
+target_include_directories(draw_stack_bindings_test PRIVATE
+    anima/include
+    "${REDEN_C_ARCHIVE_DIR}/anima/include"
+    "${REDEN_C_ARCHIVE_DIR}/arbiter/include")
 add_test(NAME DrawStackBindingsTest COMMAND draw_stack_bindings_test)
 
 if(REDEN_PLATFORM_BACKEND STREQUAL "X11")
@@ -327,7 +351,10 @@ endif()
 if(NOT CMAKE_CROSSCOMPILING)
     if(TARGET SDL3::SDL3)
         add_executable(performance_interactive_test tests/performance_interactive_test.c)
-        target_include_directories(performance_interactive_test PRIVATE anima/include arbiter/include)
+        target_include_directories(performance_interactive_test PRIVATE
+            anima/include
+            "${REDEN_C_ARCHIVE_DIR}/anima/include"
+            "${REDEN_C_ARCHIVE_DIR}/arbiter/include")
         target_link_libraries(performance_interactive_test PRIVATE anima arbiter SDL3::SDL3)
         add_test(NAME PerformanceLogTest COMMAND sh "${CMAKE_SOURCE_DIR}/tests/performance_log_test.sh"
             $<TARGET_FILE:game> $<TARGET_FILE:performance_interactive_test>)
@@ -454,6 +481,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
                     tests/runtime_macro_parity_test.real)
         set_tests_properties(RuntimeMacroParityTest PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+        add_test(NAME RuntimeEngineWorldNativeTest
+            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/runtime_engine_world_test.sh"
+                    "${REAL_RUNTIME_NATIVE_BIN}")
+        set_tests_properties(RuntimeEngineWorldNativeTest PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 150)
     endif()
 endif()
 if(NOT CMAKE_CROSSCOMPILING)

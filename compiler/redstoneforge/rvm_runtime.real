@@ -988,12 +988,12 @@
           (car? (begin (rvm-rt-reg-set a (car value)) #t))
           (else (begin (rvm-rt-reg-set a (cdr value)) #t))))))
 
-(define (rvm-rt-op-nullpair a b null?)
+(define (rvm-rt-op-nullpair a b want-null)
   (if (or (>= a 16) (>= b 16))
       (rvm-rt-fail "rvm: invalid register")
       (let ((value (rvm-rt-reg-get b)))
         (rvm-rt-reg-set a
-          (if null? (null? value) (pair? value)))
+          (if want-null (null? value) (pair? value)))
         #t)))
 
 (define (rvm-rt-list-length-safe value)
@@ -1322,13 +1322,12 @@
                         (begin (rvm-rt-reg-set 0 result) #t)))))))))
 
 (define (rvm-rt-run-loop)
-  (if rvm-rt-halted
-      #t
-      (if rvm-rt-error
-          #f
-          (if (rvm-rt-step)
-              (rvm-rt-run-loop)
-              #f))))
+  (cond
+    (rvm-rt-halted #t)
+    (rvm-rt-error #f)
+    (else
+      (rvm-rt-step)
+      (rvm-rt-run-loop))))
 
 (define (rvm-rt-format-error)
   rvm-rt-error-message)

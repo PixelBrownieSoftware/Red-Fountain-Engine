@@ -68,7 +68,7 @@
 (rsfrg-abi-check (equal? (rsfrg-abi-string-size 0) 17)
               "empty string object size mismatch")
 
-(rsfrg-abi-check (equal? rsfrg-abi-heap-size 1073741824)
+(rsfrg-abi-check (equal? rsfrg-abi-heap-size 2147483647)
               "heap size constant mismatch")
 (rsfrg-abi-check (equal? rsfrg-abi-max-argv 256)
               "max argv constant mismatch")

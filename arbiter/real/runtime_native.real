@@ -15,7 +15,89 @@
 (load-file "compiler/redstoneforge/eval.real")
 (load-file "compiler/redstoneforge/rvm_runtime.real")
 
+; --------------------------------------------------- native compiler support
+; The engine-world builder (compiler/real_world_build.real) is compiled into
+; this native image so in-window/cached world builds do not interpret the
+; REAL->RVM compiler. These helpers provide the native equivalents of the
+; evaluator/host bindings that compiler module expects.
+
 (set! rsfrg-eval-include-dispatch-bindings #t)
+
+(define (value-location value) nil)
+(define (list? value)
+  (cond ((null? value) #t) ((pair? value) (list? (cdr value))) (else #f)))
+(define (abs value) (if (< value 0) (- 0 value) value))
+(define (ceil value) (- 0 (floor (- 0 value))))
+
+(define (read-all text)
+  (let ((read (rsfrg-r-read-all-result text)))
+    (if (nth 0 read)
+        (map rsfrg->datum (nth 1 read))
+        (error (nth 1 read)))))
+
+(define runtime-native-extra-host-bindings
+  (list 'draw-rect 'draw-line 'draw-texture 'draw-texture-region
+        'measure-text 'renderer-draw-rect 'renderer-draw-line
+        'renderer-draw-texture 'renderer-draw-texture-region
+        'rvm-world-call))
+
+(define (runtime-native-dispatch-binding-names index count acc)
+  (if (>= index count)
+      acc
+      (runtime-native-dispatch-binding-names
+        (+ index 1) count
+        (cons (string->symbol (dispatch-name index)) acc))))
+
+(define (bindings)
+  (append
+    (runtime-native-dispatch-binding-names 0 (dispatch-count) nil)
+    rsfrg-eval-builtin-symbols
+    runtime-native-extra-host-bindings))
+
+(define (engine-cache-path key)
+  (let ((directory (rsfrg-eval-cache-directory)))
+    (mkdir directory)
+    (rsfrg-eval-path-join directory
+      (string-append (rsfrg-eval-cache-key-name key) ".rvm"))))
+
+(define (runtime-native-stamp-sum text index length acc)
+  (if (>= index length)
+      acc
+      (runtime-native-stamp-sum text (+ index 1) length
+        (+ acc (string-byte-code text index)))))
+
+(define (runtime-native-stamp-file path)
+  (let ((text (file-read path)))
+    (if (string? text)
+        (let ((length (string-byte-length text)))
+          (list length (runtime-native-stamp-sum text 0 length 0)))
+        (list -1 0))))
+
+(define (runtime-native-stamp-loop paths acc)
+  (if (null? paths)
+      acc
+      (let* ((path (car paths))
+             (info (runtime-native-stamp-file path)))
+        (runtime-native-stamp-loop (cdr paths)
+          (string-append acc path ":"
+            (write-to-string (nth 0 info)) ":"
+            (write-to-string (nth 1 info)) ";")))))
+
+(define (engine-source-stamp paths)
+  (runtime-native-stamp-loop paths ""))
+
+(load-file "compiler/real_world_build.real")
+
+(define runtime-native-gc-counter 0)
+(define (runtime-native-compiler-gc-safe-point)
+  (set! runtime-native-gc-counter (+ runtime-native-gc-counter 1))
+  (if (>= runtime-native-gc-counter 256)
+      (begin
+        (set! runtime-native-gc-counter 0)
+        (gc-collect))
+      #t))
+(set! rxc-gc-hook runtime-native-compiler-gc-safe-point)
+(set! rvasm-gc-hook runtime-native-compiler-gc-safe-point)
 
 (define runtime-native-project
   (let ((argv (args)))
@@ -79,10 +161,12 @@
               (equal? (getenv "REDEN_BUILD_ENGINE_WORLD") "1")
               (equal? (getenv "REDEN_FORCE_PROJECT_COMPILE") "1"))
           #t
-          (let ((fresh
-                  (rsfrg-eval-call-result 'ec-project-cache-fresh?
-                    (list manifest))))
-            (and (nth 0 fresh) (nth 1 fresh))))))
+          (if (rb-engine-world-cache-fresh? manifest)
+              #t
+              (let ((fresh
+                      (rsfrg-eval-call-result 'ec-project-cache-fresh?
+                        (list manifest))))
+                (and (nth 0 fresh) (nth 1 fresh)))))))
 
 (define (runtime-native-manifest-info path)
   (let ((manifest (runtime-native-manifest-path path)))

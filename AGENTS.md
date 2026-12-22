@@ -20,7 +20,12 @@ contributors. `CLAUDE.md` points here.
 4. **Ask before destructive or ambiguous changes.** Preserve user work and
    existing local changes. Prefer best practices and explain tradeoffs when a
    decision affects architecture, licensing or public release.
-5. **REAL tests first; C is the matchup.** Write future REAL language, runtime,
+5. **Legacy C interpreter lives in `archive/c-interpreter/`.** It is an
+   explicit opt-in compatibility/oracle path (`--real-runtime`,
+   `--real-host-loop`, `--c-host-loop`, headless/CLI/oracle tests). Do not add
+   new runtime/UI/compiler policy there; extend REAL under `arbiter/real/`,
+   `examples/lib/`, or `compiler/`.
+6. **REAL tests first; C is the matchup.** Write future REAL language, runtime,
    compiler, UI and library tests in REAL and run them on the REAL path. Use
    the C-hosted interpreter as a differential oracle/matchup, not as the only
    test implementation. Reserve C tests for C platform/render drivers, OS

@@ -85,6 +85,12 @@
 (define rxc-hyg-source-map nil)
 (define rxc-syntax-current-env nil)
 (define rxc-macro-functions nil)
+(define rxc-gc-hook nil)
+
+(define (rxc-gc-safe-point)
+  (if (null? rxc-gc-hook)
+      #t
+      (rxc-gc-hook)))
 
 (define (rxc-hyg-keyword? name)
   (or (equal? name 'quote) (equal? name 'quasiquote)
@@ -1247,28 +1253,40 @@
 (define (rxc-expand-program-forms-loop forms macros acc)
   (if (null? forms)
       (reverse acc)
-      (let ((form (car forms)))
-        (if (rxc-source-form? form)
-            (let ((inner (rxc-source-inner form)))
-              (if (rxc-program-definition-form? inner)
+      (begin
+        (rxc-gc-safe-point)
+        (let ((form (car forms)))
+          (if (rxc-source-form? form)
+              (let ((inner (rxc-source-inner form)))
+                (if (rxc-program-definition-form? inner)
+                    (rxc-expand-program-forms-loop (cdr forms) macros acc)
+                    (rxc-expand-program-forms-loop (cdr forms) macros
+                      (cons (list 'rxc-source
+                                  (rxc-source-path form)
+                                  (nth 2 form) (nth 3 form)
+                                  (rxc-expand-form inner macros 0 nil))
+                            acc))))
+              (if (rxc-program-definition-form? form)
                   (rxc-expand-program-forms-loop (cdr forms) macros acc)
                   (rxc-expand-program-forms-loop (cdr forms) macros
-                    (cons (list 'rxc-source
-                                (rxc-source-path form)
-                                (nth 2 form) (nth 3 form)
-                                (rxc-expand-form inner macros 0 nil))
-                          acc))))
-            (if (rxc-program-definition-form? form)
-                (rxc-expand-program-forms-loop (cdr forms) macros acc)
-                (rxc-expand-program-forms-loop (cdr forms) macros
-                  (cons (rxc-expand-form form macros 0 nil) acc)))))))
+                    (cons (rxc-expand-form form macros 0 nil) acc))))))))
 
 (define (rxc-expand-program-forms forms macros)
   (rxc-expand-program-forms-loop forms macros nil))
 
+(define (rxc-host-definition-name value)
+  (cond
+    ((symbol? value) value)
+    ((and (pair? value) (equal? (car value) 'quote)
+          (pair? (cdr value)) (null? (cdr (cdr value)))
+          (symbol? (nth 1 value)))
+     (nth 1 value))
+    (else #f)))
+
 (define (rxc-host-definition-valid? form)
   (and (pair? form) (equal? (car form) 'declare-host)
-       (= (length form) 3) (symbol? (nth 1 form))
+       (= (length form) 3)
+       (rxc-host-definition-name (nth 1 form))
        (number? (nth 2 form)) (integer? (nth 2 form))
        (>= (nth 2 form) 0) (<= (nth 2 form) 16)))
 
@@ -1309,7 +1327,7 @@
         (if (and (pair? form) (equal? (car form) 'declare-host))
             (if (not (rxc-host-definition-valid? form))
                 (rxc-error "declare-host expects (declare-host name arity 0..16)")
-                (let ((name (nth 1 form)))
+                (let ((name (rxc-host-definition-name (nth 1 form))))
                   (if (not (null? (rxc-host-find name hosts)))
                       (rxc-error (string-append "duplicate host binding: "
                                                 (write-to-string name)))
@@ -3201,9 +3219,13 @@
         (rxc-thread-code code aliases nil))))
 
 (define (rxc-optimize-code code)
-  (rxc-fast-dce
-    (rxc-coalesce-code (rxc-thread-jumps (rxc-strip-dead code #f)) nil)
-    nil))
+  (let ((dead (rxc-strip-dead code #f)))
+    (rxc-gc-safe-point)
+    (let ((threaded (rxc-thread-jumps dead)))
+      (rxc-gc-safe-point)
+      (let ((coalesced (rxc-coalesce-code threaded nil)))
+        (rxc-gc-safe-point)
+        (rxc-fast-dce coalesced nil)))))
 
 (define (rxc-emit-builtin name args env functions)
   (cond
@@ -3773,7 +3795,9 @@
     (set! rxc-tail-arity -1)
     (set! rxc-box-locals (rxc-forms-need-boxes? expanded #t))
     (let* ((main-allocate (not rxc-box-locals))
-           (main-body (rxc-emit-forms expanded nil functions #t #f))
+           (main-body (begin
+                        (rxc-gc-safe-point)
+                        (rxc-emit-forms expanded nil functions #t #f)))
            (main-slots rxc-slot-cursor)
            (function-code (rxc-compile-functions functions functions nil))
            (lambda-code (rxc-append-lambda-code rxc-lambda-code nil))
@@ -3783,6 +3807,7 @@
                main-body
                (if (> main-slots 0) (list (list 'leave)) nil)
                (list (list 'halt)))))
+      (rxc-gc-safe-point)
       (cons 'asm
         (rxc-optimize-code
           (append (rxc-allocate-code main-code main-allocate #t 0)
@@ -3956,9 +3981,11 @@
 (define (rxc-compile-function-chunks functions all-functions chunks)
   (if (null? functions)
       (reverse chunks)
-      (rxc-compile-function-chunks
-        (cdr functions) all-functions
-        (cons (rxc-emit-function (car functions) all-functions) chunks))))
+      (begin
+        (rxc-gc-safe-point)
+        (rxc-compile-function-chunks
+          (cdr functions) all-functions
+          (cons (rxc-emit-function (car functions) all-functions) chunks)))))
 
 (define (rxc-compile-functions functions all-functions code)
   (rxc-flatten-chunks

@@ -118,10 +118,11 @@ The C interpreter is now an explicit opt-in compatibility/oracle path:
 `arbiter/real/runtime_host.real` loop, while `--c-host-loop` /
 `--legacy-host-loop` retain the old C-driven loop with
 `red_fountain_pull.real`. Headless `--headless`, CLI/`--arc` and C-oracle
-parity tests still use the C interpreter. The C interpreter source remains in
-tree rather than a separate archive folder because the differential oracle,
-headless compiler bootstrap and CLI paths still need it; interactive use is
-gated behind those opt-in flags. Headless runs still use the C-driven
+parity tests still build and use the C interpreter. Its sources and C host
+bindings live under `archive/c-interpreter/` (see
+`archive/c-interpreter/README.md`) and are compiled explicitly for those
+opt-in/oracle paths; interactive use is gated behind the flags above.
+Headless runs still use the C-driven
 `red_fountain_pull.real` bootstrap by default. On Linux x86-64
 builds CMake also builds `bin/real-runtime-native`, a freestanding x86-64 ELF
 that loads `arbiter/real/runtime.real` via the pure-REAL evaluator and runs the
@@ -201,7 +202,7 @@ validation re-prompting, dynamic stale-option refresh
 
 RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 
-- `arbiter/src/real_vm.c` — the stage-0 register VM executing bytecode version 13
+- `archive/c-interpreter/arbiter/src/real_vm.c` — the stage-0 register VM executing bytecode version 13
 - `compiler/real_expr_compiler.real` — the REAL compiler (written in REAL)
 - `compiler/rvasm.real` — the REAL assembler (written in REAL), producing
   `rvm-code` bytecode from textual VM assembly
@@ -237,7 +238,7 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   layouts and closure/runtime calling conventions
 - `compiler/redstoneforge/x86_64.real` — rsfrg x86-64/Linux backend (assembly-text stage):
   lowers closure-converted IR to freestanding GNU as Intel-syntax assembly with
-  static runtime helpers (1 GiB mmap-backed heap with bounds-checked bump/free-list
+  static runtime helpers (~2 GiB mmap-backed heap with bounds-checked bump/free-list
   allocation and explicit non-moving mark-sweep `(gc-collect)` safepoints,
   arithmetic/comparison/print, Linux syscalls, argv/argc capture,
   `args`/`arg-count`/`exit`/`file-read`/`file-write`/`file-exists?`,
@@ -360,7 +361,7 @@ by `catch-result`); `symbol-count` reports intern-table high-water and the
 table aborts cleanly at 16384 entries; `gensym` symbols are uninterned and
 GC-reclaimable, so expander/macro temporaries do not grow `symbol-count`;
 handler unwind aborts cleanly beyond
-256 nested `catch-result` frames; the 1 GiB mmap-backed heap allocates through
+256 nested `catch-result` frames; the ~2 GiB mmap-backed heap allocates through
 a bump/free-list allocator and collects explicitly at `(gc-collect)` safe
 points with non-moving mark-sweep, conservative validated roots (stack/register
 candidates checked against an object-start bitmap plus globals, closures/boxes,
@@ -379,7 +380,7 @@ and `elf64.real` compile through the native pipeline (library modules carry
 declared `load-file` dependency chains), and the full compiler reaches a
 **Stage-1 == Stage-2 == Stage-3 byte-identical fixed point** through native
 compile + assemble + ELF. Remaining limits: GC is explicit at safe points
-rather than allocation-triggered, and the heap still has a 1 GiB cap with no
+rather than allocation-triggered, and the heap still has a ~2 GiB cap with no
 streaming for future growth beyond it; `file-read` caps raw `--assemble` input at
 1 MiB; full engine/world programs also need native host-api bindings
 (entities, renderer, input, UI and project/engine services), and exact host
@@ -574,7 +575,8 @@ error/debug locations, constant truth/comparison/division folding and jump
 threading, host-call bindings (`declare-host`/`host-call`) with lazy
 host-environment auto-discovery and opaque entity values, recursive top-level
 `load-file`/`require` loading, bytecode artifact build/load helpers
-(`compiler/real_build.real`), multi-file and manifest project compilation
+(`compiler/real_build.real`/`compiler/real_world_build.real`), multi-file and
+manifest project compilation
 (`rxc-compile-files`, `rxc-compile-project`), configurable globals up to 1024
 cells (`rxc-set-max-globals`), `&optional` parameter defaults with saved
 argument counts (`getargc`), compile-time source locations,
