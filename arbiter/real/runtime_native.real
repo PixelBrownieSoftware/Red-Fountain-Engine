@@ -22,9 +22,6 @@
 ; evaluator/host bindings that compiler module expects.
 
 (set! rsfrg-eval-include-dispatch-bindings #t)
-; Bound evaluator heap growth for source-evaluated projects and startup loads:
-; collect at evaluator closure-call safe points (threshold set in eval.real).
-(set! rsfrg-eval-gc-safe-points #t)
 
 (define (value-location value) nil)
 (define (list? value)
@@ -101,6 +98,22 @@
       #t))
 (set! rxc-gc-hook runtime-native-compiler-gc-safe-point)
 (set! rvasm-gc-hook runtime-native-compiler-gc-safe-point)
+
+; Interactive evaluator GC is driven from the native host-loop boundary rather
+; than a per-closure safe-point check. Collect only once the bump high-water has
+; grown by a headroom budget, then reuse the freed free-list chunks.
+(define runtime-native-gc-next-used 0)
+(define runtime-native-gc-headroom 67108864)
+(define (runtime-native-gc-maybe)
+  (let ((used (heap-used)))
+    (if (or (= runtime-native-gc-next-used 0)
+            (>= used runtime-native-gc-next-used))
+        (begin
+          (gc-collect)
+          (set! runtime-native-gc-next-used
+            (+ used runtime-native-gc-headroom))
+          #t)
+        #t)))
 
 (define runtime-native-project
   (let ((argv (args)))
@@ -452,7 +465,9 @@
   (if (nh-active) (nh-bool (native-host-call nh-op-poll-events)) #f))
 (define (host-wait-events timeout)
   (if (nh-active)
-      (nh-bool (native-host-call nh-op-wait-events timeout))
+      (let ((result (nh-bool (native-host-call nh-op-wait-events timeout))))
+        (runtime-native-gc-maybe)
+        result)
       #f))
 (define (host-platform-name)
   (if (nh-active)
