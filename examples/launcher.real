@@ -568,44 +568,64 @@
       (string-append (string-take text (- limit 1)) "…")
       text))
 
+(define (launcher-draw-button x y width height text scale)
+  (let* ((pos (display-mouse-pos))
+         (mx (car pos))
+         (my (nth 1 pos))
+         (hover (and (>= mx x) (< mx (+ x width))
+                     (>= my y) (< my (+ y height)))))
+    (draw-rect x y width height
+      (if hover 150 110) (if hover 50 38) (if hover 58 46) 255 1)
+    (align-center x (+ y (/ (- height (line-height scale)) 2))
+      text scale width)
+    hover))
+
+(define (launcher-draw-scrollbar x y width height value maximum page-size content-size)
+  (let* ((thumb-height (ui-scrollbar-thumb-size height content-size page-size))
+         (thumb-y (+ y (ui-scrollbar-thumb-position value maximum height
+                          thumb-height))))
+    (draw-rect x y width height 52 26 30 255 1)
+    (draw-rect x thumb-y width thumb-height 190 68 76 255 1)
+    (list x thumb-y width thumb-height)))
+
 (define (launcher-draw-row x y width height selected title subtitle)
   (if selected
-      (draw-rect x y width height 48 68 98 255 1)
-      (draw-rect x y width height 25 30 40 255 1))
+      (draw-rect x y width height 106 38 46 255 1)
+      (draw-rect x y width height 40 22 26 255 1))
   (ui-draw-colored-text (launcher-truncate title 48)
     (+ x 10) (+ y 6)
-    (if selected 245 210) (if selected 245 218) 255 255 1)
+    (if selected 252 226) (if selected 242 202) (if selected 236 196) 255 1)
   (if (and (string? subtitle) (> (string-byte-length subtitle) 0))
       (ui-draw-colored-text (launcher-truncate subtitle 64)
-        (+ x 10) (+ y 28) 150 170 195 255 0.8)
+        (+ x 10) (+ y 28) 202 168 166 255 0.8)
       nil))
 
 (define (launcher-draw-worlds-folder)
   (let ((dir (ww-worlds-directory)))
-    (draw-rect 40 146 450 34 27 32 44 255 1)
+    (draw-rect 40 146 450 34 45 24 28 255 1)
     (if (> (string-byte-length dir) 0)
         (ui-draw-colored-text (launcher-truncate dir 48)
-          48 153 200 215 235 255 1)
+          48 153 246 222 216 255 1)
         (ui-draw-colored-text "Load worlds folder — click or press F3"
-          48 153 145 165 190 255 1))))
+          48 153 192 156 154 255 1))))
 
 (define (launcher-draw-worlds)
   (let ((worlds (launcher-worlds))
         (start (launcher-world-page-start)))
-    (draw-rect 30 106 470 540 17 21 31 255 1)
+    (draw-rect 30 106 470 540 32 17 20 255 1)
     (ui-draw-colored-text "Red Fountain Worlds"
-      42 116 140 220 255 255 1.1)
+      42 116 244 138 130 255 1.1)
     (ui-draw-colored-text "Worlds folder · F3"
-      338 118 140 160 185 255 0.8)
+      338 118 200 154 152 255 0.8)
     (launcher-draw-worlds-folder)
     (if (null? worlds)
         (begin
           (ui-draw-colored-text "No worlds discovered."
-            42 204 220 190 160 255 1)
+            42 204 250 172 150 255 1)
           (ui-draw-colored-text "Choose the folder containing world directories"
-            42 232 180 195 215 255 1)
+            42 232 232 202 196 255 1)
           (ui-draw-colored-text "with manifest.real (click folder above or F3)."
-            42 256 180 195 215 255 1))
+            42 256 232 202 196 255 1))
         (launcher-draw-world-rows worlds start 0 190))))
 
 (define (launcher-draw-world-rows worlds start row y)
@@ -625,10 +645,10 @@
   (let ((menu (launcher-action-menu))
         (selected (launcher-action-selected)))
     (ui-draw-colored-text "Actions · inverse-parser"
-      550 196 140 220 255 255 1)
+      550 196 244 138 130 255 1)
     (if (null? menu)
         (ui-draw-colored-text "Select a world to see actions"
-          550 230 170 185 205 255 1)
+          550 230 214 180 176 255 1)
         (launcher-draw-action-rows menu selected 0 230))))
 
 (define (launcher-draw-action-rows menu selected row y)
@@ -637,13 +657,13 @@
       (let ((entry (car menu))
             (is-selected (= row selected)))
         (if is-selected
-            (draw-rect 550 (+ y (* row 34)) 660 30 55 78 112 255 1)
-            (draw-rect 550 (+ y (* row 34)) 660 30 27 32 44 255 1))
+            (draw-rect 550 (+ y (* row 34)) 660 30 126 42 50 255 1)
+            (draw-rect 550 (+ y (* row 34)) 660 30 45 24 28 255 1))
         (ui-draw-colored-text (string-append (if is-selected "› " "  ")
                                (launcher-truncate (nth 1 entry) 70))
           562 (+ y (* row 34) 7)
-          (if is-selected 240 205) (if is-selected 245 214)
-          (if is-selected 255 232) 255 1)
+          (if is-selected 252 224) (if is-selected 242 202)
+          (if is-selected 236 196) 255 1)
         (launcher-draw-action-rows (cdr menu) selected (+ row 1) y))))
 
 (define (launcher-draw-tests)
@@ -651,10 +671,10 @@
         (selected (launcher-test-selected))
         (start (launcher-test-page-start)))
     (ui-draw-colored-text "Headless tests"
-      550 384 140 220 255 255 1)
+      550 384 244 138 130 255 1)
     (if (null? tests)
         (ui-draw-colored-text "No tests/*.real discovered"
-          550 412 170 185 205 255 1)
+          550 412 214 180 176 255 1)
         (launcher-draw-test-rows tests start selected 0 408))))
 
 (define (launcher-draw-test-rows tests index selected row y)
@@ -662,22 +682,22 @@
       nil
       (begin
         (if (= index selected)
-            (draw-rect 550 (+ y (* row 28)) 330 24 55 78 112 255 1)
+            (draw-rect 550 (+ y (* row 28)) 330 24 126 42 50 255 1)
             nil)
         (ui-draw-colored-text (nth index tests)
           558 (+ y (* row 28) 4)
-          (if (= index selected) 235 190)
-          (if (= index selected) 242 205)
-          (if (= index selected) 255 220) 255 1)
+          (if (= index selected) 252 224)
+          (if (= index selected) 242 202)
+          (if (= index selected) 236 196) 255 1)
         (launcher-draw-test-rows tests (+ index 1) selected (+ row 1) y))))
 
 (define (launcher-draw-data-files)
   (let ((files (launcher-current-data-files)))
     (ui-draw-colored-text "Passive .real data"
-      900 384 140 220 255 255 1)
+      900 384 244 138 130 255 1)
     (if (null? files)
         (ui-draw-colored-text "No passive data files"
-          900 412 170 185 205 255 1)
+          900 412 214 180 176 255 1)
         (launcher-draw-data-rows files 0 408))))
 
 (define (launcher-draw-data-rows files row y)
@@ -685,15 +705,15 @@
       nil
       (begin
         (ui-draw-colored-text (string-append "• " (car files))
-          908 (+ y (* row 28) 4) 190 205 225 255 1)
+          908 (+ y (* row 28) 4) 232 202 196 255 1)
         (launcher-draw-data-rows (cdr files) (+ row 1) y))))
 
 (define (launcher-draw-result)
   (let ((result (entity-get launcher "test-result")))
-    (draw-rect 550 520 660 108 21 26 36 255 1)
+    (draw-rect 550 520 660 108 35 18 21 255 1)
     (if (null? result)
         (ui-draw-colored-text "Test result appears here"
-          562 536 140 155 175 255 1)
+          562 536 196 158 154 255 1)
         (let ((ok (ww-result-ok? result))
               (file (ww-result-file result))
               (line (ww-result-line result))
@@ -722,72 +742,72 @@
                                        (ww-result-node-end result)) "]: "
                                  (launcher-truncate
                                    (launcher-one-line node) 58))
-                  562 600 160 190 220 255 0.85)))))))
+                  562 600 216 178 172 255 0.85)))))))
 
 (define (launcher-draw-home)
   (let ((size (display-size)))
-    (draw-clear 14 16 22 255)
+    (draw-clear 18 10 12 255)
     (ui-draw-colored-text "RedenFountain · RFW workbench"
-      32 20 245 245 250 255 1.4)
+      32 20 252 242 240 255 1.4)
     (ui-draw-colored-text
       "Worlds follow the selected worlds folder. Tab/arrows select · Enter runs · F3 folder · F2 examples · F1 commands"
-      32 58 175 190 210 255 1)
+      32 58 222 188 184 255 1)
     (if (launcher-show-examples?)
         (launcher-draw-examples)
         (begin
           (launcher-draw-worlds)
-          (draw-rect 520 106 730 540 17 21 31 255 1)
+          (draw-rect 520 106 730 540 32 17 20 255 1)
           (let ((world (launcher-current-world)))
             (if (null? world)
                 (begin
                   (ui-draw-colored-text "RFW world workbench"
-                    550 130 150 170 195 255 1.2)
+                    550 130 202 168 166 255 1.2)
                   (ui-draw-colored-text
                     "Create a world folder with manifest.real, then choose"
-                    550 166 180 195 215 255 1)
+                    550 166 232 202 196 255 1)
                   (ui-draw-colored-text
                     "its parent folder in Worlds folder (F3 or click above)."
-                    550 194 180 195 215 255 1))
+                    550 194 232 202 196 255 1))
                 (begin
                   (ui-draw-colored-text (ww-world-title world)
-                    550 128 245 245 250 255 1.25)
+                    550 128 252 242 240 255 1.25)
                   (ui-draw-colored-text
                     (string-append "id: " (ww-world-id world))
-                    550 158 150 170 195 255 1)
+                    550 158 202 168 166 255 1)
                   (launcher-draw-actions world)
                   (launcher-draw-tests)
                   (launcher-draw-data-files)
                   (launcher-draw-result))))))
     (ui-draw-colored-text (entity-get launcher "status")
-      32 670 190 205 225 255 1)))
+      32 670 232 202 196 255 1)))
 
 (define (launcher-draw-examples)
   (let ((files (launcher-example-files))
         (selected (launcher-example-selected)))
-    (draw-rect 30 106 470 540 17 21 31 255 1)
+    (draw-rect 30 106 470 540 32 17 20 255 1)
     (ui-draw-colored-text "Engine examples"
-      42 116 140 220 255 255 1.1)
+      42 116 244 138 130 255 1.1)
     (launcher-draw-example-rows files 0 selected)
-    (draw-rect 520 106 730 540 17 21 31 255 1)
+    (draw-rect 520 106 730 540 32 17 20 255 1)
     (ui-draw-colored-text "Built-in projects"
-      550 130 140 220 255 255 1.1)
+      550 130 244 138 130 255 1.1)
     (ui-draw-colored-text "Click or press Enter to open an example project."
-      550 166 180 195 215 255 1)
+      550 166 232 202 196 255 1)
     (ui-draw-colored-text "Press F2 to return to RFW worlds."
-      550 192 180 195 215 255 1)))
+      550 192 232 202 196 255 1)))
 
 (define (launcher-draw-example-rows files row selected)
   (if (or (null? files) (>= row launcher-example-page-size))
       nil
       (let ((y (+ 150 (* row 30))))
         (if (= row selected)
-            (draw-rect 40 y 450 26 48 68 98 255 1)
-            (draw-rect 40 y 450 26 25 30 40 255 1))
+            (draw-rect 40 y 450 26 106 38 46 255 1)
+            (draw-rect 40 y 450 26 40 22 26 255 1))
         (ui-draw-colored-text (project-label (car files))
           50 (+ y 5)
-          (if (= row selected) 240 205)
-          (if (= row selected) 245 214)
-          (if (= row selected) 255 232) 255 1)
+          (if (= row selected) 252 224)
+          (if (= row selected) 242 202)
+          (if (= row selected) 236 196) 255 1)
         (launcher-draw-example-rows (cdr files) (+ row 1) selected))))
 
 (define (launcher-browser-row-label index)
@@ -808,12 +828,12 @@
       (let ((selected (= index (launcher-browser-selected)))
             (row-y (+ y 136 (* row 28))))
         (if selected
-            (draw-rect (+ x 24) row-y 712 26 55 78 112 255 1)
-            (draw-rect (+ x 24) row-y 712 26 24 29 39 255 1))
+            (draw-rect (+ x 24) row-y 712 26 126 42 50 255 1)
+            (draw-rect (+ x 24) row-y 712 26 40 21 25 255 1))
         (ui-draw-colored-text (launcher-browser-row-label index)
           (+ x 34) (+ row-y 4)
-          (if selected 240 200) (if selected 245 212)
-          (if selected 255 230) 255 1)
+          (if selected 252 224) (if selected 242 202)
+          (if selected 236 196) 255 1)
         (launcher-browser-draw-rows (+ index 1) (+ row 1) x y))))
 
 (define (launcher-browser-draw)
@@ -821,31 +841,31 @@
          (panel (launcher-browser-panel))
          (x (nth 0 panel)) (y (nth 1 panel))
          (w (nth 2 panel)))
-    (draw-rect 0 0 (car size) (nth 1 size) 5 7 11 225 1)
-    (draw-rect x y w 560 18 22 32 255 1)
-    (draw-rect x y w 44 60 91 120 255 1)
+    (draw-rect 0 0 (car size) (nth 1 size) 9 4 6 225 1)
+    (draw-rect x y w 560 34 17 20 255 1)
+    (draw-rect x y w 44 116 36 44 255 1)
     (ui-draw-rich-text-runs
-      (list (list "Load " 115 205 255 255)
-            (list "Worlds Folder" 245 245 250 255))
+      (list (list "Load " 250 140 132 255)
+            (list "Worlds Folder" 252 242 240 255))
       (+ x 20) (+ y 12) 1)
     (ui-draw-colored-text
       "Navigate folders with Up/Down · Enter opens · Use this folder chooses"
-      (+ x 24) (+ y 56) 165 180 200 255 0.9)
-    (draw-rect (+ x 24) (+ y 82) (- w 48) 34 27 32 44 255 1)
+      (+ x 24) (+ y 56) 214 180 176 255 0.9)
+    (draw-rect (+ x 24) (+ y 82) (- w 48) 34 45 24 28 255 1)
     (ui-draw-colored-text
       (launcher-truncate (launcher-browser-path) 82)
-      (+ x 34) (+ y 89) 200 215 235 255 1)
+      (+ x 34) (+ y 89) 246 222 216 255 1)
     (launcher-browser-draw-rows
       (launcher-browser-page-start) 0 x y)
-    (ui-draw-scrollbar (+ x (- w 28)) (+ y 136) 12 336
+    (launcher-draw-scrollbar (+ x (- w 28)) (+ y 136) 12 336
       (launcher-browser-page-start)
       (ui-clamp (- (launcher-browser-count) launcher-browser-page-size) 0 9999)
       launcher-browser-page-size (launcher-browser-count))
     (ui-draw-colored-text (entity-get launcher "status")
-      (+ x 24) (+ y 484) 190 205 225 255 0.95)
-    (ui-draw-button (+ x (- w 360)) (+ y 512) 170 34
+      (+ x 24) (+ y 484) 232 202 196 255 0.95)
+    (launcher-draw-button (+ x (- w 360)) (+ y 512) 170 34
       "Use this folder" 1)
-    (ui-draw-button (+ x (- w 180)) (+ y 512) 156 34
+    (launcher-draw-button (+ x (- w 180)) (+ y 512) 156 34
       "Cancel (Esc)" 1)))
 
 (define (render)
