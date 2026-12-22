@@ -38,6 +38,32 @@ contributors. `CLAUDE.md` points here.
 7. **Edit numbers directly, not with `+`/`-` buttons.** For numeric fields in
    UI, do not implement `+` and `-` stepper buttons. Let the user type the
    number directly or use a slider/scrubber instead.
+8. **Treat REAL like a Lisp image with live reload.** `.real` files are
+   interactive image code, not batch-only source. Prefer editing watched files
+   in a running native game — saving triggers in-place reload while persistent
+   state stays alive — and use the in-game REPL/reload hooks for incremental
+   checks. Rebuild/relaunch the engine only when native C/platform/compiler
+   runtime code or host wiring changes, not for ordinary `.real` edits.
+
+## Lisp-style live workflow
+
+- The default interactive native host watches the manifest, its listed project
+  files and the engine bootstrap files. Saving a `.real` change reloads the
+  project/bootstrap in place; do not restart or rebuild the engine for
+  `.real`-only edits, and avoid launching competing game instances just to test
+  a reloadable change.
+- Use the Debug panel's Reload action or REPL for expression-level iteration.
+  Top-level forms are re-evaluated on reload, so keep reloadable top-level code
+  idempotent and put one-shot side effects behind persistent guards or inside
+  `update`/`render` callbacks.
+- `define-persistent` bindings and entities survive reloads and their
+  initializers do not re-run; ordinary `define` and other top-level forms do.
+  Store live session state with `define-persistent` and durable saves through
+  the vessel API.
+- Keep fast checks callable from the REPL and real tests (`try-eval`, headless
+  REAL tests). Rebuild the native runtime ELF with the CMake/Red Stone Forge
+  path only after changing compiler/runtime/host code; keep REAL behavior in
+  `.real` and C limited to thin platform/render/OS primitives.
 
 ## Build and test pipeline
 

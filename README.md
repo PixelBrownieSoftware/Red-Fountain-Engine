@@ -654,7 +654,11 @@ Each world is a folder containing `manifest.real`:
   `./build/linux-debug/game --headless --ticks 1 --project /path/to/world /path/to/world/tests/test.real`.
 
 The engine watches the manifest and its listed files and reloads the whole
-project atomically on change. The engine repository never contains world
+project atomically on change. Treat `.real` like a Lisp image: keep the native
+game running while editing, use the Debug REPL/Reload for incremental checks,
+and rely on `define-persistent` for state that must survive reloads; ordinary
+top-level forms re-run on reload. Rebuild/relaunch only for native
+C/platform/compiler-runtime changes. The engine repository never contains world
 content or private names; use external folders such as a local
 `RedFountainWorlds` directory and initialize a git repo per world when wanted.
 Agents creating a new world should confirm the worlds folder location and ask
