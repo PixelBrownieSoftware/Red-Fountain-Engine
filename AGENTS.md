@@ -44,6 +44,16 @@ contributors. `CLAUDE.md` points here.
    state stays alive — and use the in-game REPL/reload hooks for incremental
    checks. Rebuild/relaunch the engine only when native C/platform/compiler
    runtime code or host wiring changes, not for ordinary `.real` edits.
+9. **Edit real variables and structured records directly, not text blobs.**
+   In editors, debug panels and UI, bind each control or field to the actual
+   variable/entity field/structured record (direct numeric fields or sliders,
+   toggles, selectors, individual list rows). Do not replace structured editing
+   with a packed text mini-language that is parsed on Apply — e.g.
+   `mood:player:calm_excited:0.03;trait:player:kiki:nasty_nice:0.05;oblivion:...`
+   or a combined `effects` string standing in for real fields. Text is for
+   genuine free-form content or explicit import/export formats, not the
+   editing representation of live state. Modify the authoritative fields
+   directly through their normal helpers so dependent state stays consistent.
 
 ## Lisp-style live workflow
 
