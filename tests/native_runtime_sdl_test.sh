@@ -124,6 +124,13 @@ cat >"$dir/vessel-world/main.real" <<'PROJ'
   (let ((result (try-eval (list 'vessel-load slot))))
     (if (nth 0 result) (error "tampered vessel accepted"))))
 (if (not (vessel-delete slot)) (error "delete failed"))
+(let ((path (project-file "append-test.txt")))
+  (if (file-exists? path) (file-delete path) nil)
+  (if (not (file-write path "a\n")) (error "append seed failed"))
+  (if (not (file-append path "b\n")) (error "file-append failed"))
+  (if (not (equal? (file-read path) "a\nb\n"))
+      (error "file-append mismatch"))
+  (file-delete path))
 (let ((texture (display-load-palette-texture
                   "character-editor/assets/legs.png"
                   (list (list 0 0 0 255 0 0)))))

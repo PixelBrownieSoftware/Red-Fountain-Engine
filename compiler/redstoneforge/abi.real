@@ -79,8 +79,9 @@
 ;   The heap is mmap-backed (rsfrg-abi-heap-size bytes) rather than static
 ;   .bss, using a bounds-checked bump allocator plus free-list reuse. Explicit
 ;   (gc-collect) safe points run non-moving mark-sweep over validated object
-;   starts; heap-used is the bump high-water, heap-live is the last collected
-;   live-byte total, and gc-count is the completed collection count.
+;   starts; heap-used is the bump high-water, heap-allocated is cumulative bytes
+;   requested from the allocator, heap-live is the last collected live-byte
+;   total, and gc-count is the completed collection count.
 
 (define rsfrg-abi-tag-mask 7)
 

@@ -19,7 +19,7 @@
 ;     callable? string-utf8-codepoints string-utf8-rest string-utf8-pop
 ;   - freestanding Linux syscall externals: file-read file-write
 ;     file-write-bytes file-exists? exit arg-count args symbol-count heap-used
-;     gc-collect gc-count heap-live dispatch-count/name/flags/ref/set!/find
+;     heap-allocated gc-collect gc-count heap-live dispatch-count/name/flags/ref/set!/find
 ;     (raw argc/argv captured at _start; no libc); top-level load-file is not
 ;     supported by the native backend
 ;   - literal strings and quoted symbols/lists (symbols interned at runtime;
@@ -552,6 +552,7 @@
     ((equal? name 'throw) "rsfrg_rt_throw")
     ((equal? name 'error) "rsfrg_rt_error")
     ((equal? name 'heap-used) "rsfrg_rt_heap_used")
+    ((equal? name 'heap-allocated) "rsfrg_rt_heap_allocated")
     ((equal? name 'symbol-count) "rsfrg_rt_symbol_count")
     ((equal? name 'dispatch-count) "rsfrg_rt_dispatch_count")
     ((equal? name 'dispatch-name) "rsfrg_rt_dispatch_name")
@@ -659,7 +660,8 @@
     ((or (equal? name 'list) (equal? name 'string-append)
          (equal? name 'append)) #t)
     ((or (equal? name 'arg-count) (equal? name 'args)
-         (equal? name 'heap-used) (equal? name 'symbol-count)
+         (equal? name 'heap-used) (equal? name 'heap-allocated)
+         (equal? name 'symbol-count)
          (equal? name 'dispatch-count) (equal? name 'gc-collect)
          (equal? name 'gc-count) (equal? name 'heap-live)
          (equal? name 'random-u32) (equal? name 'native-host-active?))
@@ -1173,6 +1175,7 @@
     "mov rdi, 32"
     "rsfrg_rt_alloc_size_ready:"
     "mov r8, rdi"
+    "add [rip + rsfrg_gc_alloc_bytes], r8"
     "mov r9, [rip + rsfrg_free_list]"
     "xor r10d, r10d"
     "rsfrg_rt_alloc_free_loop:"
@@ -4087,6 +4090,11 @@
     "shl rax, 3"
     "ret"
 
+    "rsfrg_rt_heap_allocated:"
+    "mov rax, [rip + rsfrg_gc_alloc_bytes]"
+    "shl rax, 3"
+    "ret"
+
     "rsfrg_rt_symbol_count:"
     "mov rax, [rip + rsfrg_symbol_count]"
     "shl rax, 3"
@@ -6423,6 +6431,7 @@
 ;   rsfrg_free_list     swept free-chunk list (type 7 node: size, next)
 ;   rsfrg_gc_mark_top   mark worklist depth
 ;   rsfrg_gc_live_bytes last collected live object bytes
+;   rsfrg_gc_alloc_bytes cumulative bytes requested through rsfrg_rt_alloc
 ;   rsfrg_gc_count      completed mark-sweep collections
 ;   rsfrg_gc_in_progress reentrancy guard
 ;   rsfrg_gc_mark_stack 2 MiB mark worklist (262144 object pointers)
@@ -6458,6 +6467,8 @@
     "rsfrg_gc_mark_top: .skip 8"
     ".align 8"
     "rsfrg_gc_live_bytes: .skip 8"
+    ".align 8"
+    "rsfrg_gc_alloc_bytes: .skip 8"
     ".align 8"
     "rsfrg_gc_count: .skip 8"
     ".align 8"

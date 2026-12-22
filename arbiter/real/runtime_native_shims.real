@@ -48,5 +48,8 @@
 (define renderer-draw-texture draw-texture)
 (define renderer-draw-texture-region draw-texture-region)
 
+(define (file-append path text)
+  (file-append-impl path text))
+
 (define (rvm-world-call name &rest args)
   (rvm-world-call-impl name args))

@@ -308,6 +308,7 @@
      (print (catch-result 'x (lambda () (throw 'x 1))))
      (error \"x\")
      (print (heap-used))
+     (print (heap-allocated))
      (print (symbol-count))
      (print (file-write-bytes \"x\" '(1)))
      (print (floor 1))
@@ -354,6 +355,8 @@
                    "missing error call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_heap_used")
                    "missing heap-used call")
+(rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_heap_allocated")
+                   "missing heap-allocated call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm "call rsfrg_rt_symbol_count")
                    "missing symbol-count call")
 (rsfrg-x86-test-check (rsfrg-x86-test-line? compiler-rt-asm
@@ -473,6 +476,14 @@
   (equal? (nth 1 heap-used-arity)
           "external heap-used requires 0 arguments in x86-64 backend")
   "heap-used arity error mismatch")
+(define heap-allocated-arity
+  (rsfrg-x86-test-compile "(print (heap-allocated 1))" "x86_builtins.real"))
+(rsfrg-x86-test-check (not (nth 0 heap-allocated-arity))
+                   "heap-allocated with an argument was accepted")
+(rsfrg-x86-test-check
+  (equal? (nth 1 heap-allocated-arity)
+          "external heap-allocated requires 0 arguments in x86-64 backend")
+  "heap-allocated arity error mismatch")
 (define entity-set-arity
   (rsfrg-x86-test-compile "(entity-set 1 2)" "x86_builtins.real"))
 (rsfrg-x86-test-check (not (nth 0 entity-set-arity))

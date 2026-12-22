@@ -257,7 +257,7 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   (`write-data`/`read-data-file`),
   `catch-result`/`throw`/`error` with a 256-record handler stack, a guarded
   65536-entry symbol intern table, stable dispatch cells, and `heap-used`/
-  `gc-collect`/`gc-count`/`heap-live` GC builtins) and constant-stack
+  `heap-allocated`/`gc-collect`/`gc-count`/`heap-live` GC builtins) and constant-stack
   tail-call optimization for closure calls in tail position
 - `compiler/redstoneforge/x86_asm.real` — rsfrg internal x86-64 machine-code assembler:
   encodes the backend/runtime instruction subset, section directives, labels,
@@ -297,7 +297,10 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   the native runtime; hostcalls dispatch into loaded REAL host bindings.
 - `arbiter/real/runtime_native_shims.real` — evaluator-loaded variadic/optional
   wrappers for native host bindings (`draw-rect`, `draw-line`, `draw-texture`,
-  `draw-texture-region`, `measure-text`, `rvm-world-call`). `runtime_native.real`
+  `draw-texture-region`, `measure-text`, `file-append`, `rvm-world-call`).
+  `(file-append path text)` appends through the native host without rewriting
+  the whole file; projects that also target C/headless hosts should probe it or
+  fall back. `runtime_native.real`
   also implements REAL world/project manifest discovery
   (`engine-world-project-entries`, `engine-world-project-entries-in`) plus
   platform/engine host shims; Red Stone Forge's native runtime provides
@@ -366,8 +369,9 @@ a bump/free-list allocator and collects explicitly at `(gc-collect)` safe
 points with non-moving mark-sweep, conservative validated roots (stack/register
 candidates checked against an object-start bitmap plus globals, closures/boxes,
 symbols and handler state). `gc-count` returns completed collection count,
-`heap-live` returns the last collected live-byte total, and `heap-used` stays
-the bump high-water extent. Native headless host helpers cover the Delicate
+`heap-live` returns the last collected live-byte total, `heap-allocated` is
+the cumulative allocator request total, and `heap-used` stays the bump
+high-water extent. Native headless host helpers cover the Delicate
 Potency-style kernel surface: `project-file` and manifest-rooted top-level
 `load-file`, opaque entity property stores (`entity-create`/`entity-get`/
 `entity-set`), `for-each`, and passive data `write-data`/`read-data-file`
@@ -472,10 +476,11 @@ bump/free-list allocator (all chunks are 16-byte aligned and at least 32 bytes)
 and collect only at explicit `(gc-collect)` safe points:
 
 ```lisp
-(gc-collect) ; run non-moving mark-sweep, return last live bytes
-(gc-count)   ; completed collections
-(heap-live)  ; live object bytes from the last collection
-(heap-used)  ; bump high-water bytes (unchanged meaning)
+(gc-collect)     ; run non-moving mark-sweep, return last live bytes
+(gc-count)       ; completed collections
+(heap-live)      ; live object bytes from the last collection
+(heap-used)      ; bump high-water bytes (unchanged meaning)
+(heap-allocated) ; cumulative bytes requested from the allocator
 ```
 
 The collector marks globals, symbol-intern entries, active closure/handler

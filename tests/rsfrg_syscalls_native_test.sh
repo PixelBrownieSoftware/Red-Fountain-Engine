@@ -49,6 +49,7 @@ cat >"$dir/program.real" <<'EOF'
 (check (equal? (nth 1 (catch-result 'x (lambda () 5))) 5) 15)
 (check (= (car (catch-result 'x (lambda () 5))) #t) 16)
 (check (>= (heap-used) 1) 17)
+(check (>= (heap-allocated) (heap-used)) 18)
 (define g 10)
 (define (bump-g) (set! g (+ g 1)) g)
 (set! g 20)

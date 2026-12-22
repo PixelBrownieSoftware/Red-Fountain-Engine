@@ -55,6 +55,23 @@ static int check_neutral_input(void) {
     CHECK(input_end_frame(&input));
     CHECK(input_key_held(&input, KEY_ESCAPE));
     input_shutdown(&input);
+
+    /* Consecutive motion events coalesce to the latest position per frame. */
+    InputState coalesce;
+    input_init(&coalesce);
+    input_begin_frame(&coalesce);
+    input_handle_mouse_move(&coalesce, 4, 5);
+    input_handle_mouse_move(&coalesce, 6, 7);
+    input_handle_mouse_move(&coalesce, 8, 9);
+    CHECK(input_end_frame(&coalesce));
+    CHECK(input_mouse_x(&coalesce) == 8 && input_mouse_y(&coalesce) == 9);
+    CHECK(coalesce.event_count == 1);
+    uint32_t coalesced_count = input_take_events(
+        &coalesce, events, INPUT_EVENT_CAPACITY);
+    CHECK(coalesced_count == 1);
+    CHECK(events[0].type == INPUT_EVENT_MOUSE_MOVED &&
+          events[0].a == 8 && events[0].b == 9);
+    input_shutdown(&coalesce);
     return 0;
 }
 

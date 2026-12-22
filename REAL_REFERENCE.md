@@ -348,7 +348,9 @@ interpreter-global functions.
   `(file-write-bytes path bytes)` (writes a proper list of integer bytes 0..255
   as raw binary), `(file-exists? path)`, `(file-directory? path)`,
   `(file-delete path)` and `(dir-list path)` come from the file-I/O module.
-  Check results. In
+  The interactive native host also provides `(file-append path text)` for
+  appending without a read/rewrite cycle; other hosts may not define it, so
+  guard it with `try-eval` or a fallback. Check results. In
   particular, `file-read-lines` and `dir-list` can return `nil` for either
   failure or an empty result.
 - `(read-data-file path)` parses one passive REAL expression without
@@ -365,7 +367,9 @@ interpreter-global functions.
   `REDEN_WORLDS_DIR` roots), `(engine-world-project-entries-in directories)`
   (scan an explicit directory or list of directories), and
   `(engine-user-config-path name [create-directory])` (platform user config
-  path; `REDEN_CONFIG_DIR` overrides the base).
+  path; `REDEN_CONFIG_DIR` overrides the base). The native runtime also exposes
+  GC diagnostics `(heap-used)`, `(heap-allocated)` (cumulative allocator
+  requests), `(heap-live)`, `(gc-count)` and `(gc-collect)`.
 - Console primitives: `(console-write text)` writes raw text to stdout
   (without quotes or a newline) and flushes; it returns `#t`/`#f`.
   `(console-read-line)` or `(console-read-line prompt)` writes an optional raw

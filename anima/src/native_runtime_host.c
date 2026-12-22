@@ -96,7 +96,8 @@ enum {
     NH_OP_VESSEL_LOAD = 66,
     NH_OP_VESSEL_LOAD_DATA = 67,
     NH_OP_VESSEL_PATH = 68,
-    NH_OP_VESSEL_DIRECTORY = 69
+    NH_OP_VESSEL_DIRECTORY = 69,
+    NH_OP_FILE_APPEND = 70
 };
 
 #define NH_HOST_OP_EXIT_OK 100
@@ -662,6 +663,17 @@ static uint64_t native_host_dispatch(uint64_t op, const uint64_t *args,
                                    path, sizeof(path)))
                 return 0;
             return native_string_result(path, strlen(path));
+        }
+        case NH_OP_FILE_APPEND: {
+            const char *path = native_arg_string(args, argc, 0);
+            const char *text = native_arg_string(args, argc, 1);
+            if (!path || !*path) return 0;
+            FILE *file = fopen(path, "ab");
+            if (!file) return 0;
+            size_t length = strlen(text);
+            bool ok = length == 0 || fwrite(text, 1, length, file) == length;
+            if (fclose(file) != 0) ok = false;
+            return ok ? 1 : 0;
         }
         case NH_OP_VESSEL_DIRECTORY: {
             char dir[2048];

@@ -100,18 +100,20 @@
 (set! rvasm-gc-hook runtime-native-compiler-gc-safe-point)
 
 ; Interactive evaluator GC is driven from the native host-loop boundary rather
-; than a per-closure safe-point check. Collect only once the bump high-water has
-; grown by a headroom budget, then reuse the freed free-list chunks.
-(define runtime-native-gc-next-used 0)
+; than a per-closure safe-point check. Budget GC by bytes allocated since the
+; previous collection (not bump high-water, which never falls when free-list
+; chunks are reused): this keeps high-water bounded at the startup live set
+; instead of growing a headroom-sized chunk on every collection cycle.
+(define runtime-native-gc-last-alloc 0)
 (define runtime-native-gc-headroom 67108864)
 (define (runtime-native-gc-maybe)
-  (let ((used (heap-used)))
-    (if (or (= runtime-native-gc-next-used 0)
-            (>= used runtime-native-gc-next-used))
+  (let ((allocated (heap-allocated)))
+    (if (or (= runtime-native-gc-last-alloc 0)
+            (>= (- allocated runtime-native-gc-last-alloc)
+                runtime-native-gc-headroom))
         (begin
           (gc-collect)
-          (set! runtime-native-gc-next-used
-            (+ used runtime-native-gc-headroom))
+          (set! runtime-native-gc-last-alloc allocated)
           #t)
         #t)))
 
@@ -455,9 +457,14 @@
 (define nh-op-vessel-load-data 67)
 (define nh-op-vessel-path 68)
 (define nh-op-vessel-directory 69)
+(define nh-op-file-append 70)
 
 (define (nh-active) (native-host-active?))
 (define (nh-bool value) (if (= value 0) #f #t))
+(define (file-append-impl path text)
+  (if (nh-active)
+      (nh-bool (native-host-call nh-op-file-append path text))
+      #f))
 
 (define (host-running?)
   (if (nh-active) (nh-bool (native-host-call nh-op-running)) #f))

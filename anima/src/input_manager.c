@@ -109,8 +109,19 @@ void input_handle_mouse_move(InputState *input, int32_t x, int32_t y) {
     int32_t old_y = input->mouse.y;
     input->mouse.x = x;
     input->mouse.y = y;
-    if (x != old_x || y != old_y)
-        input_queue_event(input, INPUT_EVENT_MOUSE_MOVED, x, y, 0, NULL);
+    if (x != old_x || y != old_y) {
+        /* Coalesce consecutive motion events within a frame. Consumers only
+         * need the latest pointer position per frame; keeping every X11
+         * motion event causes redundant hover/drag work and buffer pressure. */
+        if (input->event_count > 0 &&
+            input->events[input->event_count - 1].type == INPUT_EVENT_MOUSE_MOVED) {
+            InputEvent *last = &input->events[input->event_count - 1];
+            last->a = x;
+            last->b = y;
+        } else {
+            input_queue_event(input, INPUT_EVENT_MOUSE_MOVED, x, y, 0, NULL);
+        }
+    }
 }
 
 void input_handle_mouse_button(InputState *input, MouseButton button,
