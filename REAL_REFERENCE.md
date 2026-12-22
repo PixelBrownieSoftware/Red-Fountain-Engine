@@ -757,12 +757,17 @@ Load only what a project uses:
   `display-set-size`, `display-set-cursor`, `draw-clear`, `draw-rect`,
   `draw-line`, `draw-text`, `draw-push-clip`/`draw-pop-clip`,
   `draw-push-transform`/`draw-pop-transform`, `measure-text`, texture
-  load/free/draw helpers, image size/pixel queries, keyboard/mouse/input-text/
-  clipboard queries and `input-events`, plus `host-*` frame/file-watch
-  primitives. Host values cross the native ABI as raw numbers, string data
-  pointers and event snapshots; runtime behavior and UI policy stay in REAL.
-  Compiled RVM worlds and full C-binding/project parity remain future work
-  before promoting this path to the default or archiving the C interpreter. The native
+  load/free/draw helpers, palette texture swaps, image size/pixel queries,
+  keyboard/mouse/input-text/clipboard queries and `input-events`, plus `host-*`
+  frame/file-watch primitives. Manifest projects load their listed files in
+  order with `project-id`/`project-file` context, and the encrypted `.resvsl`
+  vessel save surface (`vessel-save`/`vessel-load`/`vessel-path`/
+  `vessel-directory`) is backed by the shared C vessel container. Host values
+  cross the native ABI as raw numbers, string data pointers and event
+  snapshots; runtime behavior and UI policy stay in REAL.
+  Compiled RVM worlds and the remaining optional-argument/C-binding parity
+  remain future work before promoting this path to the default or archiving
+  the C interpreter. The native
   evaluator now also implements isolated `engine-run-project-test` execution,
   source form/span helpers for error diagnostics, and F1 source-viewer line
   reads, plus top-level procedural macros (`defmacro`/`define-macro`) with

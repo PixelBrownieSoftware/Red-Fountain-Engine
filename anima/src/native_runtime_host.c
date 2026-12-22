@@ -10,6 +10,7 @@
 #include "platform_driver.h"
 #include "render_driver.h"
 #include "renderer_2d.h"
+#include "vessel.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -86,7 +87,16 @@ enum {
     NH_OP_IMAGE_PIXEL_G = 57,
     NH_OP_IMAGE_PIXEL_B = 58,
     NH_OP_IMAGE_PIXEL_A = 59,
-    NH_OP_PLATFORM_INIT = 60
+    NH_OP_PLATFORM_INIT = 60,
+    NH_OP_PALETTE_CLEAR = 61,
+    NH_OP_PALETTE_ADD = 62,
+    NH_OP_LOAD_PALETTE_TEXTURE = 63,
+    NH_OP_VESSEL_CONFIGURE = 64,
+    NH_OP_VESSEL_SAVE = 65,
+    NH_OP_VESSEL_LOAD = 66,
+    NH_OP_VESSEL_LOAD_DATA = 67,
+    NH_OP_VESSEL_PATH = 68,
+    NH_OP_VESSEL_DIRECTORY = 69
 };
 
 #define NH_HOST_OP_EXIT_OK 100
@@ -128,6 +138,13 @@ typedef struct {
     int image_width;
     int image_height;
     uint8_t pixel[4];
+    RenderColorSwap palette_swaps[64];
+    unsigned int palette_swap_count;
+    char vessel_project_id[128];
+    int vessel_save_schema;
+    char *vessel_loaded;
+    size_t vessel_loaded_len;
+    NativeHostString vessel_result;
 } NativeRuntimeHost;
 
 static NativeRuntimeHost *g_native_host = NULL;
@@ -567,6 +584,94 @@ static uint64_t native_host_dispatch(uint64_t op, const uint64_t *args,
             }
             return 1;
         }
+        case NH_OP_PALETTE_CLEAR:
+            host->palette_swap_count = 0;
+            return 1;
+        case NH_OP_PALETTE_ADD: {
+            if (host->palette_swap_count >= 64) return 0;
+            int values[6];
+            for (int i = 0; i < 6; i++) {
+                values[i] = native_arg_int(args, argc, (uint64_t)i);
+                if (values[i] < 0 || values[i] > 255) return 0;
+            }
+            RenderColorSwap *swap = &host->palette_swaps[host->palette_swap_count++];
+            for (int i = 0; i < 3; i++) {
+                swap->from[i] = (uint8_t)values[i];
+                swap->to[i] = (uint8_t)values[i + 3];
+            }
+            return 1;
+        }
+        case NH_OP_LOAD_PALETTE_TEXTURE: {
+            if (!host->render) return 0;
+            return (uint64_t)render_device_load_palette_texture(
+                host->render, native_arg_string(args, argc, 0),
+                host->palette_swaps, host->palette_swap_count);
+        }
+        case NH_OP_VESSEL_CONFIGURE: {
+            const char *id = native_arg_string(args, argc, 0);
+            snprintf(host->vessel_project_id, sizeof(host->vessel_project_id),
+                     "%s", id);
+            host->vessel_save_schema = native_arg_int(args, argc, 1);
+            if (host->vessel_save_schema <= 0) host->vessel_save_schema = 1;
+            return 1;
+        }
+        case NH_OP_VESSEL_SAVE: {
+            const char *slot = native_arg_string(args, argc, 0);
+            const char *data = native_arg_string(args, argc, 1);
+            VesselStore store;
+            store.platform = host->platform;
+            store.project_id = host->vessel_project_id;
+            store.save_schema = host->vessel_save_schema;
+            return vessel_store_save(&store, slot, data, strlen(data)) ? 1 : 0;
+        }
+        case NH_OP_VESSEL_LOAD: {
+            const char *slot = native_arg_string(args, argc, 0);
+            if (host->vessel_loaded) {
+                memset(host->vessel_loaded, 0, host->vessel_loaded_len);
+                free(host->vessel_loaded);
+                host->vessel_loaded = NULL;
+                host->vessel_loaded_len = 0;
+            }
+            VesselStore store;
+            store.platform = host->platform;
+            store.project_id = host->vessel_project_id;
+            store.save_schema = host->vessel_save_schema;
+            char *plain = NULL;
+            size_t length = 0;
+            bool missing = false;
+            int rc = vessel_store_load(&store, slot, &plain, &length, &missing);
+            if (rc > 0 && missing) return 0;
+            if (rc != 0) return 2;
+            host->vessel_loaded = plain;
+            host->vessel_loaded_len = length;
+            return 1;
+        }
+        case NH_OP_VESSEL_LOAD_DATA: {
+            if (!host->vessel_loaded) return 0;
+            host->vessel_result.ptr = (uint64_t)(uintptr_t)host->vessel_loaded;
+            host->vessel_result.len = (uint64_t)host->vessel_loaded_len;
+            return (uint64_t)(uintptr_t)&host->vessel_result;
+        }
+        case NH_OP_VESSEL_PATH: {
+            char path[2048];
+            VesselStore store;
+            store.platform = host->platform;
+            store.project_id = host->vessel_project_id;
+            store.save_schema = host->vessel_save_schema;
+            if (!vessel_store_path(&store, native_arg_string(args, argc, 0),
+                                   path, sizeof(path)))
+                return 0;
+            return native_string_result(path, strlen(path));
+        }
+        case NH_OP_VESSEL_DIRECTORY: {
+            char dir[2048];
+            VesselStore store;
+            store.platform = host->platform;
+            store.project_id = host->vessel_project_id;
+            store.save_schema = host->vessel_save_schema;
+            if (!vessel_store_directory(&store, dir, sizeof(dir))) return 0;
+            return native_string_result(dir, strlen(dir));
+        }
         case NH_HOST_OP_EXIT_OK:
             host->exit_status = 0;
             longjmp(host->exit_env, 1);
@@ -786,6 +891,7 @@ bool native_runtime_host_run(const char *game_file, const char *project_manifest
     memset(&host, 0, sizeof(host));
     g_native_host = &host;
     host.running = true;
+    host.vessel_save_schema = 1;
     input_init(&host.input);
     host.input_initialized = true;
     io_init(&host.io, ".");
@@ -841,6 +947,11 @@ bool native_runtime_host_run(const char *game_file, const char *project_manifest
     platform_destroy(&host.platform);
     io_shutdown(&host.io);
     input_shutdown(&host.input);
+    if (host.vessel_loaded) {
+        memset(host.vessel_loaded, 0, host.vessel_loaded_len);
+        free(host.vessel_loaded);
+        host.vessel_loaded = NULL;
+    }
     g_native_host = NULL;
     munmap(mapped, (size_t)memsz);
     return ok;

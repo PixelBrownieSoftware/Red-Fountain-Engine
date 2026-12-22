@@ -94,9 +94,8 @@ static bool path_is_dir(const char *path) {
 #endif
 }
 
-static void fill_random(const GameContext *ctx, uint8_t *out, size_t count) {
-    if (ctx && ctx->platform &&
-        platform_random_bytes(ctx->platform, out, count))
+static void fill_random(Platform *platform, uint8_t *out, size_t count) {
+    if (platform && platform_random_bytes(platform, out, count))
         return;
     FILE *random_file = fopen("/dev/urandom", "rb");
     size_t offset = 0;
@@ -130,14 +129,14 @@ static void derive_key(const char *project_id, const uint8_t salt[16],
     crypto_wipe(base, sizeof(base));
 }
 
-static bool vessel_directory(const GameContext *ctx, const char *project_id,
+static bool vessel_directory(Platform *platform, const char *project_id,
                              bool create, char *out, size_t out_size) {
     const char *override = getenv("REDEN_SAVE_DIR");
     char base[VESSEL_PATH_MAX];
     if (!override || !*override) {
         char pref[VESSEL_PATH_MAX];
-        if (ctx && ctx->platform &&
-            platform_pref_path(ctx->platform, "RedFountainVessels", project_id,
+        if (platform &&
+            platform_pref_path(platform, "RedFountainVessels", project_id,
                                pref, sizeof(pref))) {
             int written = snprintf(out, out_size, "%s", pref);
             if (written <= 0 || (size_t)written >= out_size) return false;
@@ -168,23 +167,22 @@ static bool vessel_directory(const GameContext *ctx, const char *project_id,
     int written = snprintf(out, out_size, "%s/%s", base, project_id);
     if (written <= 0 || (size_t)written >= out_size) return false;
     if (create) return ensure_directory(out);
-    (void)ctx;
     return true;
 }
 
-static bool vessel_file_path(const GameContext *ctx, const char *slot,
-                             bool create, char *out, size_t out_size) {
-    if (!ctx || !ctx->project_id[0]) {
+static bool vessel_file_path(Platform *platform, const char *project_id,
+                             const char *slot, bool create,
+                             char *out, size_t out_size) {
+    if (!project_id || !project_id[0]) {
         fprintf(stderr, "[VESSEL] No active project id\n");
         return false;
     }
-    if (!valid_name(ctx->project_id, sizeof(ctx->project_id)) ||
-        !valid_name(slot, 128)) {
+    if (!valid_name(project_id, 128) || !valid_name(slot, 128)) {
         fprintf(stderr, "[VESSEL] Invalid project id or slot name\n");
         return false;
     }
     char dir[VESSEL_PATH_MAX];
-    if (!vessel_directory(ctx, ctx->project_id, create, dir, sizeof(dir)))
+    if (!vessel_directory(platform, project_id, create, dir, sizeof(dir)))
         return false;
     size_t dir_len = strlen(dir);
     const char *sep = (dir_len && (dir[dir_len - 1] == '/' || dir[dir_len - 1] == '\\')) ? "" : "/";
@@ -196,32 +194,34 @@ static bool write_all(FILE *file, const uint8_t *data, size_t size) {
     return size == 0 || fwrite(data, 1, size, file) == size;
 }
 
-static bool vessel_save_file(const GameContext *ctx, const char *slot,
+static bool vessel_save_file(Platform *platform, const char *project_id,
+                             int save_schema, const char *slot,
                              const uint8_t *plain, size_t plain_len) {
     char path[VESSEL_PATH_MAX];
-    if (!vessel_file_path(ctx, slot, true, path, sizeof(path))) return false;
+    if (!vessel_file_path(platform, project_id, slot, true, path, sizeof(path)))
+        return false;
     if (plain_len > VESSEL_MAX_FILE) {
         fprintf(stderr, "[VESSEL] Save data is too large\n");
         return false;
     }
-    const size_t project_len = strlen(ctx->project_id);
+    const size_t project_len = strlen(project_id);
     uint8_t header[VESSEL_HEADER_MAX];
     size_t h = 0;
     memcpy(header + h, vessel_magic, sizeof(vessel_magic)); h += sizeof(vessel_magic);
     put_u32(header + h, 1); h += 4;                       /* format version */
-    put_u32(header + h, (uint32_t)ctx->project_save_schema); h += 4;
+    put_u32(header + h, (uint32_t)save_schema); h += 4;
     put_u32(header + h, (uint32_t)project_len); h += 4;
-    memcpy(header + h, ctx->project_id, project_len); h += project_len;
+    memcpy(header + h, project_id, project_len); h += project_len;
     uint8_t salt[16];
     uint8_t nonce[24];
-    fill_random(ctx, salt, sizeof(salt));
-    fill_random(ctx, nonce, sizeof(nonce));
+    fill_random(platform, salt, sizeof(salt));
+    fill_random(platform, nonce, sizeof(nonce));
     memcpy(header + h, salt, sizeof(salt)); h += sizeof(salt);
     memcpy(header + h, nonce, sizeof(nonce)); h += sizeof(nonce);
     put_u32(header + h, (uint32_t)plain_len); h += 4;
 
     uint8_t key[32];
-    derive_key(ctx->project_id, salt, key);
+    derive_key(project_id, salt, key);
     uint8_t *cipher = malloc(plain_len ? plain_len : 1);
     if (!cipher) {
         crypto_wipe(key, sizeof(key));
@@ -266,12 +266,14 @@ static bool vessel_save_file(const GameContext *ctx, const char *slot,
     return true;
 }
 
-static int vessel_load_file(const GameContext *ctx, const char *slot,
+static int vessel_load_file(Platform *platform, const char *project_id,
+                            int save_schema, const char *slot,
                             char **plain_out, size_t *length_out,
                             bool *missing) {
     *missing = false;
     char path[VESSEL_PATH_MAX];
-    if (!vessel_file_path(ctx, slot, false, path, sizeof(path))) return -1;
+    if (!vessel_file_path(platform, project_id, slot, false, path, sizeof(path)))
+        return -1;
     FILE *file = fopen(path, "rb");
     if (!file) {
         *missing = true;
@@ -316,8 +318,8 @@ static int vessel_load_file(const GameContext *ctx, const char *slot,
         fprintf(stderr, "[VESSEL] Unsupported or corrupt vessel header\n");
         return -1;
     }
-    if (project_len != strlen(ctx->project_id) ||
-        memcmp(data + pos, ctx->project_id, project_len) != 0) {
+    if (project_len != strlen(project_id) ||
+        memcmp(data + pos, project_id, project_len) != 0) {
         free(data);
         fprintf(stderr, "[VESSEL] Vessel belongs to another project\n");
         return -1;
@@ -326,7 +328,7 @@ static int vessel_load_file(const GameContext *ctx, const char *slot,
     const uint8_t *salt = data + pos; pos += 16;
     const uint8_t *nonce = data + pos; pos += 24;
     uint32_t cipher_len = get_u32(data + pos); pos += 4;
-    if ((uint32_t)schema != (uint32_t)ctx->project_save_schema ||
+    if ((uint32_t)schema != (uint32_t)save_schema ||
         cipher_len > VESSEL_MAX_FILE ||
         pos + (size_t)cipher_len + 16 != (size_t)total) {
         free(data);
@@ -341,7 +343,7 @@ static int vessel_load_file(const GameContext *ctx, const char *slot,
         return -1;
     }
     uint8_t key[32];
-    derive_key(ctx->project_id, salt, key);
+    derive_key(project_id, salt, key);
     int unlock = crypto_aead_unlock(plain, mac, key, nonce, data, pos,
                                     cipher, cipher_len);
     crypto_wipe(key, sizeof(key));
@@ -375,7 +377,8 @@ static lisp_value *builtin_vessel_save(lisp_env *env, lisp_value *args) {
     }
     const char *slot = args->data.cons.car->data.string;
     const char *data = args->data.cons.cdr->data.cons.car->data.string;
-    return lisp_bool(vessel_save_file(ctx, slot, (const uint8_t *)data, strlen(data)));
+    return lisp_bool(vessel_save_file(ctx->platform, ctx->project_id,
+        ctx->project_save_schema, slot, (const uint8_t *)data, strlen(data)));
 }
 
 static lisp_value *builtin_vessel_load(lisp_env *env, lisp_value *args) {
@@ -389,7 +392,8 @@ static lisp_value *builtin_vessel_load(lisp_env *env, lisp_value *args) {
     char *plain = NULL;
     size_t length = 0;
     bool missing = false;
-    int rc = vessel_load_file(ctx, slot, &plain, &length, &missing);
+    int rc = vessel_load_file(ctx->platform, ctx->project_id,
+        ctx->project_save_schema, slot, &plain, &length, &missing);
     if (rc > 0 && missing) return lisp_nil();
     if (rc != 0) {
         lisp_transaction_error("vessel-load: could not load vessel (missing, wrong project/schema or tampered)");
@@ -409,7 +413,8 @@ static lisp_value *builtin_vessel_path(lisp_env *env, lisp_value *args) {
         return lisp_nil();
     }
     char path[VESSEL_PATH_MAX];
-    if (!vessel_file_path(ctx, args->data.cons.car->data.string, false,
+    if (!vessel_file_path(ctx->platform, ctx->project_id,
+                          args->data.cons.car->data.string, false,
                           path, sizeof(path)))
         return lisp_nil();
     return lisp_string(path);
@@ -425,9 +430,44 @@ static lisp_value *builtin_vessel_directory(lisp_env *env, lisp_value *args) {
         !valid_name(ctx->project_id, sizeof(ctx->project_id)))
         return lisp_nil();
     char dir[VESSEL_PATH_MAX];
-    if (!vessel_directory(ctx, ctx->project_id, false, dir, sizeof(dir)))
+    if (!vessel_directory(ctx->platform, ctx->project_id, false, dir, sizeof(dir)))
         return lisp_nil();
     return lisp_string(dir);
+}
+
+bool vessel_store_save(const VesselStore *store, const char *slot,
+                       const char *data, size_t length) {
+    if (!store || !store->project_id) return false;
+    return vessel_save_file(store->platform, store->project_id,
+                            store->save_schema, slot,
+                            (const uint8_t *)data, length);
+}
+
+int vessel_store_load(const VesselStore *store, const char *slot,
+                      char **plain_out, size_t *length_out, bool *missing_out) {
+    if (!store || !store->project_id) {
+        if (missing_out) *missing_out = false;
+        return -1;
+    }
+    return vessel_load_file(store->platform, store->project_id,
+                            store->save_schema, slot,
+                            plain_out, length_out, missing_out);
+}
+
+bool vessel_store_path(const VesselStore *store, const char *slot,
+                       char *out, size_t out_size) {
+    if (!store || !store->project_id) return false;
+    return vessel_file_path(store->platform, store->project_id, slot, false,
+                            out, out_size);
+}
+
+bool vessel_store_directory(const VesselStore *store, char *out,
+                            size_t out_size) {
+    if (!store || !store->project_id || !store->project_id[0] ||
+        !valid_name(store->project_id, 128))
+        return false;
+    return vessel_directory(store->platform, store->project_id, false,
+                            out, out_size);
 }
 
 void vessel_bindings_register(lisp_env *env) {

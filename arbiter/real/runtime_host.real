@@ -55,7 +55,8 @@
     (if (nth 0 result)
         #t
         (begin
-          (print "[GAME] REAL " label " failed: " (nth 1 result))
+          (print (string-append "[GAME] REAL " label " failed: "
+                                (write-to-string (nth 1 result))))
           #f))))
 
 (define (runtime-host-engine-render)

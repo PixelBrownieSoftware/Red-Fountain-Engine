@@ -2356,6 +2356,17 @@
         (rsfrg-eval-settle
           (list #f (rsfrg-eval-result-message loaded))))))
 
+; Load a manifest project's listed files in order and evaluate the combined
+; program. The caller sets rsfrg-eval-project-root before validation so
+; project-file forms resolve to the manifest directory.
+(define (rsfrg-eval-project-result spec)
+  (let ((loaded (rsfrg-load-project-result spec)))
+    (if (nth 0 loaded)
+        (rsfrg-eval-settle
+          (rsfrg-eval-run-program-nodes (nth 1 loaded) (nth 2 loaded)))
+        (rsfrg-eval-settle
+          (list #f (rsfrg-eval-result-message loaded))))))
+
 (define (rsfrg-eval-repl-result text)
   (rsfrg-eval-text-result text "<repl>"))
 

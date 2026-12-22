@@ -78,11 +78,16 @@
       native host shims for drawing/texture/input/clipboard/window loop, and
       `NativeRuntimeSdlTest` (SDL dummy probe, live reload, no C interpreter
       bootstrap). Verified launcher/image-render projects run on this path.
+- [x] Native runtime manifest-project loading and broader binding parity:
+      `rsfrg-eval-project-result`/manifest file-order loading, `project-id`
+      context, palette texture swap loading, encrypted `.resvsl` vessel
+      save/load/path/directory through shared C vessel container functions,
+      and `NativeRuntimeSdlTest` coverage for palette textures, vessel
+      round-tripping/tamper rejection and the character-editor renderer.
 - [ ] Remaining before promoting `--native-runtime` to the desktop default and
-      gating/archiving the C interpreter: native-runtime parity for the full
-      C binding surface used by all projects (palette textures, vessel/save
-      and compiled RVM worlds), default-path promotion, then gate/archive the
-      C interpreter as legacy.
+      gating/archiving the C interpreter: optional-argument shim parity and
+      compiled RVM worlds on the native runtime, then default-path promotion
+      and gate/archive the C interpreter as legacy.
 
 ## Testing policy: REAL tests first, C as matchup
 

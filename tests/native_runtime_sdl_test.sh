@@ -95,4 +95,72 @@ if [ "$status" -ne 0 ]; then
 fi
 grep -q 'Running native REAL runtime host loop' "$dir/image.log"
 grep -q 'Goodbye!' "$dir/image.log"
+# Manifest project context: project-id/project-file, encrypted vessel saves,
+# and palette texture loading through the native host bridge.
+mkdir -p "$dir/vessel-world" "$dir/saves"
+cat >"$dir/vessel-world/manifest.real" <<'MANIFEST'
+(project
+  (id "native-vessel-world")
+  (title "Native Vessel")
+  (version "0.1.0")
+  (entry "main.real")
+  (files ("main.real"))
+  (save (schema 2)))
+MANIFEST
+cat >"$dir/vessel-world/main.real" <<'PROJ'
+(define (update) nil)
+(define slot "native-slot")
+(define payload (write-to-string (list "v" 123)))
+(if (vessel-exists? slot) (vessel-delete slot) nil)
+(if (not (equal? (vessel-load slot) nil)) (error "missing vessel should be nil"))
+(if (not (equal? (project-id) "native-vessel-world")) (error "project id mismatch"))
+(if (not (string? (vessel-directory))) (error "directory missing"))
+(if (not (string? (project-file "main.real"))) (error "project-file missing"))
+(if (not (vessel-save slot payload)) (error "save failed"))
+(if (not (equal? (vessel-load slot) payload)) (error "load mismatch"))
+(let ((path (vessel-path slot)))
+  (if (not (string? path)) (error "path missing"))
+  (file-write path "plain text")
+  (let ((result (try-eval (list 'vessel-load slot))))
+    (if (nth 0 result) (error "tampered vessel accepted"))))
+(if (not (vessel-delete slot)) (error "delete failed"))
+(let ((texture (display-load-palette-texture
+                  "character-editor/assets/legs.png"
+                  (list (list 0 0 0 255 0 0)))))
+  (if (not texture) (error "palette texture failed"))
+  (display-free-texture texture))
+(print "NATIVE-VESSEL-PALETTE-OK")
+(define (render)
+  (request-quit))
+PROJ
+set +e
+REDEN_SAVE_DIR="$dir/saves" timeout 40 "$game" --native-runtime     --project "$dir/vessel-world" >"$dir/vessel.log" 2>"$dir/vessel.err"
+status=$?
+set -e
+if [ "$status" -ne 0 ]; then
+    echo "native runtime test: vessel/palette exit $status" >&2
+    sed -n '1,100p' "$dir/vessel.log" >&2 || true
+    sed -n '1,100p' "$dir/vessel.err" >&2 || true
+    exit 1
+fi
+grep -q '^"NATIVE-VESSEL-PALETTE-OK"$' "$dir/vessel.log"
+
+# The character editor exercises the broad renderer/input/texture surface.
+set +e
+timeout 60 "$game" --native-runtime character-editor/render-test.real \
+    >"$dir/char.log" 2>"$dir/char.err"
+status=$?
+set -e
+if [ "$status" -ne 0 ]; then
+    echo "native runtime test: character editor exit $status" >&2
+    sed -n '1,100p' "$dir/char.log" >&2 || true
+    sed -n '1,100p' "$dir/char.err" >&2 || true
+    exit 1
+fi
+grep -q 'Running native REAL runtime host loop' "$dir/char.log"
+grep -q 'Goodbye!' "$dir/char.log"
+if grep -q 'REAL engine-render failed' "$dir/char.log"; then
+    echo "native runtime test: character editor render hook failed" >&2
+    exit 1
+fi
 echo "Native REAL runtime SDL probe passed"

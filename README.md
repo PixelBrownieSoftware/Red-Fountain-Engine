@@ -126,7 +126,8 @@ parity tests compare the legacy C path, `--real-runtime`, and the native seed
 on the same REAL bootstrap and launcher fixtures, including passing and failing
 world tests with structured error node/span diagnostics. `NativeRuntimeSdlTest`
 runs the `--native-runtime` windowed probe through the SDL dummy backend and
-checks native render/input host calls plus live reload.
+checks native render/input host calls, palette textures, manifest vessel saves,
+the character-editor render surface and live reload.
 
 F1 opens the global command overlay in the launcher and any project. Escape
 closes the overlay; Escape with it closed quits. The overlay includes an
@@ -286,8 +287,9 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `anima/src/native_runtime_host.c` — thin C host bridge for the windowed
   native runtime: maps the native runtime image into the host process at its
   fixed address, passes one dispatch function pointer through the entry boot
-  struct, and implements only platform/render/input/file-watch primitives
-  (`PlatformDriver`, `RenderDevice`, `InputState`, `IOSystem`). No Lisp
+  struct, and implements platform/render/input/file-watch/primitives plus
+  palette texture and `.resvsl` vessel container services (`PlatformDriver`,
+  `RenderDevice`, `InputState`, `IOSystem`, `vessel_store_*`). No Lisp
   environment is created; runtime and UI policy remain in REAL.
 - `compiler/redstoneforge/redstone.real` — Red Stone Forge native CLI program entry:
   loads the full rsfrg compiler and command-line driver
