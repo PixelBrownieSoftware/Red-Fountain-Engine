@@ -84,10 +84,25 @@
       save/load/path/directory through shared C vessel container functions,
       and `NativeRuntimeSdlTest` coverage for palette textures, vessel
       round-tripping/tamper rejection and the character-editor renderer.
-- [ ] Remaining before promoting `--native-runtime` to the desktop default and
-      gating/archiving the C interpreter: optional-argument shim parity and
-      compiled RVM worlds on the native runtime, then default-path promotion
-      and gate/archive the C interpreter as legacy.
+- [x] Optional-argument native host shim parity
+      (`arbiter/real/runtime_native_shims.real`) and compiled RVM/project/
+      engine-world execution on the native runtime:
+      `compiler/redstoneforge/rvm_runtime.real` implements the RVM bytecode
+      world runner in REAL, manifest projects compile/launch through the
+      native evaluator with `REDEN_FORCE_PROJECT_COMPILE=1`/cache/artifact
+      support, and compiled engine-update/render labels dispatch through the
+      REAL host loop. `NativeRuntimeSdlTest` covers compiled project and
+      engine-label execution.
+- [x] Promoted the native REAL runtime to the desktop interactive default;
+      the C interpreter is now opt-in via `--real-runtime`/`--real-host-loop`
+      (C-hosted REAL loop) and `--c-host-loop`/`--legacy-host-loop` (legacy C
+      loop/bootstrap). Headless/CLI/oracle tests still compile and use the C
+      interpreter, so its sources stay in tree as the opt-in compatibility
+      oracle rather than moving to an archive folder yet.
+- [ ] Optional future cleanup: full automatic engine-bootstrap world builds for
+      the in-window Forge CLI bindings under the native runtime, and moving the
+      opt-in C interpreter sources into an archive folder once headless/CLI
+      and differential tests no longer require them in place.
 
 ## Testing policy: REAL tests first, C as matchup
 

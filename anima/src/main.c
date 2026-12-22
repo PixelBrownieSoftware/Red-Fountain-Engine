@@ -1601,14 +1601,30 @@ int main(int argc, char *argv[]) {
                 "[GAME] --native-runtime is an interactive windowed mode and cannot be combined with --headless, --cli or --editor\n");
         return 1;
     }
+    if ((native_runtime ? 1 : 0) +
+        (((real_runtime || real_host_loop) ? 1 : 0)) +
+        (legacy_host_loop ? 1 : 0) > 1) {
+        fprintf(stderr,
+                "[GAME] --native-runtime, --real-host-loop/--real-runtime and --c-host-loop are mutually exclusive\n");
+        return 1;
+    }
     char project_manifest[PROJECT_PATH_MAX] = "";
 #ifdef REDEN_WEB_DEFAULT_PROJECT
     if (!project_arg && !file_given) project_arg = REDEN_WEB_DEFAULT_PROJECT;
 #endif
 #ifndef __EMSCRIPTEN__
     if (!headless && !cli && !editor_mode && !legacy_host_loop) {
-        real_runtime = true;
-        real_host_loop = true;
+        if (real_runtime || real_host_loop) {
+            real_runtime = true;
+            real_host_loop = true;
+        } else if (!native_runtime) {
+            if (native_runtime_supported()) {
+                native_runtime = true;
+            } else {
+                real_runtime = true;
+                real_host_loop = true;
+            }
+        }
     }
 #endif
     if (real_runtime) engine_bootstrap = real_runtime_bootstrap;

@@ -28,7 +28,7 @@ grep -q 'Running REAL host loop' "$dir/out.log"
 grep -q '^"REAL-HOST-LOOP-PROBE"$' "$dir/out.log"
 grep -q 'Goodbye!' "$dir/out.log"
 
-# The REAL host loop is the default for interactive desktop runs.
+# The native REAL runtime host loop is the default for interactive desktop runs.
 set +e
 timeout 15 "$game" tests/runtime_host_loop_probe.real \
     >"$dir/default.log" 2>"$dir/default.err"
@@ -40,7 +40,7 @@ if [ "$status" -ne 0 ]; then
     sed -n '1,40p' "$dir/default.err" >&2 || true
     exit 1
 fi
-grep -q 'Running REAL host loop' "$dir/default.log"
+grep -q 'Running native REAL runtime host loop' "$dir/default.log"
 grep -q '^"REAL-HOST-LOOP-PROBE"$' "$dir/default.log"
 
 # The legacy C loop remains available as an explicit compatibility option.

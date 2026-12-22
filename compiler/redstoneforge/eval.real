@@ -42,6 +42,9 @@
 (define rsfrg-eval-macro-value-marker 'rsfrg-eval-macro)
 (define rsfrg-eval-last-read-datum nil)
 (define rsfrg-eval-last-read-location nil)
+(define rsfrg-eval-include-dispatch-bindings #f)
+(define rsfrg-eval-gc-safe-points #f)
+(define rsfrg-eval-gc-call-counter 0)
 
 ; ------------------------------------------------------------- error helpers
 
@@ -567,6 +570,13 @@
     (else
      (rsfrg-eval-add-unique-names (cdr names) (cons (car names) acc)))))
 
+(define (rsfrg-eval-dispatch-binding-names index count acc)
+  (if (>= index count)
+      acc
+      (rsfrg-eval-dispatch-binding-names
+        (+ index 1) count
+        (cons (string->symbol (dispatch-name index)) acc))))
+
 (define (rsfrg-eval-bindings-list env local-only)
   (let ((local (rsfrg-eval-env-names env nil)))
     (if local-only
@@ -575,7 +585,12 @@
           (append local
             (rsfrg-eval-table-entry-names rsfrg-eval-stage nil)
             (rsfrg-eval-table-entry-names rsfrg-eval-globals nil)
-            (rsfrg-eval-special-form-names rsfrg-eval-special-forms))
+            rsfrg-eval-builtin-symbols
+            (rsfrg-eval-special-form-names rsfrg-eval-special-forms)
+            (if rsfrg-eval-include-dispatch-bindings
+                (rsfrg-eval-dispatch-binding-names
+                  0 (dispatch-count) nil)
+                nil))
           nil))))
 
 (define (rsfrg-eval-catch-run tag thunk env)
@@ -866,6 +881,25 @@
   (if (not (callable? fn))
       (rsfrg-eval-fail "value is not callable"))
   (apply fn args))
+
+(define rsfrg-eval-builtin-symbols
+  (list
+        '+ '- '* '/ '= '<
+        '> '<= '>= 'not 'cons 'list
+        'car 'cdr 'pair? 'null? 'length 'nth
+        'append 'reverse 'apply 'map 'filter 'equal?
+        'eq? 'string? 'symbol? 'number? 'integer? 'string-append
+        'string-byte-length 'string-byte-code 'string-byte-take 'string-byte-drop 'string->symbol 'string->number
+        'write-to-string 'print 'floor 'sqrt 'string-utf8-length 'string-utf8-first-char
+        'string-utf8-take 'string-utf8-drop 'string-utf8-rest 'string-utf8-pop 'string-utf8-codepoints 'random-u32
+        'callable? 'entity-create 'entity-get 'entity-set 'read-data-file 'load-file
+        'file-read 'file-exists? 'string-byte-slice 'gensym 'write-data 'special-forms
+        'special-form-info 'getenv 'dir-list 'file-directory? 'file-delete 'file-write
+        'file-read-lines 'project-file 'string-split-lines 'read-data 'read-all 'try-eval
+        'engine-user-config-path 'engine-cache-path 'engine-source-stamp 'input-text-mode 'source-forms 'source-spans
+        'engine-run-project-test 'macroexpand 'eval 'eval-global 'values 'call-with-values
+        'catch 'catch-result 'throw 'bindings 'macro? 'special-form?
+        'value-location 'load-string 'load-string-global 'error))
 
 (define (rsfrg-eval-builtin? name)
   (or (equal? name '+) (equal? name '-) (equal? name '*)
@@ -1496,9 +1530,21 @@
 (define (rsfrg-eval-apply-closure closure args)
   (rsfrg-eval-apply-closure-loop closure args))
 
+(define (rsfrg-eval-maybe-gc)
+  (if rsfrg-eval-gc-safe-points
+      (begin
+        (set! rsfrg-eval-gc-call-counter (+ rsfrg-eval-gc-call-counter 1))
+        (if (>= rsfrg-eval-gc-call-counter 4096)
+            (begin
+              (set! rsfrg-eval-gc-call-counter 0)
+              (gc-collect))
+            #t))
+      #t))
+
 (define (rsfrg-eval-apply-value env value args)
   (cond
     ((rsfrg-eval-closure? value)
+     (rsfrg-eval-maybe-gc)
      (set! rsfrg-eval-call-depth (+ rsfrg-eval-call-depth 1))
      (if (> rsfrg-eval-call-depth rsfrg-eval-call-depth-limit)
          (rsfrg-eval-fail "Recursion limit exceeded")
@@ -2477,6 +2523,18 @@
              (= (string-byte-code path (- length 1)) 47))
         (rsfrg-eval-strip-trailing-slash (string-byte-slice path 0 (- length 1)))
         path)))
+
+; Invoke a host binding (REAL global/native shim or evaluator builtin) by name.
+; Used by the native RVM world runner for bytecode hostcalls.
+(define (rsfrg-eval-call-named name args)
+  (let ((cell (rsfrg-eval-lookup-cell nil name)))
+    (if cell
+        (rsfrg-eval-apply-value nil (rsfrg-eval-cell-ref cell) args)
+        (if (rsfrg-eval-builtin? name)
+            (rsfrg-eval-call-builtin nil name args)
+            (rsfrg-eval-fail
+              (string-append "unbound function: "
+                             (rsfrg-eval-symbol-name name)))))))
 
 ; Call a latched/global REAL closure from native bootstrap code without opening
 ; an outer top-level transaction. Nested load-file calls can then commit their

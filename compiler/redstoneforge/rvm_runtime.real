@@ -1,0 +1,1432 @@
+; REAL-owned RVM world runner for the native runtime host.
+;
+; Executes `rvm-code` bytecode values produced by compiler/real_expr_compiler.real
+; without the C-hosted VM. Hostcalls dispatch back into the loaded REAL
+; runtime (native host shims, evaluator builtins or REAL functions).
+
+(define rvm-rt-active #f)
+(define rvm-rt-word-tree nil)
+(define rvm-rt-word-count 0)
+(define rvm-rt-const-tree nil)
+(define rvm-rt-const-count 0)
+(define rvm-rt-labels nil)
+(define rvm-rt-regs nil)
+(define rvm-rt-mem nil)
+(define rvm-rt-stack nil)
+(define rvm-rt-stack-count 0)
+(define rvm-rt-calls nil)
+(define rvm-rt-call-count 0)
+(define rvm-rt-frames nil)
+(define rvm-rt-frame-count 0)
+(define rvm-rt-catches nil)
+(define rvm-rt-catch-count 0)
+(define rvm-rt-fp 0)
+(define rvm-rt-ip 0)
+(define rvm-rt-argc 0)
+(define rvm-rt-halted #f)
+(define rvm-rt-error #f)
+(define rvm-rt-error-message "")
+(define rvm-rt-output nil)
+(define rvm-rt-print-stdout #t)
+(define rvm-rt-steps 0)
+(define rvm-rt-sentinel 'rvm-sentinel-return)
+
+; ---------------------------------------------------------------- list tools
+
+(define (rvm-rt-list-get xs index)
+  (cond
+    ((not (pair? xs)) nil)
+    ((= index 0) (car xs))
+    (else (rvm-rt-list-get (cdr xs) (- index 1)))))
+
+(define (rvm-rt-list-set xs index value)
+  (cond
+    ((not (pair? xs)) nil)
+    ((= index 0) (cons value (cdr xs)))
+    (else (cons (car xs) (rvm-rt-list-set (cdr xs) (- index 1) value)))))
+
+(define (rvm-rt-list-drop xs count)
+  (if (or (<= count 0) (null? xs))
+      xs
+      (rvm-rt-list-drop (cdr xs) (- count 1))))
+
+(define (rvm-rt-repeat-nil count acc)
+  (if (<= count 0) acc (rvm-rt-repeat-nil (- count 1) (cons nil acc))))
+
+(define (rvm-rt-proper-list? xs)
+  (cond
+    ((null? xs) #t)
+    ((pair? xs) (rvm-rt-proper-list? (cdr xs)))
+    (else #f)))
+
+(define (rvm-rt-length xs)
+  (if (null? xs)
+      0
+      (+ 1 (rvm-rt-length (cdr xs)))))
+
+(define (rvm-rt-nth-safe xs index)
+  (cond
+    ((< index 0) nil)
+    ((not (pair? xs)) nil)
+    ((= index 0) (car xs))
+    (else (rvm-rt-nth-safe (cdr xs) (- index 1)))))
+
+; ---------------------------------------------------------------- tree tools
+
+(define (rvm-rt-tree-build xs count)
+  (cond
+    ((<= count 0) (list 'leaf nil))
+    ((= count 1) (list 'leaf (car xs)))
+    (else
+      (let* ((left-count (floor (/ count 2)))
+             (right-count (- count left-count))
+             (left (rvm-rt-tree-build xs left-count))
+             (right (rvm-rt-tree-build
+                      (rvm-rt-list-drop xs left-count) right-count)))
+        (list 'node left right left-count)))))
+
+(define (rvm-rt-tree-build-nils count)
+  (cond
+    ((<= count 0) (list 'leaf nil))
+    ((= count 1) (list 'leaf nil))
+    (else
+      (let* ((left-count (floor (/ count 2)))
+             (right-count (- count left-count))
+             (left (rvm-rt-tree-build-nils left-count))
+             (right (rvm-rt-tree-build-nils right-count)))
+        (list 'node left right left-count)))))
+
+(define (rvm-rt-tree-get tree index)
+  (if (eq? (car tree) 'leaf)
+      (nth 1 tree)
+      (let ((left-count (nth 3 tree)))
+        (if (< index left-count)
+            (rvm-rt-tree-get (nth 1 tree) index)
+            (rvm-rt-tree-get (nth 2 tree) (- index left-count))))))
+
+(define (rvm-rt-tree-set tree index value)
+  (if (eq? (car tree) 'leaf)
+      (list 'leaf value)
+      (let* ((left-count (nth 3 tree))
+             (left (nth 1 tree))
+             (right (nth 2 tree)))
+        (if (< index left-count)
+            (list 'node (rvm-rt-tree-set left index value)
+                  right left-count)
+            (list 'node left
+                  (rvm-rt-tree-set right (- index left-count) value)
+                  left-count)))))
+
+; --------------------------------------------------------------- value tools
+
+(define (rvm-rt-bool? value)
+  (if (eq? value #t) #t (if (eq? value #f) #t #f)))
+
+(define (rvm-rt-truthy? value)
+  (not (if (null? value) #t (eq? value #f))))
+
+(define (rvm-rt-scalar-equal a b)
+  (cond
+    ((and (number? a) (number? b)) (= a b))
+    ((and (string? a) (string? b)) (equal? a b))
+    ((and (symbol? a) (symbol? b)) (equal? a b))
+    ((and (eq? a #t) (eq? b #t)) #t)
+    ((and (eq? a #f) (eq? b #f)) #t)
+    (else #f)))
+
+(define (rvm-rt-cell-new value)
+  (let ((box (entity-create "rvm-cell")))
+    (entity-set box "v" value)
+    (list 'rvm-cell box)))
+
+(define (rvm-rt-cell? value)
+  (and (pair? value) (eq? (car value) 'rvm-cell) (pair? (cdr value))))
+
+(define (rvm-rt-cell-ref cell)
+  (entity-get (nth 1 cell) "v"))
+
+(define (rvm-rt-cell-set cell value)
+  (entity-set (nth 1 cell) "v" value)
+  value)
+
+(define (rvm-rt-closure-new target captures)
+  (list 'rvm-closure target captures))
+
+(define (rvm-rt-closure? value)
+  (and (pair? value) (eq? (car value) 'rvm-closure)
+       (pair? (cdr value)) (pair? (cdr (cdr value)))))
+
+(define (rvm-rt-closure-target value) (nth 1 value))
+(define (rvm-rt-closure-captures value) (nth 2 value))
+
+(define (rvm-rt-mvalues-new values)
+  (list 'rvm-multiple-values values))
+
+(define (rvm-rt-mvalues? value)
+  (and (pair? value) (eq? (car value) 'rvm-multiple-values)
+       (pair? (cdr value))))
+
+(define (rvm-rt-name->string name)
+  (if (string? name) name (write-to-string name)))
+
+(define (rvm-rt-name-equal? a b)
+  (equal? (rvm-rt-name->string a) (rvm-rt-name->string b)))
+
+(define (rvm-rt-symbol-name name)
+  (if (string? name) (string->symbol name) name))
+
+; --------------------------------------------------------------- state tools
+
+(define (rvm-rt-fail message)
+  (if (not rvm-rt-error)
+      (begin
+        (set! rvm-rt-error #t)
+        (set! rvm-rt-error-message message)))
+  #f)
+
+(define (rvm-rt-reg-get index)
+  (rvm-rt-list-get rvm-rt-regs index))
+
+(define (rvm-rt-reg-set index value)
+  (set! rvm-rt-regs (rvm-rt-list-set rvm-rt-regs index value))
+  value)
+
+(define (rvm-rt-stack-push value)
+  (set! rvm-rt-stack (cons value rvm-rt-stack))
+  (set! rvm-rt-stack-count (+ rvm-rt-stack-count 1))
+  #t)
+
+(define (rvm-rt-stack-pop)
+  (let ((value (car rvm-rt-stack)))
+    (set! rvm-rt-stack (cdr rvm-rt-stack))
+    (set! rvm-rt-stack-count (- rvm-rt-stack-count 1))
+    value))
+
+(define (rvm-rt-stack-bottom-index bottom-index)
+  (- rvm-rt-stack-count 1 bottom-index))
+
+(define (rvm-rt-stack-get-bottom bottom-index)
+  (rvm-rt-list-get rvm-rt-stack
+    (rvm-rt-stack-bottom-index bottom-index)))
+
+(define (rvm-rt-stack-set-bottom bottom-index value)
+  (set! rvm-rt-stack
+    (rvm-rt-list-set rvm-rt-stack
+      (rvm-rt-stack-bottom-index bottom-index) value))
+  value)
+
+(define (rvm-rt-drop-stack-to count)
+  (let ((dropcount (- rvm-rt-stack-count count)))
+    (if (> dropcount 0)
+        (set! rvm-rt-stack (rvm-rt-list-drop rvm-rt-stack dropcount))
+        #t))
+  (set! rvm-rt-stack-count count)
+  #t)
+
+(define (rvm-rt-call-push return-ip closure)
+  (set! rvm-rt-calls
+    (cons (list return-ip closure #f nil) rvm-rt-calls))
+  (set! rvm-rt-call-count (+ rvm-rt-call-count 1))
+  #t)
+
+(define (rvm-rt-call-top)
+  (if (pair? rvm-rt-calls) (car rvm-rt-calls) nil))
+
+(define (rvm-rt-call-replace-top record)
+  (set! rvm-rt-calls (cons record (cdr rvm-rt-calls)))
+  record)
+
+(define (rvm-rt-call-pop)
+  (let ((record (car rvm-rt-calls)))
+    (set! rvm-rt-calls (cdr rvm-rt-calls))
+    (set! rvm-rt-call-count (- rvm-rt-call-count 1))
+    record))
+
+(define (rvm-rt-call-drop-to count)
+  (let ((dropcount (- rvm-rt-call-count count)))
+    (if (> dropcount 0)
+        (set! rvm-rt-calls (rvm-rt-list-drop rvm-rt-calls dropcount))
+        #t))
+  (set! rvm-rt-call-count count)
+  #t)
+
+(define (rvm-rt-call-tail-save)
+  (if (pair? rvm-rt-calls)
+      (let ((record (car rvm-rt-calls)))
+        (if (not (nth 2 record))
+            (rvm-rt-call-replace-top
+              (list (nth 0 record) (nth 1 record) #t rvm-rt-regs))
+            #t))
+      #t))
+
+(define (rvm-rt-regs-merge-saved current saved index)
+  (cond
+    ((>= index 16) current)
+    ((< index 3)
+     (rvm-rt-regs-merge-saved current saved (+ index 1)))
+    (else
+      (rvm-rt-regs-merge-saved
+        (rvm-rt-list-set current index (rvm-rt-list-get saved index))
+        saved (+ index 1)))))
+
+(define (rvm-rt-call-tail-restore record)
+  (if (nth 2 record)
+      (set! rvm-rt-regs
+        (rvm-rt-regs-merge-saved rvm-rt-regs (nth 3 record) 0))
+      #t)
+  #t)
+
+(define (rvm-rt-frame-push previous-fp local-count)
+  (set! rvm-rt-frames (cons (list previous-fp local-count) rvm-rt-frames))
+  (set! rvm-rt-frame-count (+ rvm-rt-frame-count 1))
+  #t)
+
+(define (rvm-rt-frame-pop)
+  (let ((frame (car rvm-rt-frames)))
+    (set! rvm-rt-frames (cdr rvm-rt-frames))
+    (set! rvm-rt-frame-count (- rvm-rt-frame-count 1))
+    frame))
+
+(define (rvm-rt-frames-drop-to count)
+  (let ((dropcount (- rvm-rt-frame-count count)))
+    (if (> dropcount 0)
+        (set! rvm-rt-frames (rvm-rt-list-drop rvm-rt-frames dropcount))
+        #t))
+  (set! rvm-rt-frame-count count)
+  #t)
+
+(define (rvm-rt-catches-drop-to count)
+  (let ((dropcount (- rvm-rt-catch-count count)))
+    (if (> dropcount 0)
+        (set! rvm-rt-catches (rvm-rt-list-drop rvm-rt-catches dropcount))
+        #t))
+  (set! rvm-rt-catch-count count)
+  #t)
+
+(define (rvm-rt-frame-drop)
+  (if (<= rvm-rt-frame-count 0)
+      (rvm-rt-fail "rvm: tailcall without function frame")
+      (let ((frame (rvm-rt-frame-pop)))
+        (rvm-rt-drop-stack-to rvm-rt-fp)
+        (set! rvm-rt-fp (nth 0 frame))
+        #t)))
+
+(define (rvm-rt-output-push value)
+  (set! rvm-rt-output (cons value rvm-rt-output))
+  (if rvm-rt-print-stdout (print value) #t)
+  #t)
+
+; --------------------------------------------------------------- load/fields
+
+(define (rvm-rt-program-field program key)
+  (cond
+    ((not (pair? program)) nil)
+    ((null? (cdr program)) nil)
+    ((and (pair? (car (cdr program)))
+          (equal? (car (car (cdr program))) key))
+     (car (cdr program)))
+    (else (rvm-rt-program-field (cons (car program) (cdr (cdr program)))
+                                key))))
+
+(define (rvm-rt-field-value field)
+  (if (and (pair? field) (pair? (cdr field)))
+      (nth 1 field)
+      nil))
+
+(define (rvm-rt-valid-number-list? xs)
+  (cond
+    ((null? xs) #t)
+    ((not (pair? xs)) #f)
+    ((number? (car xs)) (rvm-rt-valid-number-list? (cdr xs)))
+    (else #f)))
+
+(define (rvm-rt-words-count xs)
+  (rvm-rt-length xs))
+
+(define (rvm-rt-load-program program print-stdout)
+  (set! rvm-rt-word-tree nil)
+  (set! rvm-rt-word-count 0)
+  (set! rvm-rt-const-tree nil)
+  (set! rvm-rt-const-count 0)
+  (set! rvm-rt-labels nil)
+  (set! rvm-rt-regs (rvm-rt-repeat-nil 16 nil))
+  (set! rvm-rt-mem (rvm-rt-tree-build-nils 1024))
+  (set! rvm-rt-stack nil)
+  (set! rvm-rt-stack-count 0)
+  (set! rvm-rt-calls nil)
+  (set! rvm-rt-call-count 0)
+  (set! rvm-rt-frames nil)
+  (set! rvm-rt-frame-count 0)
+  (set! rvm-rt-catches nil)
+  (set! rvm-rt-catch-count 0)
+  (set! rvm-rt-fp 0)
+  (set! rvm-rt-ip 0)
+  (set! rvm-rt-argc 0)
+  (set! rvm-rt-halted #f)
+  (set! rvm-rt-error #f)
+  (set! rvm-rt-error-message "")
+  (set! rvm-rt-output nil)
+  (set! rvm-rt-print-stdout print-stdout)
+  (set! rvm-rt-steps 0)
+  (cond
+    ((not (and (pair? program) (eq? (car program) 'rvm-code)))
+     (rvm-rt-fail "rvm: expected (rvm-code ...) bytecode"))
+    ((not (equal? (rvm-rt-field-value
+                     (rvm-rt-program-field program 'version)) 13))
+     (rvm-rt-fail "rvm: unsupported bytecode version"))
+    (else
+      (let ((words (rvm-rt-field-value
+                     (rvm-rt-program-field program 'words))))
+        (if (not (and (rvm-rt-proper-list? words)
+                      (rvm-rt-valid-number-list? words)
+                      (> (rvm-rt-words-count words) 0)))
+            (rvm-rt-fail "rvm: invalid bytecode words")
+            (begin
+              (set! rvm-rt-word-count (rvm-rt-words-count words))
+              (set! rvm-rt-word-tree
+                (rvm-rt-tree-build words rvm-rt-word-count))
+              (let ((consts (rvm-rt-field-value
+                              (rvm-rt-program-field program 'consts))))
+                (if (rvm-rt-proper-list? consts)
+                    (begin
+                      (set! rvm-rt-const-count (rvm-rt-length consts))
+                      (set! rvm-rt-const-tree
+                        (rvm-rt-tree-build consts rvm-rt-const-count)))
+                    #t))
+              (let ((labels (rvm-rt-field-value
+                              (rvm-rt-program-field program 'labels))))
+                (set! rvm-rt-labels
+                  (if (rvm-rt-proper-list? labels) labels nil)))
+              #t))))))
+
+(define (rvm-rt-word-at index)
+  (rvm-rt-tree-get rvm-rt-word-tree index))
+
+(define (rvm-rt-const-at index)
+  (rvm-rt-tree-get rvm-rt-const-tree index))
+
+(define (rvm-rt-find-label-loop entries name)
+  (cond
+    ((not (pair? entries)) nil)
+    ((and (pair? (car entries))
+          (rvm-rt-name-equal? (car (car entries)) name))
+     (nth 1 (car entries)))
+    (else (rvm-rt-find-label-loop (cdr entries) name))))
+
+(define (rvm-rt-find-label name)
+  (rvm-rt-find-label-loop rvm-rt-labels name))
+
+; ------------------------------------------------------------ state validity
+
+(define (rvm-rt-check-register value)
+  (< value 16))
+
+; ----------------------------------------------------------------- vm steps
+
+(define (rvm-rt-host-call name args)
+  (let ((sym (rvm-rt-symbol-name name)))
+    (let ((caught
+            (catch-result 'rsfrg-eval-error
+              (lambda () (rsfrg-eval-call-named sym args)))))
+      (if (nth 0 caught)
+          (nth 1 caught)
+          (begin
+            (rvm-rt-fail "rvm: host call failed")
+            nil)))))
+
+(define (rvm-rt-regs-to-list count acc index)
+  (if (<= count 0)
+      acc
+      (rvm-rt-regs-to-list (- count 1)
+        (cons (rvm-rt-reg-get (- count 1)) acc) index)))
+
+(define (rvm-rt-host-args count)
+  (rvm-rt-regs-to-list count nil 0))
+
+(define (rvm-rt-pop-args-to-regs count index)
+  (if (<= count 0)
+      #t
+      (let ((value (rvm-rt-stack-pop)))
+        (rvm-rt-reg-set (- count 1) value)
+        (rvm-rt-pop-args-to-regs (- count 1) index))))
+
+(define (rvm-rt-build-rest-list start limit)
+  (if (>= start limit)
+      nil
+      (cons (rvm-rt-reg-get start)
+            (rvm-rt-build-rest-list (+ start 1) limit))))
+
+(define (rvm-rt-catch-match-index tag catches index)
+  (cond
+    ((not (pair? catches)) -1)
+    ((equal? tag (nth 0 (car catches))) index)
+    (else (rvm-rt-catch-match-index tag (cdr catches) (+ index 1)))))
+
+(define (rvm-rt-catch-take-index catches index)
+  ; drop the matching catch and all newer catches; keep older ones
+  (rvm-rt-list-drop catches (+ index 1)))
+
+(define (rvm-rt-catch-count-after index)
+  (- rvm-rt-catch-count (+ index 1)))
+
+(define (rvm-rt-step)
+  (cond
+    (rvm-rt-halted #t)
+    (rvm-rt-error #f)
+    ((>= rvm-rt-ip rvm-rt-word-count)
+     (rvm-rt-fail "rvm: program ended without HALT"))
+    (else
+      (let* ((word (rvm-rt-word-at rvm-rt-ip))
+             (op (floor (/ word 16777216)))
+             (r1 (- word (* op 16777216)))
+             (a (floor (/ r1 65536)))
+             (r2 (- r1 (* a 65536)))
+             (b (floor (/ r2 256)))
+             (c (- r2 (* b 256))))
+        (set! rvm-rt-ip (+ rvm-rt-ip 1))
+        (set! rvm-rt-steps (+ rvm-rt-steps 1))
+        (rvm-rt-exec op a b c)))))
+
+(define (rvm-rt-exec op a b c)
+  (cond
+    ((= op 0) (set! rvm-rt-halted #t) #t)
+    ((= op 1) (rvm-rt-op-lda a b c))
+    ((= op 2) (rvm-rt-reg-set a (rvm-rt-reg-get b)))
+    ((= op 3) (rvm-rt-op-arith 0 a b c))
+    ((= op 4) (rvm-rt-op-arith 1 a b c))
+    ((= op 5) (rvm-rt-op-arith 2 a b c))
+    ((= op 6) (rvm-rt-op-arith 3 a b c))
+    ((= op 7) (if (< a 16)
+                  (rvm-rt-output-push (rvm-rt-reg-get a))
+                  (rvm-rt-fail "rvm: invalid register")))
+    ((= op 8) (rvm-rt-op-sta a b c))
+    ((= op 9) (rvm-rt-op-ldm a b c))
+    ((= op 10) (rvm-rt-op-jmp))
+    ((= op 11) (rvm-rt-op-branch op a b))
+    ((= op 12) (rvm-rt-op-branch op a b))
+    ((= op 13) (rvm-rt-op-branch op a b))
+    ((= op 14) (rvm-rt-op-branch op a b))
+    ((= op 15) (rvm-rt-op-branch op a b))
+    ((= op 16) (rvm-rt-op-branch op a b))
+    ((= op 17) (rvm-rt-op-incdec a 1))
+    ((= op 18) (rvm-rt-op-incdec a -1))
+    ((= op 19) (if (< a 16)
+                   (rvm-rt-stack-push (rvm-rt-reg-get a))
+                   (rvm-rt-fail "rvm: invalid register")))
+    ((= op 20) (if (< a 16)
+                   (if (> rvm-rt-stack-count 0)
+                       (begin (rvm-rt-reg-set a (rvm-rt-stack-pop)) #t)
+                       (rvm-rt-fail "rvm: stack underflow"))
+                   (rvm-rt-fail "rvm: invalid register")))
+    ((= op 21) (rvm-rt-op-call))
+    ((= op 22) (rvm-rt-op-ret))
+    ((= op 23) (rvm-rt-op-enter a))
+    ((= op 24) (rvm-rt-op-leave))
+    ((= op 25) (rvm-rt-op-ldl a b))
+    ((= op 26) (rvm-rt-op-stl a b))
+    ((= op 27) (rvm-rt-op-ldr a b))
+    ((= op 28) (rvm-rt-op-str a b))
+    ((= op 29) (rvm-rt-op-bt a))
+    ((= op 30) (rvm-rt-op-box a b))
+    ((= op 31) (rvm-rt-op-unbox a b))
+    ((= op 32) (rvm-rt-op-cellset a b))
+    ((= op 33) (rvm-rt-op-closure a b))
+    ((= op 34) (rvm-rt-op-callr))
+    ((= op 35) (rvm-rt-op-getcapture a b))
+    ((= op 36) (rvm-rt-op-equal a b c #t))
+    ((= op 37) (rvm-rt-op-equal a b c #f))
+    ((= op 38) (rvm-rt-op-strcat a b c))
+    ((= op 39) (rvm-rt-op-strlen a b))
+    ((= op 40) (rvm-rt-op-strslice a b c #t))
+    ((= op 41) (rvm-rt-op-strslice a b c #f))
+    ((= op 42) (rvm-rt-op-cons a b c))
+    ((= op 43) (rvm-rt-op-car-cdr a b #t))
+    ((= op 44) (rvm-rt-op-car-cdr a b #f))
+    ((= op 45) (rvm-rt-op-nullpair a b #t))
+    ((= op 46) (rvm-rt-op-nullpair a b #f))
+    ((= op 47) (rvm-rt-op-length a b))
+    ((= op 48) (rvm-rt-op-nth a b c))
+    ((= op 49) (rvm-rt-op-append a b c))
+    ((= op 50) (rvm-rt-op-reverse a b))
+    ((= op 51) (rvm-rt-op-splitlines a b))
+    ((= op 52) (rvm-rt-op-tostring a b))
+    ((= op 53) (rvm-rt-op-gensym a b))
+    ((= op 54) (rvm-rt-op-raise a))
+    ((= op 55) (rvm-rt-op-location a b))
+    ((= op 56) (rvm-rt-op-typep a b 0))
+    ((= op 57) (rvm-rt-op-typep a b 1))
+    ((= op 58) (rvm-rt-op-typep a b 2))
+    ((= op 59) (rvm-rt-op-utf8len a b))
+    ((= op 60) (rvm-rt-op-utf8slice a b c #t))
+    ((= op 61) (rvm-rt-op-utf8slice a b c #f))
+    ((= op 62) (rvm-rt-op-listp a b))
+    ((= op 63) (rvm-rt-op-boolp a b))
+    ((= op 64) (rvm-rt-op-intp a b))
+    ((= op 65) (rvm-rt-op-math 0 a b))
+    ((= op 66) (rvm-rt-op-math 1 a b))
+    ((= op 67) (rvm-rt-op-math 2 a b))
+    ((= op 68) (rvm-rt-op-math 3 a b))
+    ((= op 69) (rvm-rt-op-readfile a b))
+    ((= op 70) (rvm-rt-op-readall a b))
+    ((= op 71) (rvm-rt-op-tailcall a))
+    ((= op 72) (rvm-rt-op-tailcallr a))
+    ((= op 73) (rvm-rt-op-hostcall a b c))
+    ((= op 74) (if (> a 16)
+                   (rvm-rt-fail "rvm: setargc argument count out of range")
+                   (begin (set! rvm-rt-argc a) #t)))
+    ((= op 75) (rvm-rt-op-restlist a b))
+    ((= op 76) (rvm-rt-op-mkvalues a))
+    ((= op 77) (rvm-rt-op-valueslist a b))
+    ((= op 78) (rvm-rt-op-calllist a b))
+    ((= op 79) (rvm-rt-op-catch))
+    ((= op 80) (rvm-rt-op-catchpop))
+    ((= op 81) (rvm-rt-op-throw a b))
+    ((= op 82) (rvm-rt-op-getargc a))
+    (else (rvm-rt-fail "rvm: unknown opcode"))))
+
+(define (rvm-rt-op-lda a b c)
+  (if (>= a 16)
+      (rvm-rt-fail "rvm: invalid destination register")
+      (let ((index (+ (* b 256) c)))
+        (if (>= index rvm-rt-const-count)
+            (rvm-rt-fail "rvm: constant index out of range")
+            (begin (rvm-rt-reg-set a (rvm-rt-const-at index)) #t)))))
+
+(define (rvm-rt-op-arith kind a b c)
+  (if (or (>= a 16) (>= b 16) (>= c 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((x (rvm-rt-reg-get b))
+            (y (rvm-rt-reg-get c)))
+        (if (or (not (number? x)) (not (number? y)))
+            (rvm-rt-fail "rvm: arithmetic requires numeric registers")
+            (if (and (= kind 3) (= y 0))
+                (rvm-rt-fail "rvm: division by zero")
+                (begin
+                  (rvm-rt-reg-set a
+                    (cond
+                      ((= kind 0) (+ x y))
+                      ((= kind 1) (- x y))
+                      ((= kind 2) (* x y))
+                      (else (/ x y))))
+                  #t))))))
+
+(define (rvm-rt-op-sta a b c)
+  (let ((address (+ b (* c 256))))
+    (if (or (>= a 16) (>= address 1024))
+        (rvm-rt-fail "rvm: invalid register or memory address")
+        (begin
+          (set! rvm-rt-mem
+            (rvm-rt-tree-set rvm-rt-mem address (rvm-rt-reg-get a)))
+          #t))))
+
+(define (rvm-rt-op-ldm a b c)
+  (let ((address (+ b (* c 256))))
+    (if (or (>= a 16) (>= address 1024))
+        (rvm-rt-fail "rvm: invalid register or memory address")
+        (begin
+          (rvm-rt-reg-set a (rvm-rt-tree-get rvm-rt-mem address))
+          #t))))
+
+(define (rvm-rt-fetch-target)
+  (if (>= rvm-rt-ip rvm-rt-word-count)
+      (begin (rvm-rt-fail "rvm: missing target word") -1)
+      (let ((target (rvm-rt-word-at rvm-rt-ip)))
+        (set! rvm-rt-ip (+ rvm-rt-ip 1))
+        (if (>= target rvm-rt-word-count)
+            (begin (rvm-rt-fail "rvm: target out of range") -1)
+            target))))
+
+(define (rvm-rt-op-jmp)
+  (let ((target (rvm-rt-fetch-target)))
+    (if (< target 0)
+        #f
+        (begin (set! rvm-rt-ip target) #t))))
+
+(define (rvm-rt-op-bt a)
+  (let ((target (rvm-rt-fetch-target)))
+    (if (< target 0)
+        #f
+        (if (>= a 16)
+            (rvm-rt-fail "rvm: invalid register")
+            (begin
+              (if (rvm-rt-truthy? (rvm-rt-reg-get a))
+                  (set! rvm-rt-ip target)
+                  #t)
+              #t)))))
+
+(define (rvm-rt-branch-compare op a b)
+  (let ((x (rvm-rt-reg-get a))
+        (y (rvm-rt-reg-get b)))
+    (cond
+      ((or (not (number? x)) (not (number? y))) -1)
+      ((= op 11) (if (= x y) 1 0))
+      ((= op 12) (if (not (= x y)) 1 0))
+      ((= op 13) (if (< x y) 1 0))
+      ((= op 14) (if (> x y) 1 0))
+      ((= op 15) (if (<= x y) 1 0))
+      (else (if (>= x y) 1 0)))))
+
+(define (rvm-rt-op-branch op a b)
+  (let ((target (rvm-rt-fetch-target)))
+    (if (< target 0)
+        #f
+        (if (or (>= a 16) (>= b 16))
+            (rvm-rt-fail "rvm: invalid register")
+            (let ((taken (rvm-rt-branch-compare op a b)))
+              (cond
+                ((< taken 0)
+                 (rvm-rt-fail "rvm: branch comparison requires numeric registers"))
+                ((= taken 1)
+                 (begin (set! rvm-rt-ip target) #t))
+                (else #t)))))))
+
+(define (rvm-rt-op-incdec a delta)
+  (if (>= a 16)
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get a)))
+        (if (not (number? value))
+            (rvm-rt-fail "rvm: inc/dec requires a numeric register")
+            (begin (rvm-rt-reg-set a (+ value delta)) #t)))))
+
+(define (rvm-rt-op-call)
+  (let ((target (rvm-rt-fetch-target)))
+    (if (< target 0)
+        #f
+        (begin
+          (rvm-rt-call-push rvm-rt-ip nil)
+          (set! rvm-rt-ip target)
+          #t))))
+
+(define (rvm-rt-op-callr)
+  (if (<= rvm-rt-stack-count 0)
+      (rvm-rt-fail "rvm: callr requires closure on data stack")
+      (let ((closure (rvm-rt-stack-pop)))
+        (if (not (rvm-rt-closure? closure))
+            (rvm-rt-fail "rvm: callr expects a closure")
+            (let ((target (rvm-rt-closure-target closure)))
+              (if (>= target rvm-rt-word-count)
+                  (rvm-rt-fail "rvm: closure target out of range")
+                  (begin
+                    (rvm-rt-call-push rvm-rt-ip closure)
+                    (set! rvm-rt-ip target)
+                    #t)))))))
+
+(define (rvm-rt-op-tailcall a)
+  (let ((target (rvm-rt-fetch-target)))
+    (if (< target 0)
+        #f
+        (if (> a 16)
+            (rvm-rt-fail "rvm: tailcall argument count out of range")
+            (if (< rvm-rt-stack-count a)
+                (rvm-rt-fail "rvm: tailcall stack underflow")
+                (begin
+                  (rvm-rt-call-tail-save)
+                  (rvm-rt-pop-args-to-regs a 0)
+                  (if (rvm-rt-frame-drop)
+                      (begin
+                        (set! rvm-rt-argc a)
+                        (set! rvm-rt-ip target)
+                        #t)
+                      #f)))))))
+
+(define (rvm-rt-op-tailcallr a)
+  (if (> a 16)
+      (rvm-rt-fail "rvm: tailcallr argument count out of range")
+      (if (< rvm-rt-stack-count (+ a 1))
+          (rvm-rt-fail "rvm: tailcallr requires closure and arguments on stack")
+          (if (<= rvm-rt-call-count 0)
+              (rvm-rt-fail "rvm: tailcallr without call context")
+              (let ((closure (rvm-rt-nth-safe rvm-rt-stack a)))
+                (if (not (rvm-rt-closure? closure))
+                    (rvm-rt-fail "rvm: tailcallr expects a closure")
+                    (let ((target (rvm-rt-closure-target closure)))
+                      (if (>= target rvm-rt-word-count)
+                          (rvm-rt-fail "rvm: closure target out of range")
+                          (begin
+                            (rvm-rt-call-tail-save)
+                            (rvm-rt-pop-args-to-regs a 0)
+                            (rvm-rt-stack-pop)
+                            (let ((top (rvm-rt-call-top)))
+                              (rvm-rt-call-replace-top
+                                (list (nth 0 top) closure
+                                      (nth 2 top) (nth 3 top))))
+                            (if (rvm-rt-frame-drop)
+                                (begin
+                                  (set! rvm-rt-argc a)
+                                  (set! rvm-rt-ip target)
+                                  #t)
+                                #f))))))))))
+
+(define (rvm-rt-op-ret)
+  (if (<= rvm-rt-call-count 0)
+      (rvm-rt-fail "rvm: ret with empty call stack")
+      (let ((record (rvm-rt-call-top)))
+        (rvm-rt-call-tail-restore record)
+        (rvm-rt-call-pop)
+        (let ((return-ip (nth 0 record)))
+          (if (eq? return-ip rvm-rt-sentinel)
+              (begin (set! rvm-rt-halted #t) #t)
+              (if (> return-ip rvm-rt-word-count)
+                  (rvm-rt-fail "rvm: invalid return address")
+                  (begin (set! rvm-rt-ip return-ip) #t)))))))
+
+(define (rvm-rt-op-enter a)
+  (rvm-rt-frame-push rvm-rt-fp a)
+  (set! rvm-rt-fp rvm-rt-stack-count)
+  (rvm-rt-push-locals a)
+  #t)
+
+(define (rvm-rt-push-locals count)
+  (if (<= count 0)
+      #t
+      (begin
+        (rvm-rt-stack-push nil)
+        (rvm-rt-push-locals (- count 1)))))
+
+(define (rvm-rt-op-leave)
+  (if (<= rvm-rt-frame-count 0)
+      (rvm-rt-fail "rvm: leave without matching enter")
+      (let ((frame (rvm-rt-frame-pop)))
+        (rvm-rt-drop-stack-to rvm-rt-fp)
+        (set! rvm-rt-fp (nth 0 frame))
+        #t)))
+
+(define (rvm-rt-op-ldl a b)
+  (if (or (>= a 16) (<= rvm-rt-frame-count 0))
+      (rvm-rt-fail "rvm: invalid local load")
+      (let ((local-count (nth 1 (car rvm-rt-frames))))
+        (if (or (<= local-count b)
+                (>= (+ rvm-rt-fp b) rvm-rt-stack-count))
+            (rvm-rt-fail "rvm: invalid local load")
+            (begin
+              (rvm-rt-reg-set a (rvm-rt-stack-get-bottom (+ rvm-rt-fp b)))
+              #t)))))
+
+(define (rvm-rt-op-stl a b)
+  (if (or (>= b 16) (<= rvm-rt-frame-count 0))
+      (rvm-rt-fail "rvm: invalid local store")
+      (let ((local-count (nth 1 (car rvm-rt-frames))))
+        (if (or (<= local-count a)
+                (>= (+ rvm-rt-fp a) rvm-rt-stack-count))
+            (rvm-rt-fail "rvm: invalid local store")
+            (begin
+              (rvm-rt-stack-set-bottom (+ rvm-rt-fp a)
+                (rvm-rt-reg-get b))
+              #t)))))
+
+(define (rvm-rt-valid-address? value)
+  (and (number? value)
+       (>= value 0)
+       (< value 1024)
+       (= value (floor value))))
+
+(define (rvm-rt-op-ldr a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((address (rvm-rt-reg-get b)))
+        (if (not (rvm-rt-valid-address? address))
+            (rvm-rt-fail "rvm: indirect address must be 0..1023")
+            (begin
+              (rvm-rt-reg-set a (rvm-rt-tree-get rvm-rt-mem address))
+              #t)))))
+
+(define (rvm-rt-op-str a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((address (rvm-rt-reg-get b)))
+        (if (not (rvm-rt-valid-address? address))
+            (rvm-rt-fail "rvm: indirect address must be 0..1023")
+            (begin
+              (set! rvm-rt-mem
+                (rvm-rt-tree-set rvm-rt-mem address (rvm-rt-reg-get a)))
+              #t)))))
+
+(define (rvm-rt-op-box a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (begin
+        (rvm-rt-reg-set a (rvm-rt-cell-new (rvm-rt-reg-get b)))
+        #t)))
+
+(define (rvm-rt-op-unbox a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (if (not (rvm-rt-cell? value))
+            (rvm-rt-fail "rvm: unbox expects a cell")
+            (begin (rvm-rt-reg-set a (rvm-rt-cell-ref value)) #t)))))
+
+(define (rvm-rt-op-cellset a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((cell (rvm-rt-reg-get a)))
+        (if (not (rvm-rt-cell? cell))
+            (rvm-rt-fail "rvm: cellset expects a cell")
+            (begin
+              (rvm-rt-cell-set cell (rvm-rt-reg-get b))
+              #t)))))
+
+(define (rvm-rt-op-closure a b)
+  (if (>= a 16)
+      (rvm-rt-fail "rvm: invalid destination register")
+      (if (>= rvm-rt-ip rvm-rt-word-count)
+          (rvm-rt-fail "rvm: closure missing target word")
+          (let ((target (rvm-rt-word-at rvm-rt-ip)))
+            (set! rvm-rt-ip (+ rvm-rt-ip 1))
+            (if (or (>= target rvm-rt-word-count)
+                    (> (+ rvm-rt-ip b) rvm-rt-word-count))
+                (rvm-rt-fail "rvm: closure target out of range")
+                (let ((slots-start rvm-rt-ip))
+                  (set! rvm-rt-ip (+ rvm-rt-ip b))
+                  (if (and (> b 0)
+                           (or (<= rvm-rt-frame-count 0)
+                               (= (nth 1 (car rvm-rt-frames)) 0)))
+                      (rvm-rt-fail "rvm: closure capture outside frame")
+                      (rvm-rt-op-closure-captures a target slots-start b))))))))
+
+(define (rvm-rt-op-closure-captures a target slots-start count)
+  (if (= count 0)
+      (begin
+        (rvm-rt-reg-set a (rvm-rt-closure-new target nil))
+        #t)
+      (let ((local-count (nth 1 (car rvm-rt-frames))))
+        (rvm-rt-closure-collect a target slots-start count count
+          local-count nil))))
+
+(define (rvm-rt-closure-collect a target slots-start count index local-count acc)
+  (if (<= index 0)
+      (begin
+        (rvm-rt-reg-set a (rvm-rt-closure-new target acc))
+        #t)
+      (let ((slot (rvm-rt-word-at (+ slots-start (- index 1)))))
+        (if (or (>= slot local-count)
+                (>= (+ rvm-rt-fp slot) rvm-rt-stack-count))
+            (rvm-rt-fail "rvm: closure capture slot out of range")
+            (let ((cell (rvm-rt-stack-get-bottom (+ rvm-rt-fp slot))))
+              (if (not (rvm-rt-cell? cell))
+                  (rvm-rt-fail "rvm: closure capture slot is not a cell")
+                  (rvm-rt-closure-collect a target slots-start count
+                    (- index 1) local-count (cons cell acc))))))))
+
+(define (rvm-rt-op-getcapture a b)
+  (if (or (>= a 16) (<= rvm-rt-call-count 0))
+      (rvm-rt-fail "rvm: getcapture outside closure call")
+      (let ((closure (nth 1 (rvm-rt-call-top))))
+        (if (not (rvm-rt-closure? closure))
+            (rvm-rt-fail "rvm: getcapture outside closure")
+            (let ((cell (rvm-rt-nth-safe (rvm-rt-closure-captures closure) b)))
+              (if (not (rvm-rt-cell? cell))
+                  (rvm-rt-fail "rvm: capture index out of range")
+                  (begin (rvm-rt-reg-set a cell) #t)))))))
+
+(define (rvm-rt-op-equal a b c scalar)
+  (if (or (>= a 16) (>= b 16) (>= c 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (begin
+        (rvm-rt-reg-set a
+          (if scalar
+              (rvm-rt-scalar-equal (rvm-rt-reg-get b) (rvm-rt-reg-get c))
+              (equal? (rvm-rt-reg-get b) (rvm-rt-reg-get c))))
+        #t)))
+
+(define (rvm-rt-op-strcat a b c)
+  (if (or (>= a 16) (>= b 16) (>= c 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((left (rvm-rt-reg-get b))
+            (right (rvm-rt-reg-get c)))
+        (if (or (not (string? left)) (not (string? right)))
+            (rvm-rt-fail "rvm: strcat expects strings")
+            (begin
+              (rvm-rt-reg-set a (string-append left right))
+              #t)))))
+
+(define (rvm-rt-op-strlen a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (if (not (string? value))
+            (rvm-rt-fail "rvm: strlen expects a string")
+            (begin
+              (rvm-rt-reg-set a (string-byte-length value))
+              #t)))))
+
+(define (rvm-rt-op-strslice a b c take)
+  (if (or (>= a 16) (>= b 16) (>= c 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b))
+            (count (rvm-rt-reg-get c)))
+        (if (or (not (string? value)) (not (number? count)))
+            (rvm-rt-fail "rvm: invalid string slice arguments")
+            (let ((length (string-byte-length value)))
+              (if (or (< count 0) (> count length))
+                  (begin
+                    (rvm-rt-reg-set a
+                      (if take value ""))
+                    #t)
+                  (begin
+                    (rvm-rt-reg-set a
+                      (if take
+                          (string-byte-take value (floor count))
+                          (string-byte-drop value (floor count))))
+                    #t)))))))
+
+(define (rvm-rt-op-cons a b c)
+  (if (or (>= a 16) (>= b 16) (>= c 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (begin
+        (rvm-rt-reg-set a (cons (rvm-rt-reg-get b) (rvm-rt-reg-get c)))
+        #t)))
+
+(define (rvm-rt-op-car-cdr a b car?)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (cond
+          ((null? value) (begin (rvm-rt-reg-set a nil) #t))
+          ((not (pair? value))
+           (rvm-rt-fail "rvm: car/cdr expects a list"))
+          (car? (begin (rvm-rt-reg-set a (car value)) #t))
+          (else (begin (rvm-rt-reg-set a (cdr value)) #t))))))
+
+(define (rvm-rt-op-nullpair a b null?)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (rvm-rt-reg-set a
+          (if null? (null? value) (pair? value)))
+        #t)))
+
+(define (rvm-rt-list-length-safe value)
+  (cond
+    ((null? value) 0)
+    ((pair? value)
+     (let ((tail (rvm-rt-list-length-safe (cdr value))))
+       (if (< tail 0) -1 (+ 1 tail))))
+    (else -1)))
+
+(define (rvm-rt-op-length a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((length (rvm-rt-list-length-safe (rvm-rt-reg-get b))))
+        (if (< length 0)
+            (rvm-rt-fail "rvm: length expects a proper list")
+            (begin (rvm-rt-reg-set a length) #t)))))
+
+(define (rvm-rt-op-nth a b c)
+  (if (or (>= a 16) (>= b 16) (>= c 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((index (rvm-rt-reg-get b))
+            (list (rvm-rt-reg-get c)))
+        (if (or (not (number? index)) (< index 0) (< (floor index) index)
+                (< (rvm-rt-list-length-safe list) 0))
+            (rvm-rt-fail "rvm: nth expects a nonnegative integer and list")
+            (begin
+              (rvm-rt-reg-set a (rvm-rt-nth-safe list index))
+              #t)))))
+
+(define (rvm-rt-op-append a b c)
+  (if (or (>= a 16) (>= b 16) (>= c 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((left (rvm-rt-reg-get b))
+            (right (rvm-rt-reg-get c)))
+        (if (or (not (rvm-rt-proper-list? left))
+                (not (rvm-rt-proper-list? right)))
+            (rvm-rt-fail "rvm: append expects proper lists")
+            (begin (rvm-rt-reg-set a (append left right)) #t)))))
+
+(define (rvm-rt-op-reverse a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((list (rvm-rt-reg-get b)))
+        (if (not (rvm-rt-proper-list? list))
+            (rvm-rt-fail "rvm: reverse expects a proper list")
+            (begin (rvm-rt-reg-set a (reverse list)) #t)))))
+
+(define (rvm-rt-op-splitlines a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (if (not (string? value))
+            (rvm-rt-fail "rvm: splitlines expects a string")
+            (begin
+              (rvm-rt-reg-set a (string-split-lines value))
+              #t)))))
+
+(define (rvm-rt-op-tostring a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (begin
+        (rvm-rt-reg-set a (write-to-string (rvm-rt-reg-get b)))
+        #t)))
+
+(define (rvm-rt-op-gensym a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((prefix (rvm-rt-reg-get b)))
+        (if (and (not (null? prefix)) (not (string? prefix)))
+            (rvm-rt-fail "rvm: gensym prefix must be a string")
+            (begin
+              (rvm-rt-reg-set a
+                (if (string? prefix) (gensym prefix) (gensym "g")))
+              #t)))))
+
+(define (rvm-rt-op-raise a)
+  (if (>= a 16)
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get a)))
+        (rvm-rt-fail
+          (if (string? value) value (write-to-string value))))))
+
+(define (rvm-rt-op-location a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (begin (rvm-rt-reg-set a nil) #t)))
+
+(define (rvm-rt-op-typep a b kind)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (rvm-rt-reg-set a
+          (cond
+            ((= kind 0) (number? value))
+            ((= kind 1) (string? value))
+            (else (symbol? value))))
+        #t)))
+
+(define (rvm-rt-op-utf8len a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (if (not (string? value))
+            (rvm-rt-fail "rvm: utf8len expects a string")
+            (begin
+              (rvm-rt-reg-set a (string-utf8-length value))
+              #t)))))
+
+(define (rvm-rt-op-utf8slice a b c take)
+  (if (or (>= a 16) (>= b 16) (>= c 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b))
+            (count (rvm-rt-reg-get c)))
+        (if (or (not (string? value)) (not (number? count))
+                (< count 0) (< (floor count) count))
+            (rvm-rt-fail "rvm: invalid utf8 string slice arguments")
+            (begin
+              (rvm-rt-reg-set a
+                (if take
+                    (string-utf8-take value count)
+                    (string-utf8-drop value count)))
+              #t)))))
+
+(define (rvm-rt-op-listp a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (begin
+        (rvm-rt-reg-set a (rvm-rt-proper-list? (rvm-rt-reg-get b)))
+        #t)))
+
+(define (rvm-rt-op-boolp a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (begin
+        (rvm-rt-reg-set a (rvm-rt-bool? (rvm-rt-reg-get b)))
+        #t)))
+
+(define (rvm-rt-op-intp a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (rvm-rt-reg-set a
+          (and (number? value)
+               (= value (floor value))))
+        #t)))
+
+(define (rvm-rt-op-math kind a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (if (not (number? value))
+            (rvm-rt-fail "rvm: numeric math op expects a number")
+            (begin
+              (rvm-rt-reg-set a
+                (cond
+                  ((= kind 0) (floor value))
+                  ((= kind 1) (- 0 (floor (- 0 value))))
+                  ((= kind 2) (if (< value 0) (- 0 value) value))
+                  (else (sqrt value))))
+              #t)))))
+
+(define (rvm-rt-op-readfile a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((path (rvm-rt-reg-get b)))
+        (if (not (string? path))
+            (rvm-rt-fail "rvm: readfile expects a path string")
+            (let ((content (file-read path)))
+              (if (not (string? content))
+                  (rvm-rt-fail "rvm: could not read file")
+                  (begin (rvm-rt-reg-set a content) #t)))))))
+
+(define (rvm-rt-op-readall a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((source (rvm-rt-reg-get b)))
+        (if (not (string? source))
+            (rvm-rt-fail "rvm: readall expects a source string")
+            (let ((caught
+                    (catch-result 'rsfrg-eval-error
+                      (lambda ()
+                        (rsfrg-eval-call-named 'read-all (list source))))))
+              (if (nth 0 caught)
+                  (begin (rvm-rt-reg-set a (nth 1 caught)) #t)
+                  (rvm-rt-fail "rvm: readall failed")))))))
+
+(define (rvm-rt-op-mkvalues a)
+  (if (< rvm-rt-stack-count a)
+      (rvm-rt-fail "rvm: mkvalues stack underflow")
+      (if (= a 1)
+          (begin (rvm-rt-reg-set 0 (rvm-rt-stack-pop)) #t)
+          (let ((list (rvm-rt-pop-values a nil)))
+            (rvm-rt-reg-set 0 (rvm-rt-mvalues-new list))
+            #t))))
+
+(define (rvm-rt-pop-values count acc)
+  (if (<= count 0)
+      acc
+      (rvm-rt-pop-values (- count 1)
+        (cons (rvm-rt-stack-pop) acc))))
+
+(define (rvm-rt-op-valueslist a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((value (rvm-rt-reg-get b)))
+        (rvm-rt-reg-set a
+          (if (rvm-rt-mvalues? value) (nth 1 value) (list value)))
+        #t)))
+
+(define (rvm-rt-op-calllist a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((closure (rvm-rt-reg-get a))
+            (args (rvm-rt-reg-get b)))
+        (cond
+          ((not (rvm-rt-closure? closure))
+           (rvm-rt-fail "rvm: call-list expects a closure"))
+          ((not (rvm-rt-proper-list? args))
+           (rvm-rt-fail "rvm: call-list expects a proper argument list"))
+          (else
+            (let ((argc (rvm-rt-list-length-safe args))
+                  (target (rvm-rt-closure-target closure)))
+              (if (or (< argc 0) (> argc 16))
+                  (rvm-rt-fail "rvm: call-list argument count out of range")
+                  (if (>= target rvm-rt-word-count)
+                      (rvm-rt-fail "rvm: closure target out of range")
+                      (begin
+                        (rvm-rt-call-push rvm-rt-ip closure)
+                        (rvm-rt-call-tail-save)
+                        (rvm-rt-load-args args 0)
+                        (set! rvm-rt-argc argc)
+                        (set! rvm-rt-ip target)
+                        #t)))))))))
+
+(define (rvm-rt-load-args args index)
+  (if (null? args)
+      #t
+      (begin
+        (rvm-rt-reg-set index (car args))
+        (rvm-rt-load-args (cdr args) (+ index 1)))))
+
+(define (rvm-rt-op-catch)
+  (let ((handler (rvm-rt-fetch-target)))
+    (if (< handler 0)
+        #f
+        (if (< rvm-rt-stack-count 2)
+            (rvm-rt-fail "rvm: catch requires tag and thunk on stack")
+            (let ((closure (rvm-rt-stack-pop))
+                  (tag (rvm-rt-stack-pop)))
+              (if (not (rvm-rt-closure? closure))
+                  (rvm-rt-fail "rvm: catch expects a closure thunk")
+                  (let ((target (rvm-rt-closure-target closure)))
+                    (if (>= target rvm-rt-word-count)
+                        (rvm-rt-fail "rvm: closure target out of range")
+                        (begin
+                          (set! rvm-rt-catches
+                            (cons (list tag rvm-rt-regs handler
+                                        rvm-rt-stack-count
+                                        rvm-rt-frame-count rvm-rt-fp
+                                        rvm-rt-call-count rvm-rt-argc)
+                                  rvm-rt-catches))
+                          (set! rvm-rt-catch-count (+ rvm-rt-catch-count 1))
+                          (rvm-rt-call-push rvm-rt-ip closure)
+                          (set! rvm-rt-argc 0)
+                          (set! rvm-rt-ip target)
+                          #t)))))))))
+
+(define (rvm-rt-op-catchpop)
+  (if (<= rvm-rt-catch-count 0)
+      (rvm-rt-fail "rvm: catch-pop without active catch")
+      (begin
+        (set! rvm-rt-catches (cdr rvm-rt-catches))
+        (set! rvm-rt-catch-count (- rvm-rt-catch-count 1))
+        #t)))
+
+(define (rvm-rt-op-throw a b)
+  (if (or (>= a 16) (>= b 16))
+      (rvm-rt-fail "rvm: invalid register")
+      (let ((tag (rvm-rt-reg-get a))
+            (value (rvm-rt-reg-get b)))
+        (let ((match (rvm-rt-catch-match-index tag rvm-rt-catches 0)))
+          (if (< match 0)
+              (rvm-rt-fail "rvm: uncaught thrown condition")
+              (let ((record (rvm-rt-nth-safe rvm-rt-catches match)))
+                (set! rvm-rt-catches
+                  (rvm-rt-catch-take-index rvm-rt-catches match))
+                (set! rvm-rt-catch-count
+                  (rvm-rt-catch-count-after match))
+                (rvm-rt-call-drop-to (nth 6 record))
+                (rvm-rt-frames-drop-to (nth 4 record))
+                (set! rvm-rt-fp (nth 5 record))
+                (rvm-rt-drop-stack-to (nth 3 record))
+                (set! rvm-rt-regs (nth 1 record))
+                (set! rvm-rt-argc (nth 7 record))
+                (rvm-rt-reg-set 0 value)
+                (set! rvm-rt-ip (nth 2 record))
+                #t))))))
+
+(define (rvm-rt-op-getargc a)
+  (if (>= a 16)
+      (rvm-rt-fail "rvm: invalid register")
+      (begin (rvm-rt-reg-set a rvm-rt-argc) #t)))
+
+(define (rvm-rt-op-restlist a b)
+  (if (>= a 16)
+      (rvm-rt-fail "rvm: invalid register")
+      (begin
+        (rvm-rt-reg-set a (rvm-rt-build-rest-list b rvm-rt-argc))
+        #t)))
+
+(define (rvm-rt-op-hostcall a b c)
+  (let ((index (+ (* b 256) c)))
+    (if (> a 16)
+        (rvm-rt-fail "rvm: hostcall argument count out of range")
+        (if (>= index rvm-rt-const-count)
+            (rvm-rt-fail "rvm: hostcall name index out of range")
+            (let ((name (rvm-rt-const-at index)))
+              (if (not (or (symbol? name) (string? name)))
+                  (rvm-rt-fail "rvm: invalid hostcall name constant")
+                  (let ((result
+                          (rvm-rt-host-call name
+                            (rvm-rt-host-args a))))
+                    (if rvm-rt-error
+                        #f
+                        (begin (rvm-rt-reg-set 0 result) #t)))))))))
+
+(define (rvm-rt-run-loop)
+  (if rvm-rt-halted
+      #t
+      (if rvm-rt-error
+          #f
+          (if (rvm-rt-step)
+              (rvm-rt-run-loop)
+              #f))))
+
+(define (rvm-rt-format-error)
+  rvm-rt-error-message)
+
+; ------------------------------------------------------------------ public
+
+(define (rvm-rt-reset-run)
+  (set! rvm-rt-regs (rvm-rt-repeat-nil 16 nil))
+  (set! rvm-rt-stack nil)
+  (set! rvm-rt-stack-count 0)
+  (set! rvm-rt-calls nil)
+  (set! rvm-rt-call-count 0)
+  (set! rvm-rt-frames nil)
+  (set! rvm-rt-frame-count 0)
+  (set! rvm-rt-catches nil)
+  (set! rvm-rt-catch-count 0)
+  (set! rvm-rt-fp 0)
+  (set! rvm-rt-argc 0)
+  (set! rvm-rt-halted #f)
+  (set! rvm-rt-error #f)
+  (set! rvm-rt-error-message "")
+  (set! rvm-rt-output nil)
+  (set! rvm-rt-steps 0)
+  #t)
+
+(define (rvm-world-start bytecode)
+  (if rvm-rt-active
+      (begin
+        (set! rvm-rt-active #f)
+        #t)
+      #t)
+  (if (not (rvm-rt-load-program bytecode #t))
+      (throw 'rsfrg-eval-error (rvm-rt-format-error))
+      (begin
+        (rvm-rt-run-loop)
+        (if rvm-rt-error
+            (throw 'rsfrg-eval-error (rvm-rt-format-error))
+            (begin
+              (set! rvm-rt-active #t)
+              #t)))))
+
+(define (rvm-world-call-impl name args)
+  (if (not rvm-rt-active)
+      (throw 'rsfrg-eval-error "rvm-world-call: no active world")
+      (let ((target (rvm-rt-find-label name)))
+        (if (or (null? target) (>= target rvm-rt-word-count))
+            (throw 'rsfrg-eval-error "rvm-world-call: unknown label")
+            (if (not (and (= rvm-rt-stack-count 0)
+                          (= rvm-rt-frame-count 0)
+                          (= rvm-rt-call-count 0)
+                          (= rvm-rt-catch-count 0)))
+                (throw 'rsfrg-eval-error "rvm-world-call: VM state is not idle")
+                (let ((argc (rvm-rt-list-length-safe args)))
+                  (if (or (< argc 0) (> argc 16))
+                      (throw 'rsfrg-eval-error
+                        "rvm-world-call invalid argument list")
+                      (begin
+                        (rvm-rt-reset-run)
+                        (rvm-rt-load-args args 0)
+                        (set! rvm-rt-argc argc)
+                        (set! rvm-rt-ip target)
+                        (rvm-rt-call-push rvm-rt-sentinel nil)
+                        (rvm-rt-run-loop)
+                        (if rvm-rt-error
+                            (throw 'rsfrg-eval-error (rvm-rt-format-error))
+                            (rvm-rt-reg-get 0))))))))))
+
+(define (rvm-world-active?)
+  rvm-rt-active)
+
+(define (rvm-world-has-label? name)
+  (if (not rvm-rt-active)
+      #f
+      (not (null? (rvm-rt-find-label name)))))
+
+(define (rvm-world-stop)
+  (set! rvm-rt-active #f)
+  (set! rvm-rt-word-tree nil)
+  (set! rvm-rt-word-count 0)
+  (set! rvm-rt-const-tree nil)
+  (set! rvm-rt-const-count 0)
+  (set! rvm-rt-labels nil)
+  #t)
+
+(define (rvm-version)
+  13)
+
+(define (rvm-rt-run-result bytecode print-stdout)
+  (if (not (rvm-rt-load-program bytecode print-stdout))
+      (throw 'rsfrg-eval-error (rvm-rt-format-error))
+      (begin
+        (rvm-rt-run-loop)
+        (if rvm-rt-error
+            (throw 'rsfrg-eval-error (rvm-rt-format-error))
+            (reverse rvm-rt-output)))))
+
+(define (rvm-run bytecode)
+  (rvm-rt-run-result bytecode #t))
+
+(define (rvm-run-silent bytecode)
+  (rvm-rt-run-result bytecode #f))

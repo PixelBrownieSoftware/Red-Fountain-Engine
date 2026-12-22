@@ -1,0 +1,52 @@
+; Variadic host-binding shims evaluated at native runtime startup.
+;
+; The native runtime core functions are fixed-arity compiled REAL; these
+; evaluator-level wrappers expose the optional arguments of the C-compatible
+; host bindings and the variadic rvm-world-call entry point.
+
+(define (native-shim-boolean? value)
+  (if (eq? value #t) #t (if (eq? value #f) #t #f)))
+
+(define (draw-rect x y width height red green blue alpha &rest rest)
+  (draw-rect-impl x y width height red green blue alpha
+    (if (null? rest) #t (car rest))))
+
+(define (draw-line x1 y1 x2 y2 red green blue alpha &rest rest)
+  (draw-line-impl x1 y1 x2 y2 red green blue alpha
+    (if (null? rest) 1 (car rest))))
+
+(define (draw-texture texture x y width height &rest rest)
+  (let ((rotation (if (and (pair? rest)) (nth 0 rest) 0))
+        (scale-x (if (and (pair? rest) (pair? (cdr rest))) (nth 1 rest) 1))
+        (scale-y (if (and (pair? rest) (pair? (cdr rest))
+                          (pair? (cdr (cdr rest))))
+                      (nth 2 rest) 1)))
+    (draw-texture-impl texture x y width height rotation scale-x scale-y)))
+
+(define (draw-texture-region texture sx sy sw sh x y width height &rest rest)
+  (cond
+    ((null? rest)
+     (draw-texture-region-impl texture sx sy sw sh x y width height
+                               #f #f 0))
+    ((native-shim-boolean? (car rest))
+     (let ((flip-x (car rest))
+           (flip-y (if (pair? (cdr rest)) (nth 1 rest) #f))
+           (rotation (if (and (pair? (cdr rest))
+                              (pair? (cdr (cdr rest))))
+                         (nth 2 rest) 0)))
+       (draw-texture-region-impl texture sx sy sw sh x y width height
+                                 flip-x flip-y rotation)))
+    (else
+      (draw-texture-region-impl texture sx sy sw sh x y width height
+                                #f #f (car rest)))))
+
+(define (measure-text text &rest rest)
+  (measure-text-impl text (if (null? rest) 1 (car rest))))
+
+(define renderer-draw-rect draw-rect)
+(define renderer-draw-line draw-line)
+(define renderer-draw-texture draw-texture)
+(define renderer-draw-texture-region draw-texture-region)
+
+(define (rvm-world-call name &rest args)
+  (rvm-world-call-impl name args))

@@ -13,6 +13,9 @@
 (load-file "compiler/redstoneforge/load.real")
 (load-file "compiler/redstoneforge/expand.real")
 (load-file "compiler/redstoneforge/eval.real")
+(load-file "compiler/redstoneforge/rvm_runtime.real")
+
+(set! rsfrg-eval-include-dispatch-bindings #t)
 
 (define runtime-native-project
   (let ((argv (args)))
@@ -64,6 +67,23 @@
         (and (>= length 14)
              (equal? (string-byte-drop path (- length 14)) "/manifest.real")))))
 
+(define (runtime-native-env-set? name)
+  (let ((value (getenv name)))
+    (and (string? value) (> (string-byte-length value) 0))))
+
+(define (runtime-native-compiled-launch-requested? manifest)
+  (if (not (and (runtime-native-manifest-file? manifest)
+                (not (null? (rsfrg-eval-lookup-cell nil 'engine-compiled-launch)))))
+      #f
+      (if (or (runtime-native-env-set? "REDEN_ENGINE_WORLD_ARTIFACT")
+              (equal? (getenv "REDEN_BUILD_ENGINE_WORLD") "1")
+              (equal? (getenv "REDEN_FORCE_PROJECT_COMPILE") "1"))
+          #t
+          (let ((fresh
+                  (rsfrg-eval-call-result 'ec-project-cache-fresh?
+                    (list manifest))))
+            (and (nth 0 fresh) (nth 1 fresh))))))
+
 (define (runtime-native-manifest-info path)
   (let ((manifest (runtime-native-manifest-path path)))
     (if (runtime-native-manifest-file? manifest)
@@ -105,16 +125,31 @@
     (if (nh-active)
         (native-host-call nh-op-watch-file manifest)
         #t)
-    (let ((result
-            (if (runtime-native-manifest-file? manifest)
-                (rsfrg-eval-project-result manifest)
-                (rsfrg-eval-file-result manifest))))
-      (if (nth 0 result)
+    (let ((compiled
+            (if (runtime-native-compiled-launch-requested? manifest)
+                (let ((saved-limit rsfrg-eval-call-depth-limit)
+                      (saved-gc rsfrg-eval-gc-safe-points))
+                  (set! rsfrg-eval-call-depth-limit 8192)
+                  (set! rsfrg-eval-gc-safe-points #t)
+                  (let ((result
+                          (rsfrg-eval-call-result 'engine-compiled-launch
+                            (list manifest))))
+                    (set! rsfrg-eval-call-depth-limit saved-limit)
+                    (set! rsfrg-eval-gc-safe-points saved-gc)
+                    (and (nth 0 result) (nth 1 result))))
+                #f)))
+      (if compiled
           #t
-          (begin
-            (print "RUNTIME-NATIVE-LAUNCH-ERR")
-            (print (nth 1 result))
-            #f)))))
+          (let ((result
+                  (if (runtime-native-manifest-file? manifest)
+                      (rsfrg-eval-project-result manifest)
+                      (rsfrg-eval-file-result manifest))))
+            (if (nth 0 result)
+                #t
+                (begin
+                  (print "RUNTIME-NATIVE-LAUNCH-ERR")
+                  (print (nth 1 result))
+                  #f)))))))
 
 (define (engine-run-project-test manifest test-path)
   (rsfrg-eval-run-project-test-result manifest test-path))
@@ -474,20 +509,16 @@
       (nh-bool (native-host-call nh-op-draw-clear red green blue alpha))
       #f))
 (define (renderer-clear red green blue alpha) (draw-clear red green blue alpha))
-(define (draw-rect x y width height red green blue alpha filled)
+(define (draw-rect-impl x y width height red green blue alpha filled)
   (if (nh-active)
       (nh-bool (native-host-call nh-op-draw-rect
                   x y width height red green blue alpha filled))
       #f))
-(define (renderer-draw-rect x y width height red green blue alpha filled)
-  (draw-rect x y width height red green blue alpha filled))
-(define (draw-line x1 y1 x2 y2 red green blue alpha thickness)
+(define (draw-line-impl x1 y1 x2 y2 red green blue alpha thickness)
   (if (nh-active)
       (nh-bool (native-host-call nh-op-draw-line
                   x1 y1 x2 y2 red green blue alpha thickness))
       #f))
-(define (renderer-draw-line x1 y1 x2 y2 red green blue alpha thickness)
-  (draw-line x1 y1 x2 y2 red green blue alpha thickness))
 (define (draw-text text x y red green blue alpha scale)
   (if (nh-active)
       (nh-bool (native-host-call nh-op-draw-text
@@ -512,7 +543,7 @@
   (if (nh-active)
       (nh-bool (native-host-call nh-op-draw-pop-transform))
       #f))
-(define (measure-text text scale)
+(define (measure-text-impl text scale)
   (if (nh-active)
       (list (native-host-call-double nh-op-measure-width text scale)
             (native-host-call-double nh-op-measure-height text scale))
@@ -547,20 +578,16 @@
   (if (nh-active) (native-host-call nh-op-free-texture texture) nil)
   nil)
 (define (renderer-free-texture texture) (display-free-texture texture))
-(define (draw-texture texture x y width height)
+(define (draw-texture-impl texture x y width height rotation scale-x scale-y)
   (if (nh-active)
       (nh-bool (native-host-call nh-op-draw-texture
-                  texture x y width height 0 1 1))
+                  texture x y width height rotation scale-x scale-y))
       #f))
-(define (renderer-draw-texture texture x y width height)
-  (draw-texture texture x y width height))
-(define (draw-texture-region texture sx sy sw sh x y width height)
+(define (draw-texture-region-impl texture sx sy sw sh x y width height flip-x flip-y rotation)
   (if (nh-active)
       (nh-bool (native-host-call nh-op-draw-texture-region
-                  texture sx sy sw sh x y width height #f #f 0))
+                  texture sx sy sw sh x y width height flip-x flip-y rotation))
       #f))
-(define (renderer-draw-texture-region texture sx sy sw sh x y width height)
-  (draw-texture-region texture sx sy sw sh x y width height))
 (define (display-gradient-atlas)
   (if (nh-active)
       (let ((handle (native-host-call nh-op-gradient-atlas)))
@@ -613,11 +640,6 @@
       (native-host-call-string nh-op-vessel-directory)
       nil))
 
-; Compiled-world runtime hooks are absent in this interpreted headless seed.
-(define (rvm-world-active?) #f)
-(define (rvm-world-has-label? name) #f)
-(define (rvm-world-stop) #t)
-
 ; ------------------------------------------------------------------- launch
 
 (define (runtime-native-config-entry entries key)
@@ -652,6 +674,14 @@
               (exit 1))
             #t))
       #t)
+  (let ((shims
+          (rsfrg-eval-file-result "arbiter/real/runtime_native_shims.real")))
+    (if (not (nth 0 shims))
+        (begin
+          (print "RUNTIME-NATIVE-SHIM-ERR")
+          (print (nth 1 shims))
+          (exit 1))
+        #t))
   (let ((loaded (rsfrg-eval-file-result "arbiter/real/runtime.real")))
     (if (not (nth 0 loaded))
         (begin
@@ -678,7 +708,13 @@
                               (exit 1))
                             #t))
                       (let ((updated
-                              (rsfrg-eval-call-result 'engine-update nil)))
+                              (if (and (rvm-world-active?)
+                                       (rvm-world-has-label? 'engine-update))
+                                  (rsfrg-eval-call-result
+                                    'engine-compiled-hook
+                                    (list 'engine-update nil))
+                                  (rsfrg-eval-call-result
+                                    'engine-update nil))))
                         (if (not (nth 0 updated))
                             (begin
                               (print "RUNTIME-NATIVE-UPDATE-ERR")

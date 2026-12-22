@@ -163,4 +163,39 @@ if grep -q 'REAL engine-render failed' "$dir/char.log"; then
     echo "native runtime test: character editor render hook failed" >&2
     exit 1
 fi
+# Compiled RVM project/engine-world hooks on the native runtime: compile a
+# small manifest project through the native evaluator and run its bytecode
+# engine-update/engine-render labels in the native VM.
+mkdir -p "$dir/compiled-world" "$dir/compiled-cache"
+cat >"$dir/compiled-world/manifest.real" <<'MANIFEST'
+(project
+  (id "native-compiled-engine")
+  (title "Native Compiled Engine")
+  (version "0.1.0")
+  (entry "main.real")
+  (files ("main.real"))
+  (save (schema 1)))
+MANIFEST
+cat >"$dir/compiled-world/main.real" <<'PROJ'
+(define (engine-update)
+  (print "COMPILED-ENGINE-UPDATE"))
+(define (engine-render)
+  (print "COMPILED-ENGINE-RENDER")
+  (request-quit))
+PROJ
+set +e
+REDEN_FORCE_PROJECT_COMPILE=1 REDEN_CACHE_DIR="$dir/compiled-cache" \
+    timeout 60 "$game" --native-runtime --project "$dir/compiled-world" \
+    >"$dir/compiled.log" 2>"$dir/compiled.err"
+status=$?
+set -e
+if [ "$status" -ne 0 ]; then
+    echo "native runtime test: compiled engine exit $status" >&2
+    sed -n '1,120p' "$dir/compiled.log" >&2 || true
+    sed -n '1,120p' "$dir/compiled.err" >&2 || true
+    exit 1
+fi
+grep -q 'Running native REAL runtime host loop' "$dir/compiled.log"
+grep -q 'Running compiled project' "$dir/compiled.log"
+grep -q '^"COMPILED-ENGINE-RENDER"$' "$dir/compiled.log"
 echo "Native REAL runtime SDL probe passed"

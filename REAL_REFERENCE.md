@@ -32,10 +32,12 @@ its libraries; uploading this document does not provide the runtime.
   the program, invokes `update` once per tick, then exits. Headless mode has no
   renderer; avoid drawing functions there. Use focused REAL headless checks
   and engine smoke tests.
-- `./build/linux-debug/game --native-runtime path/to/project.real` runs an
-  interactive project on the compiled native REAL runtime with the C platform/
-  render/input host bridge (no C interpreter evaluation). It is opt-in while
-  full binding/RVM parity and default promotion are in progress.
+- `./build/linux-debug/game path/to/project.real` runs an interactive project
+  on the default compiled native REAL runtime with the C platform/render/input
+  host bridge (no C interpreter evaluation); `--native-runtime` forces that
+  path explicitly. `--real-host-loop`/`--real-runtime` opt into the C-hosted
+  REAL loop/evaluator oracle, and `--c-host-loop`/`--legacy-host-loop` opt
+  into the legacy C loop/bootstrap.
 - Start external worlds with `--project /path/to/world` (a folder containing
   `manifest.real`) or through the launcher after choosing a Worlds folder with
   F3/click (opens the Load Worlds Folder browser tab; persisted per user;
@@ -729,18 +731,20 @@ Load only what a project uses:
   `engine-start`) and `(runtime-bootstrap-update)`. The C host runs it with
   `--real-runtime`. `arbiter/real/runtime_host.real` defines the REAL-owned
   interactive host loop `(runtime-host-loop)` and reload/bootstrap/update
-  policy; desktop interactive runs use it by default (`--real-host-loop`
-  forces it; `--c-host-loop`/`--legacy-host-loop` keeps the C loop) and expose
-  thin host driver builtins:
+  policy; desktop interactive runs now default to the native REAL runtime,
+  while `--real-host-loop`/`--real-runtime` select the C-hosted evaluator loop
+  and `--c-host-loop`/`--legacy-host-loop` keep the legacy C loop. These paths
+  expose thin host driver builtins:
   `(host-platform-name)`, `(host-running?)`, `(host-poll-events)`,
   `(host-wait-events timeout-ms)`, `(host-render-frame-begin)`,
   `(host-render-modules)`, `(host-render-frame-end)`,
   `(host-poll-file-changes)` and `(host-process-pending-launch)`. The
   `RuntimeHostLoopSdlTest` probe runs the loop through the SDL dummy backend,
-  verifies default host-loop selection and the legacy C-loop fallback, and
-  verifies live project reload plus quit for both interpreted and compiled
-  projects; compiled engine worlds with `engine-update`/`engine-render` labels
-  are dispatched through `engine-compiled-hook` from the REAL loop.
+  verifies default native selection, explicit `--real-host-loop`, and the
+  legacy C-loop fallback, and verifies live project reload plus quit for both
+  interpreted and compiled projects; compiled engine worlds with
+  `engine-update`/`engine-render` labels are dispatched through
+  `engine-compiled-hook` from the REAL loop.
   `CompiledProjectParityTest` compares interpreted and compiled RVM
   headless output for the same project, and `RealBuildProjectTest` checks
   compiled hook and input-event dispatch through the engine bridge.
@@ -750,10 +754,10 @@ Load only what a project uses:
   REAL evaluator without the C interpreter. Its headless host shims include
   file/directory/config services and world/project manifest discovery, so
   launcher/world-workbench discovery, F1 command state and passive-data
-  discovery work on the native seed. `--native-runtime` loads the same image
-  in-process through the thin C platform host (`anima/src/native_runtime_host.c`)
-  and runs the REAL-owned `runtime-host-loop` with real window/render/input
-  bindings: `display-size`, `display-available?`, `display-mouse-pos`,
+  discovery work on the native seed. The default interactive path loads the
+  same image in-process through the thin C platform host
+  (`anima/src/native_runtime_host.c`) and runs the REAL-owned
+  `runtime-host-loop` with real window/render/input bindings: `display-size`, `display-available?`, `display-mouse-pos`,
   `display-set-size`, `display-set-cursor`, `draw-clear`, `draw-rect`,
   `draw-line`, `draw-text`, `draw-push-clip`/`draw-pop-clip`,
   `draw-push-transform`/`draw-pop-transform`, `measure-text`, texture
@@ -765,10 +769,13 @@ Load only what a project uses:
   `vessel-directory`) is backed by the shared C vessel container. Host values
   cross the native ABI as raw numbers, string data pointers and event
   snapshots; runtime behavior and UI policy stay in REAL.
-  Compiled RVM worlds and the remaining optional-argument/C-binding parity
-  remain future work before promoting this path to the default or archiving
-  the C interpreter. The native
-  evaluator now also implements isolated `engine-run-project-test` execution,
+  Compiled RVM project/engine-world bytecode runs through
+  `compiler/redstoneforge/rvm_runtime.real`; variadic host wrappers including
+  optional `draw-rect`/`draw-line`/`draw-texture`/`draw-texture-region`/
+  `measure-text` arguments and `rvm-world-call` are loaded from
+  `arbiter/real/runtime_native_shims.real`. The C interpreter remains in tree
+  behind explicit opt-in flags as the differential oracle/headless/CLI path.
+  The native evaluator now also implements isolated `engine-run-project-test` execution,
   source form/span helpers for error diagnostics, and F1 source-viewer line
   reads, plus top-level procedural macros (`defmacro`/`define-macro`) with
   `&rest`/`&optional`/destructuring parameters, `macroexpand`, `eval`, nested

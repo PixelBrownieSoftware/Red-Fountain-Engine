@@ -1244,23 +1244,27 @@
   (or (rxc-macro-definition? form) (rxc-syntax-definition? form)
       (rxc-host-definition? form)))
 
-(define (rxc-expand-program-forms forms macros)
+(define (rxc-expand-program-forms-loop forms macros acc)
   (if (null? forms)
-      nil
+      (reverse acc)
       (let ((form (car forms)))
         (if (rxc-source-form? form)
             (let ((inner (rxc-source-inner form)))
               (if (rxc-program-definition-form? inner)
-                  (rxc-expand-program-forms (cdr forms) macros)
-                  (cons (list 'rxc-source
-                              (rxc-source-path form)
-                              (nth 2 form) (nth 3 form)
-                              (rxc-expand-form inner macros 0 nil))
-                        (rxc-expand-program-forms (cdr forms) macros))))
+                  (rxc-expand-program-forms-loop (cdr forms) macros acc)
+                  (rxc-expand-program-forms-loop (cdr forms) macros
+                    (cons (list 'rxc-source
+                                (rxc-source-path form)
+                                (nth 2 form) (nth 3 form)
+                                (rxc-expand-form inner macros 0 nil))
+                          acc))))
             (if (rxc-program-definition-form? form)
-                (rxc-expand-program-forms (cdr forms) macros)
-                (cons (rxc-expand-form form macros 0 nil)
-                      (rxc-expand-program-forms (cdr forms) macros)))))))
+                (rxc-expand-program-forms-loop (cdr forms) macros acc)
+                (rxc-expand-program-forms-loop (cdr forms) macros
+                  (cons (rxc-expand-form form macros 0 nil) acc)))))))
+
+(define (rxc-expand-program-forms forms macros)
+  (rxc-expand-program-forms-loop forms macros nil))
 
 (define (rxc-host-definition-valid? form)
   (and (pair? form) (equal? (car form) 'declare-host)

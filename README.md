@@ -101,20 +101,28 @@ the RISC-V backend will be a separate compiler backend target later.
 ./build/linux-debug/game --headless --seed 42 --ticks 10 examples/game/main.real
 ```
 
-`--real-runtime` selects the REAL-owned bootstrap entry
-(`arbiter/real/runtime.real`) through the C host for parity testing. On
-desktop interactive builds the REAL-owned bootstrap and host loop are the
-default: the event loop, redraw/update dispatch, file-watch handling,
-bootstrap reloads and project reloads live in REAL
-(`arbiter/real/runtime_host.real`) while C supplies only thin `host-*`
-platform/render/file-watch/frame primitives. `--real-host-loop` forces this
-path explicitly, and `--c-host-loop` / `--legacy-host-loop` retains the old
-C-driven loop with the `red_fountain_pull.real` bootstrap for compatibility
-and differential checks. `--native-runtime` loads the compiled native REAL
-runtime in-process with a thin C platform/render/input/file-watch host bridge
-(no C interpreter) and runs the REAL-owned interactive host loop with real
-window drawing, input events and live project reload. Headless runs still use
-the C-driven `red_fountain_pull.real` bootstrap by default. On Linux x86-64
+On Linux x86-64 desktop interactive builds the **native REAL runtime** is now
+the default: `--native-runtime` (implied when no mode flag is given) loads the
+compiled native REAL runtime in-process with a thin C platform/render/input/
+file-watch host bridge (no C Lisp environment), runs the REAL-owned bootstrap
+and interactive host loop, supports window drawing, palette textures, vessel
+saves, optional host arguments, compiled RVM project/engine-world hooks and
+live reload. The compiled bytecode VM is implemented in REAL
+(`compiler/redstoneforge/rvm_runtime.real`), and variadic/optional host
+bindings live in `arbiter/real/runtime_native_shims.real`. Manifest projects
+compile through the native evaluator when requested (`REDEN_FORCE_PROJECT_COMPILE=1`,
+`REDEN_BUILD_ENGINE_WORLD=1`, cached artifacts or `REDEN_ENGINE_WORLD_ARTIFACT`).
+
+The C interpreter is now an explicit opt-in compatibility/oracle path:
+`--real-runtime` / `--real-host-loop` select the C-hosted REAL bootstrap and
+`arbiter/real/runtime_host.real` loop, while `--c-host-loop` /
+`--legacy-host-loop` retain the old C-driven loop with
+`red_fountain_pull.real`. Headless `--headless`, CLI/`--arc` and C-oracle
+parity tests still use the C interpreter. The C interpreter source remains in
+tree rather than a separate archive folder because the differential oracle,
+headless compiler bootstrap and CLI paths still need it; interactive use is
+gated behind those opt-in flags. Headless runs still use the C-driven
+`red_fountain_pull.real` bootstrap by default. On Linux x86-64
 builds CMake also builds `bin/real-runtime-native`, a freestanding x86-64 ELF
 that loads `arbiter/real/runtime.real` via the pure-REAL evaluator and runs the
 same headless bootstrap without the C interpreter. The native runtime includes
@@ -125,9 +133,10 @@ viewer line reads, so the launcher/world workbench can run headlessly. The
 parity tests compare the legacy C path, `--real-runtime`, and the native seed
 on the same REAL bootstrap and launcher fixtures, including passing and failing
 world tests with structured error node/span diagnostics. `NativeRuntimeSdlTest`
-runs the `--native-runtime` windowed probe through the SDL dummy backend and
-checks native render/input host calls, palette textures, manifest vessel saves,
-the character-editor render surface and live reload.
+runs the default/native windowed probe through the SDL dummy backend and checks
+native render/input host calls, palette textures, manifest vessel saves, the
+character-editor render surface, compiled project/engine-world hooks and live
+reload.
 
 F1 opens the global command overlay in the launcher and any project. Escape
 closes the overlay; Escape with it closed quits. The overlay includes an
@@ -272,15 +281,25 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   launch processing; `--real-host-loop` selects it with thin C `host-*`
   driver primitives.
 - `arbiter/real/runtime_native.real` — REAL native runtime seed: loads
-  `compiler/redstoneforge/eval.real`, evaluates `arbiter/real/runtime.real`
-  through the REAL evaluator, calls `runtime-bootstrap`, and runs one
-  `engine-update` tick in standalone headless mode. In host mode (when the C
-  platform host loads the image in-process for `--native-runtime`) it runs the
-  REAL-owned `runtime-host-loop` instead and exposes window/input/render/
+  `compiler/redstoneforge/eval.real` and `rvm_runtime.real`, evaluates
+  `arbiter/real/runtime.real` through the REAL evaluator, calls
+  `runtime-bootstrap`, and runs one `engine-update` tick in standalone headless
+  mode. In host mode (when the C platform host loads the image in-process for
+  the default interactive `--native-runtime` path) it runs the REAL-owned
+  `runtime-host-loop` instead and exposes window/input/render/palette/vessel/
   file-watch host shims through the `native-host-*` Red Stone Forge bridge
-  primitives. It implements REAL world/project manifest discovery
+  primitives; manifest projects can launch compiled RVM bytecode through the
+  REAL VM. Variadic/optional wrappers are evaluated from
+  `arbiter/real/runtime_native_shims.real` at startup.
+- `compiler/redstoneforge/rvm_runtime.real` — REAL-owned RVM bytecode world
+  runner (`rvm-world-start/call/active?/has-label?/stop`, `rvm-run`) used by
+  the native runtime; hostcalls dispatch into loaded REAL host bindings.
+- `arbiter/real/runtime_native_shims.real` — evaluator-loaded variadic/optional
+  wrappers for native host bindings (`draw-rect`, `draw-line`, `draw-texture`,
+  `draw-texture-region`, `measure-text`, `rvm-world-call`). `runtime_native.real`
+  also implements REAL world/project manifest discovery
   (`engine-world-project-entries`, `engine-world-project-entries-in`) plus
-  platform/engine host shims; Red Stone Forge's native runtime also provides
+  platform/engine host shims; Red Stone Forge's native runtime provides
   `getenv`, `dir-list`, `file-directory?`, `file-delete` and `mkdir` syscalls
   for this path. Built as `bin/real-runtime-native` on Linux x86-64 builds;
   this is the launch path that avoids the C interpreter.
@@ -578,12 +597,15 @@ Example VM assembly lives in `examples/asm/`; see
 compiler behavior, and current limitations. Manifest projects launched by the
 engine prefer a cached full compiled engine-bootstrap world (bootstrap,
 engine libraries, events and project compiled together), then a project-only
-compiled world, then the C interpreter fallback. Set
-`REDEN_BUILD_ENGINE_WORLD=1` once to build/refresh the source-stamped cache
-under the platform cache directory (`REDEN_CACHE_DIR` overrides it); the cache
-key includes compiler/engine/project source mtimes and sizes. Single-file
-engine projects still run through the C interpreter, and engine/API coverage
-is still growing.
+compiled world, then the source interpreter fallback. The native runtime runs
+compiled RVM bytecode through its REAL-owned VM
+(`compiler/redstoneforge/rvm_runtime.real`) and can compile manifest projects
+through the native evaluator when requested. Set `REDEN_BUILD_ENGINE_WORLD=1`
+once to build/refresh the source-stamped cache under the platform cache
+directory (`REDEN_CACHE_DIR` overrides it); the cache key includes
+compiler/engine/project source mtimes and sizes. Single-file engine projects
+still run through the source evaluator, and engine/API coverage is still
+growing.
 
 ## Worlds and manifests
 
