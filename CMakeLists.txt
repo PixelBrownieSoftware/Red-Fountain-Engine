@@ -251,7 +251,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
                 "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_native.real"
                 "${REAL_RUNTIME_NATIVE_BIN}"
         COMMAND chmod +x "${REAL_RUNTIME_NATIVE_BIN}"
-        DEPENDS "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_native.real"
+        DEPENDS "${REDSTONE_BIN}"
+                "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_native.real"
                 "${CMAKE_SOURCE_DIR}/arbiter/real/runtime.real"
                 "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_host.real"
                 "${CMAKE_SOURCE_DIR}/compiler/redstoneforge/eval.real"
@@ -262,11 +263,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Building REAL native runtime seed (${REAL_RUNTIME_NATIVE_BIN})"
         VERBATIM)
-    if(REDEN_PLATFORM_BACKEND STREQUAL "HEADLESS")
-        add_custom_target(real-runtime-native ALL DEPENDS "${REAL_RUNTIME_NATIVE_BIN}")
-    else()
-        add_custom_target(real-runtime-native DEPENDS "${REAL_RUNTIME_NATIVE_BIN}")
-    endif()
+    add_custom_target(real-runtime-native ALL DEPENDS "${REAL_RUNTIME_NATIVE_BIN}")
     add_dependencies(real-runtime-native redstone)
     add_custom_target(redstone-test
         COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_cli_test.sh" "${REDSTONE_BIN}"
@@ -495,5 +492,15 @@ if(TARGET SDL3::SDL3)
         set_tests_properties(RuntimeHostLoopSdlTest PROPERTIES
             ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90)
+    endif()
+    if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN AND
+       CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
+        add_test(NAME NativeRuntimeSdlTest
+            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/native_runtime_sdl_test.sh"
+                    "$<TARGET_FILE:game>")
+        set_tests_properties(NativeRuntimeSdlTest PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
     endif()
 endif()

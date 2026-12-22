@@ -70,9 +70,19 @@
       (`engine-update`/`engine-render`/`engine-reload-project`) through
       `engine-compiled-hook`; SDL dummy tests cover default selection, legacy
       fallback, interpreted/compiled reload and quit.
-- [ ] Remaining before gating/archiving the C interpreter: windowed native
-      runtime backend (the default host loop still runs REAL through the
-      C-hosted evaluator), then gate/archive the C interpreter as legacy.
+- [x] Windowed native runtime backend: `anima/src/native_runtime_host.c` maps
+      the Red Stone Forge native runtime image in-process, supplies thin
+      SDL/platform renderer/input/file-watch host primitives through a single
+      host-call ABI, and runs `arbiter/real/runtime_native.real` in host mode
+      on the REAL-owned `runtime-host-loop`. Added `--native-runtime`,
+      native host shims for drawing/texture/input/clipboard/window loop, and
+      `NativeRuntimeSdlTest` (SDL dummy probe, live reload, no C interpreter
+      bootstrap). Verified launcher/image-render projects run on this path.
+- [ ] Remaining before promoting `--native-runtime` to the desktop default and
+      gating/archiving the C interpreter: native-runtime parity for the full
+      C binding surface used by all projects (palette textures, vessel/save
+      and compiled RVM worlds), default-path promotion, then gate/archive the
+      C interpreter as legacy.
 
 ## Testing policy: REAL tests first, C as matchup
 

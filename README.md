@@ -110,18 +110,23 @@ bootstrap reloads and project reloads live in REAL
 platform/render/file-watch/frame primitives. `--real-host-loop` forces this
 path explicitly, and `--c-host-loop` / `--legacy-host-loop` retains the old
 C-driven loop with the `red_fountain_pull.real` bootstrap for compatibility
-and differential checks. Headless runs still use the C-driven
-`red_fountain_pull.real` bootstrap by default. On Linux `linux-headless-release` also
-builds `build/linux-headless-release/bin/real-runtime-native`, a freestanding
-x86-64 ELF that loads `arbiter/real/runtime.real` via the pure-REAL evaluator
-and runs the same headless bootstrap without the C interpreter. The native seed
-now includes headless host services for environment lookup, directory listing,
-file read/write/delete, config/cache paths, manifest world discovery,
-passive-data discovery, isolated project-test execution, source forms/spans and
-F1 source viewer line reads, so the launcher/world workbench can run headlessly.
-The parity tests compare the legacy C path, `--real-runtime`, and the native
-seed on the same REAL bootstrap and launcher fixtures, including passing and
-failing world tests with structured error node/span diagnostics.
+and differential checks. `--native-runtime` loads the compiled native REAL
+runtime in-process with a thin C platform/render/input/file-watch host bridge
+(no C interpreter) and runs the REAL-owned interactive host loop with real
+window drawing, input events and live project reload. Headless runs still use
+the C-driven `red_fountain_pull.real` bootstrap by default. On Linux x86-64
+builds CMake also builds `bin/real-runtime-native`, a freestanding x86-64 ELF
+that loads `arbiter/real/runtime.real` via the pure-REAL evaluator and runs the
+same headless bootstrap without the C interpreter. The native runtime includes
+headless host services for environment lookup, directory listing, file
+read/write/delete, config/cache paths, manifest world discovery, passive-data
+discovery, isolated project-test execution, source forms/spans and F1 source
+viewer line reads, so the launcher/world workbench can run headlessly. The
+parity tests compare the legacy C path, `--real-runtime`, and the native seed
+on the same REAL bootstrap and launcher fixtures, including passing and failing
+world tests with structured error node/span diagnostics. `NativeRuntimeSdlTest`
+runs the `--native-runtime` windowed probe through the SDL dummy backend and
+checks native render/input host calls plus live reload.
 
 F1 opens the global command overlay in the launcher and any project. Escape
 closes the overlay; Escape with it closed quits. The overlay includes an
@@ -265,16 +270,25 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   file-change handling, project reload, bootstrap reload and pending compiled
   launch processing; `--real-host-loop` selects it with thin C `host-*`
   driver primitives.
-- `arbiter/real/runtime_native.real` — REAL headless native runtime seed:
-  loads `compiler/redstoneforge/eval.real`, evaluates
-  `arbiter/real/runtime.real` through the REAL evaluator, calls
-  `runtime-bootstrap`, and runs one `engine-update` tick. It implements REAL
-  world/project manifest discovery (`engine-world-project-entries`,
-  `engine-world-project-entries-in`) plus minimal platform/engine host shims;
-  Red Stone Forge's native runtime now also provides `getenv`, `dir-list`,
-  `file-directory?`, `file-delete` and `mkdir` syscalls for this path. Built as
-  `bin/real-runtime-native` on Linux x86-64 headless builds; this is the first
-  launch path that avoids the C interpreter (starting headless).
+- `arbiter/real/runtime_native.real` — REAL native runtime seed: loads
+  `compiler/redstoneforge/eval.real`, evaluates `arbiter/real/runtime.real`
+  through the REAL evaluator, calls `runtime-bootstrap`, and runs one
+  `engine-update` tick in standalone headless mode. In host mode (when the C
+  platform host loads the image in-process for `--native-runtime`) it runs the
+  REAL-owned `runtime-host-loop` instead and exposes window/input/render/
+  file-watch host shims through the `native-host-*` Red Stone Forge bridge
+  primitives. It implements REAL world/project manifest discovery
+  (`engine-world-project-entries`, `engine-world-project-entries-in`) plus
+  platform/engine host shims; Red Stone Forge's native runtime also provides
+  `getenv`, `dir-list`, `file-directory?`, `file-delete` and `mkdir` syscalls
+  for this path. Built as `bin/real-runtime-native` on Linux x86-64 builds;
+  this is the launch path that avoids the C interpreter.
+- `anima/src/native_runtime_host.c` — thin C host bridge for the windowed
+  native runtime: maps the native runtime image into the host process at its
+  fixed address, passes one dispatch function pointer through the entry boot
+  struct, and implements only platform/render/input/file-watch primitives
+  (`PlatformDriver`, `RenderDevice`, `InputState`, `IOSystem`). No Lisp
+  environment is created; runtime and UI policy remain in REAL.
 - `compiler/redstoneforge/redstone.real` — Red Stone Forge native CLI program entry:
   loads the full rsfrg compiler and command-line driver
 - `compiler/redstoneforge/cli.real` — Red Stone Forge command-line driver: pipeline

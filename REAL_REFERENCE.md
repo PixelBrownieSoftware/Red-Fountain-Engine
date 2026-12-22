@@ -32,6 +32,10 @@ its libraries; uploading this document does not provide the runtime.
   the program, invokes `update` once per tick, then exits. Headless mode has no
   renderer; avoid drawing functions there. Use focused REAL headless checks
   and engine smoke tests.
+- `./build/linux-debug/game --native-runtime path/to/project.real` runs an
+  interactive project on the compiled native REAL runtime with the C platform/
+  render/input host bridge (no C interpreter evaluation). It is opt-in while
+  full binding/RVM parity and default promotion are in progress.
 - Start external worlds with `--project /path/to/world` (a folder containing
   `manifest.real`) or through the launcher after choosing a Worlds folder with
   F3/click (opens the Load Worlds Folder browser tab; persisted per user;
@@ -741,13 +745,24 @@ Load only what a project uses:
   headless output for the same project, and `RealBuildProjectTest` checks
   compiled hook and input-event dispatch through the engine bridge.
   `arbiter/real/runtime_native.real`
-  compiles through Red Stone Forge/eval.real into the headless
-  `bin/real-runtime-native` seed,
-  which evaluates the same module through the REAL evaluator without the C
-  interpreter. Its headless host shims include file/directory/config services
-  and world/project manifest discovery, so launcher/world-workbench discovery,
-  F1 command state and passive-data discovery work on the native seed. Full
-  window/input/render/VM host equivalence remains future work. The native
+  compiles through Red Stone Forge/eval.real into the
+  `bin/real-runtime-native` seed, which evaluates the same module through the
+  REAL evaluator without the C interpreter. Its headless host shims include
+  file/directory/config services and world/project manifest discovery, so
+  launcher/world-workbench discovery, F1 command state and passive-data
+  discovery work on the native seed. `--native-runtime` loads the same image
+  in-process through the thin C platform host (`anima/src/native_runtime_host.c`)
+  and runs the REAL-owned `runtime-host-loop` with real window/render/input
+  bindings: `display-size`, `display-available?`, `display-mouse-pos`,
+  `display-set-size`, `display-set-cursor`, `draw-clear`, `draw-rect`,
+  `draw-line`, `draw-text`, `draw-push-clip`/`draw-pop-clip`,
+  `draw-push-transform`/`draw-pop-transform`, `measure-text`, texture
+  load/free/draw helpers, image size/pixel queries, keyboard/mouse/input-text/
+  clipboard queries and `input-events`, plus `host-*` frame/file-watch
+  primitives. Host values cross the native ABI as raw numbers, string data
+  pointers and event snapshots; runtime behavior and UI policy stay in REAL.
+  Compiled RVM worlds and full C-binding/project parity remain future work
+  before promoting this path to the default or archiving the C interpreter. The native
   evaluator now also implements isolated `engine-run-project-test` execution,
   source form/span helpers for error diagnostics, and F1 source-viewer line
   reads, plus top-level procedural macros (`defmacro`/`define-macro`) with

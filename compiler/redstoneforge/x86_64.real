@@ -585,6 +585,10 @@
     ((equal? name 'for-each) "rsfrg_rt_foreach")
     ((equal? name 'write-data) "rsfrg_rt_write_data")
     ((equal? name 'read-data-file) "rsfrg_rt_read_data_file")
+    ((equal? name 'native-host-active?) "rsfrg_rt_host_active")
+    ((equal? name 'native-host-call) "rsfrg_rt_host_call")
+    ((equal? name 'native-host-call-string) "rsfrg_rt_host_call_string")
+    ((equal? name 'native-host-call-double) "rsfrg_rt_host_call_double")
     (else #f)))
 
 (define (rsfrg-x86-validate-external name argc source)
@@ -658,7 +662,7 @@
          (equal? name 'heap-used) (equal? name 'symbol-count)
          (equal? name 'dispatch-count) (equal? name 'gc-collect)
          (equal? name 'gc-count) (equal? name 'heap-live)
-         (equal? name 'random-u32))
+         (equal? name 'random-u32) (equal? name 'native-host-active?))
      (if (not (= argc 0))
          (rsfrg-x86-fail
            (string-append "external " (rsfrg-x86-symbol-name name)
@@ -668,6 +672,14 @@
      (if (or (< argc 0) (> argc 1))
          (rsfrg-x86-fail
            "external gensym requires 0 or 1 arguments in x86-64 backend"
+           source)))
+    ((or (equal? name 'native-host-call)
+         (equal? name 'native-host-call-string)
+         (equal? name 'native-host-call-double))
+     (if (< argc 1)
+         (rsfrg-x86-fail
+           (string-append "external " (rsfrg-x86-symbol-name name)
+                          " requires an opcode argument in x86-64 backend")
            source)))
     ((equal? name '-)
      (if (< argc 1)
@@ -4041,7 +4053,23 @@
     "test rax, 7"
     "jne rsfrg_rt_type_error"
     "sar rax, 3"
-    "mov rdi, rax"
+    "mov r12, rax"
+    "mov r13, [rip + rsfrg_host_call_ptr]"
+    "test r13, r13"
+    "je rsfrg_rt_exit_syscall"
+    "mov rdi, 100"
+    "test r12, r12"
+    "je rsfrg_rt_exit_host_call"
+    "mov rdi, 101"
+    "rsfrg_rt_exit_host_call:"
+    "xor esi, esi"
+    "xor edx, edx"
+    "mov r14, rsp"
+    "and rsp, -16"
+    "call r13"
+    "mov rsp, r14"
+    "rsfrg_rt_exit_syscall:"
+    "mov rdi, r12"
     "mov rax, 60"
     "syscall"
     "mov rax, 3"
@@ -5603,6 +5631,17 @@
     "mov rdx, 14"
     "syscall"
     "rsfrg_rt_error_exit:"
+    "mov r13, [rip + rsfrg_host_call_ptr]"
+    "test r13, r13"
+    "je rsfrg_rt_error_exit_syscall"
+    "mov rdi, 101"
+    "xor esi, esi"
+    "xor edx, edx"
+    "mov r14, rsp"
+    "and rsp, -16"
+    "call r13"
+    "mov rsp, r14"
+    "rsfrg_rt_error_exit_syscall:"
     "mov rax, 60"
     "mov rdi, 1"
     "syscall"
@@ -6081,9 +6120,147 @@
     "mov rax, 3"
     "ret"))
 
+; Host-bound native runtime bridge: a C platform host can load the ELF image
+; in-process, pass a single dispatch function pointer through the boot struct
+; and call runtime helpers that forward window/input/render primitives.  The
+; conversion below passes numbers as raw IEEE-754 bits, strings as NUL-terminated
+; byte pointers and booleans/nil as raw 0/1 in a static argument buffer.
+(define (rsfrg-x86-host-runtime-lines)
+  (list
+    "rsfrg_rt_host_active:"
+    "lea rax, [rip + rsfrg_host_call_ptr]"
+    "cmp qword ptr [rax], 0"
+    "je rsfrg_rt_host_active_false"
+    "mov rax, 2"
+    "ret"
+    "rsfrg_rt_host_active_false:"
+    "mov rax, 1"
+    "ret"
+
+    "rsfrg_rt_host_prepare:"
+    "test rdx, rdx"
+    "jle rsfrg_rt_host_no_args"
+    "mov rax, [rsi]"
+    "test rax, 7"
+    "jne rsfrg_rt_host_bad_op"
+    "sar rax, 3"
+    "mov r12, rax"
+    "lea r8, [rsi + 8]"
+    "dec rdx"
+    "lea r11, [rip + rsfrg_host_args]"
+    "xor r10d, r10d"
+    "rsfrg_rt_host_prep_loop:"
+    "cmp r10, rdx"
+    "jge rsfrg_rt_host_prep_done"
+    "mov rax, [r8 + r10*8]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 0"
+    "je rsfrg_rt_host_prep_fixnum"
+    "cmp rcx, 4"
+    "je rsfrg_rt_host_prep_heap"
+    "xor rax, rax"
+    "mov rcx, [r8 + r10*8]"
+    "and rcx, 7"
+    "cmp rcx, 2"
+    "jne rsfrg_rt_host_prep_store"
+    "mov rax, 1"
+    "jmp rsfrg_rt_host_prep_store"
+    "rsfrg_rt_host_prep_fixnum:"
+    "sar rax, 3"
+    "cvtsi2sd xmm0, rax"
+    "movq rax, xmm0"
+    "jmp rsfrg_rt_host_prep_store"
+    "rsfrg_rt_host_prep_heap:"
+    "sub rax, 4"
+    "mov rcx, [rax]"
+    "cmp rcx, 6"
+    "je rsfrg_rt_host_prep_float"
+    "cmp rcx, 4"
+    "je rsfrg_rt_host_prep_string"
+    "cmp rcx, 5"
+    "je rsfrg_rt_host_prep_string"
+    "xor rax, rax"
+    "jmp rsfrg_rt_host_prep_store"
+    "rsfrg_rt_host_prep_float:"
+    "mov rax, [rax + 8]"
+    "jmp rsfrg_rt_host_prep_store"
+    "rsfrg_rt_host_prep_string:"
+    "add rax, 16"
+    "rsfrg_rt_host_prep_store:"
+    "mov [r11 + r10*8], rax"
+    "inc r10"
+    "jmp rsfrg_rt_host_prep_loop"
+    "rsfrg_rt_host_prep_done:"
+    "mov rax, r12"
+    "mov rsi, r11"
+    "ret"
+    "rsfrg_rt_host_no_args:"
+    "xor eax, eax"
+    "xor esi, esi"
+    "xor edx, edx"
+    "ret"
+    "rsfrg_rt_host_bad_op:"
+    "jmp rsfrg_rt_type_error"
+
+    "rsfrg_rt_host_call:"
+    "call rsfrg_rt_host_prepare"
+    "mov rdi, rax"
+    "mov r13, [rip + rsfrg_host_call_ptr]"
+    "test r13, r13"
+    "je rsfrg_rt_host_call_zero"
+    "mov r14, rsp"
+    "and rsp, -16"
+    "call r13"
+    "mov rsp, r14"
+    "shl rax, 3"
+    "ret"
+    "rsfrg_rt_host_call_zero:"
+    "xor eax, eax"
+    "ret"
+
+    "rsfrg_rt_host_call_string:"
+    "call rsfrg_rt_host_prepare"
+    "mov rdi, rax"
+    "mov r13, [rip + rsfrg_host_call_ptr]"
+    "test r13, r13"
+    "je rsfrg_rt_host_string_nil"
+    "mov r14, rsp"
+    "and rsp, -16"
+    "call r13"
+    "mov rsp, r14"
+    "test rax, rax"
+    "je rsfrg_rt_host_string_nil"
+    "mov rdi, [rax]"
+    "mov rsi, [rax + 8]"
+    "call rsfrg_rt_string_from_bytes"
+    "ret"
+    "rsfrg_rt_host_string_nil:"
+    "mov rax, 3"
+    "ret"
+
+    "rsfrg_rt_host_call_double:"
+    "call rsfrg_rt_host_prepare"
+    "mov rdi, rax"
+    "mov r13, [rip + rsfrg_host_call_ptr]"
+    "test r13, r13"
+    "je rsfrg_rt_host_double_zero"
+    "mov r14, rsp"
+    "and rsp, -16"
+    "call r13"
+    "mov rsp, r14"
+    "mov r8, rax"
+    "call rsfrg_rt_make_float_bits"
+    "ret"
+    "rsfrg_rt_host_double_zero:"
+    "xor r8d, r8d"
+    "call rsfrg_rt_make_float_bits"
+    "ret"))
+
 (define (rsfrg-x86-runtime-with-entries)
   (append
     (rsfrg-x86-runtime-lines)
+    (rsfrg-x86-host-runtime-lines)
     (rsfrg-x86-external-entry-lines rsfrg-x86-external-constants)))
 
 (define (rsfrg-x86-global-lines count)
@@ -6304,6 +6481,10 @@
     ".align 8"
     "rsfrg_envp: .skip 8"
     ".align 8"
+    "rsfrg_host_call_ptr: .skip 8"
+    ".align 8"
+    "rsfrg_host_args: .skip 256"
+    ".align 8"
     "rsfrg_dir_buf: .skip 8192"
     ".align 8"
     "rsfrg_stat_buf: .skip 144"
@@ -6349,13 +6530,31 @@
                ".globl _start"
                "_start:"
                "mov rax, [rsp]"
+               "mov rcx, 5928221786420562262"
+               "cmp r10, rcx"
+               "jne _start_linux"
+               "mov rcx, 12518522287288989353"
+               "cmp r11, rcx"
+               "jne _start_linux"
+               "mov rax, [rdi]"
+               "mov [rip + rsfrg_host_call_ptr], rax"
+               "mov rax, [rdi + 8]"
+               "mov [rip + rsfrg_argc], rax"
+               "mov rax, [rdi + 16]"
+               "mov [rip + rsfrg_argv], rax"
+               "mov rax, [rdi + 24]"
+               "mov [rip + rsfrg_envp], rax"
+               "mov [rip + rsfrg_stack_top], rsp"
+               "jmp _start_frame"
+               "_start_linux:"
                "lea rcx, [rsp + 8]"
                "mov [rip + rsfrg_stack_top], rsp"
                "mov [rip + rsfrg_argc], rax"
                "mov [rip + rsfrg_argv], rcx"
                "shl rax, 3"
                "lea rdx, [rcx + rax + 8]"
-               "mov [rip + rsfrg_envp], rdx")
+               "mov [rip + rsfrg_envp], rdx"
+               "_start_frame:")
              (rsfrg-x86-prologue-lines frame)
              (list
                "mov rax, 9"
@@ -6374,9 +6573,15 @@
                "mov [rip + rsfrg_heap_end], rcx")
              (rsfrg-x86-compile-top irs frame)
              (list
+               "cmp qword ptr [rip + rsfrg_host_call_ptr], 0"
+               "jne _start_host_return"
                "mov rax, 60"
                "xor rdi, rdi"
-               "syscall")))
+               "syscall"
+               "_start_host_return:"
+               "xor eax, eax"
+               "leave"
+               "ret")))
          (function-lines (rsfrg-x86-drain-functions))
          (all-lines
            (append

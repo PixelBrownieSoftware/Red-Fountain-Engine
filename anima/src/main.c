@@ -45,6 +45,7 @@
 /* Console builtins for the Arbiter Reden Command terminal mode. */
 #include "console_bindings.h"
 #include "host_bindings.h"
+#include "native_runtime_host.h"
 
 /* Arbiter (Lisp layer) */
 #include "lisp.h"
@@ -1528,6 +1529,7 @@ int main(int argc, char *argv[]) {
     bool real_runtime = false;
     bool real_host_loop = false;
     bool legacy_host_loop = false;
+    bool native_runtime = false;
     bool ticks_given = false, duration_given = false;
     const char *project_arg = NULL;
     uint32_t ticks = 1, seed = 1, step_us = 16667, duration_us = 0;
@@ -1548,6 +1550,8 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "--c-host-loop") == 0 ||
                    strcmp(argv[i], "--legacy-host-loop") == 0) {
             legacy_host_loop = true;
+        } else if (strcmp(argv[i], "--native-runtime") == 0) {
+            native_runtime = true;
         } else if (strcmp(argv[i], "--ticks") == 0 || strcmp(argv[i], "--seed") == 0 ||
                    strcmp(argv[i], "--step-us") == 0 || strcmp(argv[i], "--duration-us") == 0) {
             bool is_ticks = strcmp(argv[i], "--ticks") == 0;
@@ -1573,7 +1577,7 @@ int main(int argc, char *argv[]) {
             file_given = true;
         } else {
             fprintf(stderr,
-                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--real-runtime] [--real-host-loop] [--c-host-loop] [--project DIR|manifest.real] [file.real]\n"
+                    "Usage: %s [--headless [--ticks N | --duration-us N] [--step-us N] [--seed N]] [--real-runtime] [--real-host-loop] [--c-host-loop] [--native-runtime] [--project DIR|manifest.real] [file.real]\n"
                     "       %s --cli [--project DIR|manifest.real] [file.real]  (Arbiter Reden Command; --arc alias)\n",
                     argv[0], argv[0]);
             return 1;
@@ -1590,6 +1594,11 @@ int main(int argc, char *argv[]) {
     }
     if ((!headless && headless_options) || (headless && editor_mode)) {
         fprintf(stderr, "[GAME] Simulation options require --headless; --editor is separate\n");
+        return 1;
+    }
+    if (native_runtime && (headless || cli || editor_mode)) {
+        fprintf(stderr,
+                "[GAME] --native-runtime is an interactive windowed mode and cannot be combined with --headless, --cli or --editor\n");
         return 1;
     }
     char project_manifest[PROJECT_PATH_MAX] = "";
@@ -1650,6 +1659,21 @@ int main(int argc, char *argv[]) {
     }
     
     printf("[GAME] Game file: %s\n\n", game_file);
+
+    if (native_runtime) {
+        if (!native_runtime_supported()) {
+            fprintf(stderr, "[GAME] The native REAL runtime backend is not supported on this platform\n");
+            performance_close();
+            return 1;
+        }
+        printf("[GAME] Running native REAL runtime host loop.\n");
+        bool native_ok = native_runtime_host_run(
+            game_file, project_manifest[0] ? project_manifest : NULL, argv[0]);
+        printf("\n[GAME] Shutting down...\n");
+        performance_close();
+        if (native_ok) printf("[GAME] Goodbye!\n");
+        return native_ok ? 0 : 1;
+    }
     
     // Create game context
     GameContext *game = game_create(game_file, project_manifest[0] ? project_manifest : NULL,
