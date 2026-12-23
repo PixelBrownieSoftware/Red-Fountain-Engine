@@ -1,0 +1,220 @@
+; Red Stone Forge target registry and host/payload compatibility contract.
+;
+; A target record is:
+;   (canonical-id arch os abi object-format elf-machine status)
+; status is "ready" when the backend can emit complete executable code for
+; the target, "experimental" for an in-progress usable backend, or "planned"
+; while the target contract exists but codegen/object support is not yet
+; implemented.
+;
+; Host/payload packaging contract (versioned grey-box host):
+;   payload envelope magic: "RFEP"
+;   payload format version
+;   host ABI version
+;   target triple
+;   capability bitmask
+;   payload byte length + SHA-256 checksum
+; The C platform host is built once per target and verified against these
+; values; the bootstrap seed is separate and never linked into the game.
+
+(define rsfrg-payload-format-version 1)
+(define rsfrg-host-abi-version 1)
+(define rsfrg-payload-header-magic "RFEP")
+(define rsfrg-payload-checksum-algorithm "sha256")
+(define rsfrg-payload-checksum-bytes 32)
+
+(define rsfrg-elf-machine-x86_64 62)
+(define rsfrg-elf-machine-aarch64 183)
+(define rsfrg-elf-machine-riscv64 243)
+
+; Target record accessors.
+(define (rsfrg-target-id entry) (nth 0 entry))
+(define (rsfrg-target-arch entry) (nth 1 entry))
+(define (rsfrg-target-os entry) (nth 2 entry))
+(define (rsfrg-target-abi entry) (nth 3 entry))
+(define (rsfrg-target-object-format entry) (nth 4 entry))
+(define (rsfrg-target-elf-machine entry) (nth 5 entry))
+(define (rsfrg-target-status entry) (nth 6 entry))
+
+(define rsfrg-targets
+  (list
+    (list "x86_64-linux-sysv" "x86_64" "linux" "sysv" "elf64"
+          rsfrg-elf-machine-x86_64 "ready")
+    (list "aarch64-linux-aapcs64" "aarch64" "linux" "aapcs64" "elf64"
+          rsfrg-elf-machine-aarch64 "ready")
+    (list "riscv64-linux-lp64d" "riscv64" "linux" "lp64d" "elf64"
+          rsfrg-elf-machine-riscv64 "ready")
+    (list "x86_64-windows-win64" "x86_64" "windows" "win64" "pe64"
+          nil "experimental")
+    (list "aarch64-windows-win64" "aarch64" "windows" "win64" "pe64"
+          nil "experimental")
+    (list "x86_64-macos-darwin" "x86_64" "macos" "darwin" "mach-o"
+          nil "planned")
+    (list "aarch64-macos-darwin" "aarch64" "macos" "darwin" "mach-o"
+          nil "planned")
+    (list "wasm32-browser" "wasm32" "browser" "wasm" "wasm"
+          nil "planned")))
+
+(define rsfrg-target-aliases
+  (list
+    (list "x86_64-linux" "x86_64-linux-sysv")
+    (list "x86_64-linux-gnu" "x86_64-linux-sysv")
+    (list "linux-x86_64" "x86_64-linux-sysv")
+    (list "aarch64-linux" "aarch64-linux-aapcs64")
+    (list "aarch64-linux-gnu" "aarch64-linux-aapcs64")
+    (list "arm64-linux" "aarch64-linux-aapcs64")
+    (list "linux-aarch64" "aarch64-linux-aapcs64")
+    (list "riscv64-linux" "riscv64-linux-lp64d")
+    (list "riscv64-linux-gnu" "riscv64-linux-lp64d")
+    (list "riscv64-linux-lp64d" "riscv64-linux-lp64d")
+    (list "linux-riscv64" "riscv64-linux-lp64d")
+    (list "x86_64-windows" "x86_64-windows-win64")
+    (list "x86_64-windows-gnu" "x86_64-windows-win64")
+    (list "x86_64-pc-windows-msvc" "x86_64-windows-win64")
+    (list "aarch64-windows" "aarch64-windows-win64")
+    (list "arm64-windows" "aarch64-windows-win64")
+    (list "aarch64-pc-windows-msvc" "aarch64-windows-win64")
+    (list "x86_64-macos" "x86_64-macos-darwin")
+    (list "x86_64-apple-darwin" "x86_64-macos-darwin")
+    (list "aarch64-macos" "aarch64-macos-darwin")
+    (list "arm64-macos" "aarch64-macos-darwin")
+    (list "aarch64-apple-darwin" "aarch64-macos-darwin")
+    (list "wasm32" "wasm32-browser")
+    (list "wasm32-wasi" "wasm32-browser")
+    (list "wasm32-web" "wasm32-browser")))
+
+(define (rsfrg-target-alias-lookup name aliases)
+  (cond
+    ((null? aliases) nil)
+    ((equal? name (nth 0 (car aliases))) (nth 1 (car aliases)))
+    (else (rsfrg-target-alias-lookup name (cdr aliases)))))
+
+(define (rsfrg-target-find-id id entries)
+  (cond
+    ((null? entries) nil)
+    ((equal? id (rsfrg-target-id (car entries))) (car entries))
+    (else (rsfrg-target-find-id id (cdr entries)))))
+
+(define (rsfrg-target-resolve name)
+  (if (not (string? name))
+      nil
+      (let* ((canonical (rsfrg-target-alias-lookup name rsfrg-target-aliases))
+             (id (if canonical canonical name)))
+        (rsfrg-target-find-id id rsfrg-targets))))
+
+(define (rsfrg-target-entry name)
+  (let ((entry (rsfrg-target-resolve name)))
+    (if entry
+        entry
+        (error (string-append "Unknown Red Stone Forge target: "
+                              (if (string? name) name "<non-string>"))))))
+
+(define (rsfrg-target-ready? entry)
+  (and entry (equal? (rsfrg-target-status entry) "ready")))
+
+(define (rsfrg-target-usable? entry)
+  (and entry
+       (or (equal? (rsfrg-target-status entry) "ready")
+           (equal? (rsfrg-target-status entry) "experimental"))))
+
+(define (rsfrg-target-require-ready name)
+  (let ((entry (rsfrg-target-entry name)))
+    (if (rsfrg-target-ready? entry)
+        entry
+        (error (string-append "Red Stone Forge target is planned but not yet "
+                              "implemented: " (rsfrg-target-id entry))))))
+
+(define (rsfrg-target-describe entry)
+  (string-append (rsfrg-target-id entry)
+                 " [arch=" (rsfrg-target-arch entry)
+                 " os=" (rsfrg-target-os entry)
+                 " abi=" (rsfrg-target-abi entry)
+                 " format=" (rsfrg-target-object-format entry)
+                 " status=" (rsfrg-target-status entry)
+                 "]"))
+
+(define (rsfrg-host-abi-compatible? host-abi payload-format)
+  (and (= host-abi rsfrg-host-abi-version)
+       (= payload-format rsfrg-payload-format-version)))
+
+; ---------------------------------------------------- host/payload contract
+
+(define rsfrg-host-abi-min-version 1)
+(define rsfrg-host-abi-max-version 1)
+
+; Capability bits shared by a grey-box platform host and a REAL payload.
+; A host advertises which platform services it provides; a payload records
+; which services it needs.  Bits are deliberately stable numeric constants so
+; the payload envelope can be read by C or REAL hosts without parsing REAL.
+(define rsfrg-capability-window 1)
+(define rsfrg-capability-render 2)
+(define rsfrg-capability-input 4)
+(define rsfrg-capability-file-watch 8)
+(define rsfrg-capability-vessel 16)
+(define rsfrg-capability-clipboard 32)
+(define rsfrg-capability-process 64)
+(define rsfrg-capability-default 63) ; window|render|input|watch|vessel|clipboard
+
+(define rsfrg-payload-header-size 32)
+(define rsfrg-payload-digest-bytes 32)
+(define rsfrg-payload-flag-host-checksum 1)
+(define rsfrg-host-artifact-kind "red-fountain-platform-host")
+
+(define (rsfrg-target-triple entry)
+  (rsfrg-target-id entry))
+
+; A host descriptor is:
+;   (host-id version target host-abi capabilities checksum-bytes)
+(define (rsfrg-host-id host) (nth 0 host))
+(define (rsfrg-host-version host) (nth 1 host))
+(define (rsfrg-host-target host) (nth 2 host))
+(define (rsfrg-host-abi host) (nth 3 host))
+(define (rsfrg-host-capabilities host) (nth 4 host))
+(define (rsfrg-host-checksum host) (nth 5 host))
+
+(define (rsfrg-host-descriptor host-id version target host-abi capabilities checksum)
+  (list host-id version target host-abi capabilities checksum))
+
+; Decompose a small non-negative bitmask into its set power-of-two bits.
+(define (rsfrg-bitmask-bits mask bit acc)
+  (cond
+    ((<= mask 0) (reverse acc))
+    ((= (rsfrg-target-mod mask 2) 1)
+     (rsfrg-bitmask-bits (floor (/ mask 2)) (+ bit 1) (cons bit acc)))
+    ((= (rsfrg-target-mod mask 2) 0)
+     (rsfrg-bitmask-bits (floor (/ mask 2)) (+ bit 1) acc))
+    (else (reverse acc))))
+
+(define (rsfrg-target-mod n d)
+  (- n (* d (floor (/ n d)))))
+
+(define (rsfrg-bitmask-has? mask bit)
+  (if (< bit 0)
+      #f
+      (let ((value (rsfrg-target-mod (floor (/ mask (rsfrg-target-pow2 bit))) 2)))
+        (= value 1))))
+
+(define (rsfrg-target-pow2 bit)
+  (if (<= bit 0)
+      1
+      (* 2 (rsfrg-target-pow2 (- bit 1)))))
+
+(define (rsfrg-capabilities-compatible? host-caps required-caps)
+  (rsfrg-capabilities-subset? host-caps required-caps 0))
+
+(define (rsfrg-capabilities-subset? host-caps required-caps bit)
+  (cond
+    ((>= bit 32) #t)
+    ((rsfrg-bitmask-has? required-caps bit)
+     (if (rsfrg-bitmask-has? host-caps bit)
+         (rsfrg-capabilities-subset? host-caps required-caps (+ bit 1))
+         #f))
+    (else (rsfrg-capabilities-subset? host-caps required-caps (+ bit 1)))))
+
+(define (rsfrg-host-compatible? host payload-target payload-min-abi
+                                payload-max-abi required-caps)
+  (and (equal? (rsfrg-host-target host) payload-target)
+       (>= (rsfrg-host-abi host) payload-min-abi)
+       (<= (rsfrg-host-abi host) payload-max-abi)
+       (rsfrg-capabilities-compatible? (rsfrg-host-capabilities host)
+                                      required-caps)))

@@ -3,7 +3,9 @@
 #endif
 #include "native_runtime_host.h"
 
-#if defined(__linux__) && defined(__x86_64__)
+#include <stdio.h>
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64))
 
 #include "input_manager.h"
 #include "io_system.h"
@@ -152,6 +154,7 @@ static NativeRuntimeHost *g_native_host = NULL;
 
 extern long reden_native_call(void *entry, NativeRuntimeBoot *boot);
 
+#if defined(__x86_64__)
 __asm__(
     ".text\n"
     ".globl reden_native_call\n"
@@ -176,6 +179,275 @@ __asm__(
     "pop %rbp\n"
     "ret\n"
     ".size reden_native_call, .-reden_native_call\n");
+#elif defined(__aarch64__)
+__asm__(
+    ".text\n"
+    ".globl reden_native_call\n"
+    "reden_native_call:\n"
+    "stp x29, x30, [sp, #-16]!\n"
+    "mov x9, x0\n"
+    "mov x0, x1\n"
+    "movz x10, #0x4956\n"
+    "movk x10, #0x4154, lsl #16\n"
+    "movk x10, #0x464e, lsl #32\n"
+    "movk x10, #0x5245, lsl #48\n"
+    "movz x11, #0xb6a9\n"
+    "movk x11, #0xbeab, lsl #16\n"
+    "movk x11, #0xb9b1, lsl #32\n"
+    "movk x11, #0xadba, lsl #48\n"
+    "blr x9\n"
+    "ldp x29, x30, [sp], #16\n"
+    "ret\n");
+#elif defined(__riscv) && __riscv_xlen == 64
+__asm__(
+    ".text\n"
+    ".globl reden_native_call\n"
+    ".type reden_native_call, @function\n"
+    "reden_native_call:\n"
+    "addi sp, sp, -256\n"
+    "sd gp, 0(sp)\n"
+    "sd tp, 8(sp)\n"
+    "sd ra, 16(sp)\n"
+    "sd s0, 24(sp)\n"
+    "sd s1, 32(sp)\n"
+    "sd s2, 40(sp)\n"
+    "sd s3, 48(sp)\n"
+    "sd s4, 56(sp)\n"
+    "sd s5, 64(sp)\n"
+    "sd s6, 72(sp)\n"
+    "sd s7, 80(sp)\n"
+    "sd s8, 88(sp)\n"
+    "sd s9, 96(sp)\n"
+    "sd s10, 104(sp)\n"
+    "sd s11, 112(sp)\n"
+    "fsd f8, 120(sp)\n"
+    "fsd f9, 128(sp)\n"
+    "fsd f18, 136(sp)\n"
+    "fsd f19, 144(sp)\n"
+    "fsd f20, 152(sp)\n"
+    "fsd f21, 160(sp)\n"
+    "fsd f22, 168(sp)\n"
+    "fsd f23, 176(sp)\n"
+    "fsd f24, 184(sp)\n"
+    "fsd f25, 192(sp)\n"
+    "fsd f26, 200(sp)\n"
+    "fsd f27, 208(sp)\n"
+    "mv t0, a0\n"
+    "mv a0, a1\n"
+    "li t1, 0x5245464e41544956\n"
+    "li t2, 0xadbab9b1beabb6a9\n"
+    "mv x20, t1\n"
+    "mv x21, t2\n"
+    "jalr ra, t0, 0\n"
+    "fld f8, 120(sp)\n"
+    "fld f9, 128(sp)\n"
+    "fld f18, 136(sp)\n"
+    "fld f19, 144(sp)\n"
+    "fld f20, 152(sp)\n"
+    "fld f21, 160(sp)\n"
+    "fld f22, 168(sp)\n"
+    "fld f23, 176(sp)\n"
+    "fld f24, 184(sp)\n"
+    "fld f25, 192(sp)\n"
+    "fld f26, 200(sp)\n"
+    "fld f27, 208(sp)\n"
+    "ld s11, 112(sp)\n"
+    "ld s10, 104(sp)\n"
+    "ld s9, 96(sp)\n"
+    "ld s8, 88(sp)\n"
+    "ld s7, 80(sp)\n"
+    "ld s6, 72(sp)\n"
+    "ld s5, 64(sp)\n"
+    "ld s4, 56(sp)\n"
+    "ld s3, 48(sp)\n"
+    "ld s2, 40(sp)\n"
+    "ld s1, 32(sp)\n"
+    "ld s0, 24(sp)\n"
+    "ld ra, 16(sp)\n"
+    "ld tp, 8(sp)\n"
+    "ld gp, 0(sp)\n"
+    "addi sp, sp, 256\n"
+    "ret\n"
+    ".size reden_native_call, .-reden_native_call\n");
+#endif
+
+#ifndef REDEN_PLATFORM_HOST_TARGET
+#define REDEN_PLATFORM_HOST_TARGET ""
+#endif
+#ifndef REDEN_PLATFORM_HOST_CAPABILITIES
+#define REDEN_PLATFORM_HOST_CAPABILITIES 63u
+#endif
+
+static uint32_t nh_rotr32(uint32_t x, unsigned n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+static void nh_sha256_block(uint32_t state[8], const unsigned char block[64]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+        0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+        0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+        0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+        0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)block[i * 4] << 24) |
+               ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) |
+               (uint32_t)block[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = nh_rotr32(w[i - 15], 7) ^ nh_rotr32(w[i - 15], 18) ^
+                      (w[i - 15] >> 3);
+        uint32_t s1 = nh_rotr32(w[i - 2], 17) ^ nh_rotr32(w[i - 2], 19) ^
+                      (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t s1 = nh_rotr32(e, 6) ^ nh_rotr32(e, 11) ^ nh_rotr32(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = h + s1 + ch + k[i] + w[i];
+        uint32_t s0 = nh_rotr32(a, 2) ^ nh_rotr32(a, 13) ^ nh_rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = s0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+}
+
+static void nh_sha256(const unsigned char *data, size_t length,
+                      unsigned char out[32]) {
+    uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    size_t offset = 0;
+    while (length - offset >= 64) {
+        nh_sha256_block(state, data + offset);
+        offset += 64;
+    }
+    unsigned char tail[128];
+    memset(tail, 0, sizeof(tail));
+    size_t remain = length - offset;
+    if (remain > 0) memcpy(tail, data + offset, remain);
+    tail[remain] = 0x80;
+    size_t total = (remain < 56) ? 64 : 128;
+    uint64_t bits = (uint64_t)length * 8u;
+    for (int i = 0; i < 8; i++)
+        tail[total - 1 - (size_t)i] = (unsigned char)(bits >> (i * 8));
+    nh_sha256_block(state, tail);
+    if (total == 128) nh_sha256_block(state, tail + 64);
+    for (int i = 0; i < 8; i++) {
+        out[i * 4] = (unsigned char)(state[i] >> 24);
+        out[i * 4 + 1] = (unsigned char)(state[i] >> 16);
+        out[i * 4 + 2] = (unsigned char)(state[i] >> 8);
+        out[i * 4 + 3] = (unsigned char)state[i];
+    }
+}
+
+static uint16_t nh_u16le(const unsigned char *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t nh_u32le(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t nh_u64le(const unsigned char *p) {
+    return (uint64_t)nh_u32le(p) | ((uint64_t)nh_u32le(p + 4) << 32);
+}
+
+static bool native_unpack_rfep(const unsigned char *data, size_t size,
+                               const char *path, unsigned char **out_payload,
+                               size_t *out_length) {
+    if (size < 64 || memcmp(data, "RFEP", 4) != 0) {
+        fprintf(stderr, "[NATIVE] Invalid RFEP payload envelope: %s\n", path);
+        return false;
+    }
+    uint16_t format = nh_u16le(data + 4);
+    uint16_t min_abi = nh_u16le(data + 6);
+    uint16_t max_abi = nh_u16le(data + 8);
+    uint16_t flags = nh_u16le(data + 10);
+    uint32_t caps = nh_u32le(data + 12);
+    uint64_t payload_len64 = nh_u64le(data + 16);
+    uint16_t target_len = nh_u16le(data + 24);
+    uint16_t host_id_len = nh_u16le(data + 26);
+    uint32_t reserved = nh_u32le(data + 28);
+    size_t host_hash_bytes = (flags & 1u) ? 32u : 0u;
+    if (format != 1 || min_abi > 1 || max_abi < 1 || reserved != 0 ||
+        (flags & ~1u) != 0 || target_len > 4096 || host_id_len > 4096) {
+        fprintf(stderr, "[NATIVE] Unsupported RFEP payload header: %s\n", path);
+        return false;
+    }
+    size_t header_size = 32u + (size_t)target_len + (size_t)host_id_len +
+                         32u + host_hash_bytes + 32u;
+    if (header_size > size || payload_len64 > (uint64_t)(size - header_size)) {
+        fprintf(stderr, "[NATIVE] Truncated RFEP payload envelope: %s\n", path);
+        return false;
+    }
+    size_t payload_len = (size_t)payload_len64;
+    const unsigned char *target = data + 32;
+    const unsigned char *host_id = target + target_len;
+    const unsigned char *payload_sha = host_id + host_id_len;
+    const unsigned char *header_sha =
+        payload_sha + 32u + host_hash_bytes;
+    unsigned char digest[32];
+    nh_sha256(data, header_size - 32u, digest);
+    if (memcmp(digest, header_sha, 32) != 0) {
+        fprintf(stderr, "[NATIVE] RFEP header checksum mismatch: %s\n", path);
+        return false;
+    }
+    const unsigned char *payload = data + header_size;
+    nh_sha256(payload, payload_len, digest);
+    if (memcmp(digest, payload_sha, 32) != 0) {
+        fprintf(stderr, "[NATIVE] RFEP payload checksum mismatch: %s\n", path);
+        return false;
+    }
+    const char *expected_target = REDEN_PLATFORM_HOST_TARGET;
+    if (expected_target && *expected_target) {
+        size_t expected_len = strlen(expected_target);
+        if ((size_t)target_len != expected_len ||
+            memcmp(target, expected_target, expected_len) != 0) {
+            fprintf(stderr, "[NATIVE] RFEP target mismatch: %s\n", path);
+            return false;
+        }
+    }
+    if (((uint32_t)REDEN_PLATFORM_HOST_CAPABILITIES & caps) != caps) {
+        fprintf(stderr, "[NATIVE] RFEP capabilities not supported: %s\n", path);
+        return false;
+    }
+    if (host_hash_bytes && host_id_len > 0) {
+        static const char host_name[] = "red-fountain-platform-host";
+        if ((size_t)host_id_len != sizeof(host_name) - 1 ||
+            memcmp(host_id, host_name, sizeof(host_name) - 1) != 0) {
+            fprintf(stderr, "[NATIVE] RFEP host id mismatch: %s\n", path);
+            return false;
+        }
+    }
+    unsigned char *copy = malloc(payload_len ? payload_len : 1);
+    if (!copy) return false;
+    if (payload_len) memcpy(copy, payload, payload_len);
+    *out_payload = copy;
+    *out_length = payload_len;
+    return true;
+}
 
 static double native_arg_double(const uint64_t *args, uint64_t argc, uint64_t index) {
     if (!args || index >= argc) return 0.0;
@@ -751,14 +1023,20 @@ static bool native_locate_image(char *out, size_t out_size, const char *argv0) {
         if (snprintf(out, out_size, "%s", override) >= (int)out_size) return false;
         return access(out, R_OK) == 0;
     }
-    if (!native_executable_dir(out, out_size, argv0)) return false;
-    size_t used = strlen(out);
-    if (snprintf(out + used, out_size - used, "/bin/real-runtime-native") >=
-        (int)(out_size - used))
-        return false;
-    if (access(out, R_OK) == 0) return true;
+    if (native_executable_dir(out, out_size, argv0)) {
+        size_t used = strlen(out);
+        if (snprintf(out + used, out_size - used, "/payload.rfep") <
+                (int)(out_size - used) && access(out, R_OK) == 0)
+            return true;
+        if (snprintf(out + used, out_size - used, "/bin/real-runtime-native") <
+                (int)(out_size - used) && access(out, R_OK) == 0)
+            return true;
+    }
     if (snprintf(out, out_size, "build/linux-headless-release/bin/real-runtime-native") <
         (int)out_size && access(out, R_OK) == 0)
+        return true;
+    if (snprintf(out, out_size, "payload.rfep") < (int)out_size &&
+        access(out, R_OK) == 0)
         return true;
     return false;
 }
@@ -847,14 +1125,33 @@ bool native_runtime_host_run(const char *game_file, const char *project_manifest
     }
     unsigned char *file_data = NULL;
     size_t file_size = 0;
-    if (!native_read_file(image_path, &file_data, &file_size) || file_size < 120) {
+    if (!native_read_file(image_path, &file_data, &file_size)) {
         fprintf(stderr, "[NATIVE] Could not read native runtime image: %s\n", image_path);
         free(file_data);
         return false;
     }
-    if (file_data[0] != 0x7f || file_data[1] != 'E' || file_data[2] != 'L' ||
+    if (file_size >= 4 && memcmp(file_data, "RFEP", 4) == 0) {
+        unsigned char *payload = NULL;
+        size_t payload_size = 0;
+        if (!native_unpack_rfep(file_data, file_size, image_path,
+                                &payload, &payload_size)) {
+            free(file_data);
+            return false;
+        }
+        free(file_data);
+        file_data = payload;
+        file_size = payload_size;
+    }
+    if (file_size < 120 ||
+        file_data[0] != 0x7f || file_data[1] != 'E' || file_data[2] != 'L' ||
         file_data[3] != 'F' || file_data[4] != 2 || file_data[5] != 1 ||
+#if defined(__aarch64__)
+        file_data[18] != 183) {
+#elif defined(__riscv) && __riscv_xlen == 64
+        file_data[18] != 243) {
+#else
         file_data[18] != 62) {
+#endif
         fprintf(stderr, "[NATIVE] Invalid native runtime ELF image: %s\n", image_path);
         free(file_data);
         return false;
@@ -969,7 +1266,331 @@ bool native_runtime_host_run(const char *game_file, const char *project_manifest
     return ok;
 }
 
-#else /* non Linux x86-64 */
+#elif defined(_WIN32)
+
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef REDEN_PLATFORM_HOST_TARGET
+#define REDEN_PLATFORM_HOST_TARGET ""
+#endif
+#ifndef REDEN_PLATFORM_HOST_CAPABILITIES
+#define REDEN_PLATFORM_HOST_CAPABILITIES 63u
+#endif
+
+static uint32_t nh_rotr32(uint32_t x, unsigned n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+static void nh_sha256_block(uint32_t state[8], const unsigned char block[64]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+        0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+        0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+        0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+        0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)block[i * 4] << 24) |
+               ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) |
+               (uint32_t)block[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = nh_rotr32(w[i - 15], 7) ^ nh_rotr32(w[i - 15], 18) ^
+                      (w[i - 15] >> 3);
+        uint32_t s1 = nh_rotr32(w[i - 2], 17) ^ nh_rotr32(w[i - 2], 19) ^
+                      (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t s1 = nh_rotr32(e, 6) ^ nh_rotr32(e, 11) ^ nh_rotr32(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = h + s1 + ch + k[i] + w[i];
+        uint32_t s0 = nh_rotr32(a, 2) ^ nh_rotr32(a, 13) ^ nh_rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = s0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+}
+
+static void nh_sha256(const unsigned char *data, size_t length,
+                      unsigned char out[32]) {
+    uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    size_t offset = 0;
+    while (length - offset >= 64) {
+        nh_sha256_block(state, data + offset);
+        offset += 64;
+    }
+    unsigned char tail[128];
+    memset(tail, 0, sizeof(tail));
+    size_t remain = length - offset;
+    if (remain > 0) memcpy(tail, data + offset, remain);
+    tail[remain] = 0x80;
+    size_t total = (remain < 56) ? 64 : 128;
+    uint64_t bits = (uint64_t)length * 8u;
+    for (int i = 0; i < 8; i++)
+        tail[total - 1 - (size_t)i] = (unsigned char)(bits >> (i * 8));
+    nh_sha256_block(state, tail);
+    if (total == 128) nh_sha256_block(state, tail + 64);
+    for (int i = 0; i < 8; i++) {
+        out[i * 4] = (unsigned char)(state[i] >> 24);
+        out[i * 4 + 1] = (unsigned char)(state[i] >> 16);
+        out[i * 4 + 2] = (unsigned char)(state[i] >> 8);
+        out[i * 4 + 3] = (unsigned char)state[i];
+    }
+}
+
+static uint16_t nh_u16le(const unsigned char *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+static uint32_t nh_u32le(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint64_t nh_u64le(const unsigned char *p) {
+    return (uint64_t)nh_u32le(p) | ((uint64_t)nh_u32le(p + 4) << 32);
+}
+
+static bool win_unpack_rfep(const unsigned char *data, size_t size,
+                            const char *path, unsigned char **out_payload,
+                            size_t *out_length) {
+    if (size < 64 || memcmp(data, "RFEP", 4) != 0) {
+        fprintf(stderr, "[NATIVE] Invalid RFEP payload envelope: %s\n", path);
+        return false;
+    }
+    uint16_t format = nh_u16le(data + 4);
+    uint16_t min_abi = nh_u16le(data + 6);
+    uint16_t max_abi = nh_u16le(data + 8);
+    uint16_t flags = nh_u16le(data + 10);
+    uint32_t caps = nh_u32le(data + 12);
+    uint64_t payload_len64 = nh_u64le(data + 16);
+    uint16_t target_len = nh_u16le(data + 24);
+    uint16_t host_id_len = nh_u16le(data + 26);
+    uint32_t reserved = nh_u32le(data + 28);
+    size_t host_hash_bytes = (flags & 1u) ? 32u : 0u;
+    if (format != 1 || min_abi > 1 || max_abi < 1 || reserved != 0 ||
+        (flags & ~1u) != 0 || target_len > 4096 || host_id_len > 4096) {
+        fprintf(stderr, "[NATIVE] Unsupported RFEP payload header: %s\n", path);
+        return false;
+    }
+    size_t header_size = 32u + (size_t)target_len + (size_t)host_id_len +
+                         32u + host_hash_bytes + 32u;
+    if (header_size > size || payload_len64 > (uint64_t)(size - header_size)) {
+        fprintf(stderr, "[NATIVE] Truncated RFEP payload envelope: %s\n", path);
+        return false;
+    }
+    size_t payload_len = (size_t)payload_len64;
+    const unsigned char *target = data + 32;
+    const unsigned char *host_id = target + target_len;
+    const unsigned char *payload_sha = host_id + host_id_len;
+    const unsigned char *header_sha = payload_sha + 32u + host_hash_bytes;
+    unsigned char digest[32];
+    nh_sha256(data, header_size - 32u, digest);
+    if (memcmp(digest, header_sha, 32) != 0) {
+        fprintf(stderr, "[NATIVE] RFEP header checksum mismatch: %s\n", path);
+        return false;
+    }
+    const unsigned char *payload = data + header_size;
+    nh_sha256(payload, payload_len, digest);
+    if (memcmp(digest, payload_sha, 32) != 0) {
+        fprintf(stderr, "[NATIVE] RFEP payload checksum mismatch: %s\n", path);
+        return false;
+    }
+    const char *expected_target = REDEN_PLATFORM_HOST_TARGET;
+    if (expected_target && *expected_target) {
+        size_t expected_len = strlen(expected_target);
+        if ((size_t)target_len != expected_len ||
+            memcmp(target, expected_target, expected_len) != 0) {
+            fprintf(stderr, "[NATIVE] RFEP target mismatch: %s\n", path);
+            return false;
+        }
+    }
+    if (((uint32_t)REDEN_PLATFORM_HOST_CAPABILITIES & caps) != caps) {
+        fprintf(stderr, "[NATIVE] RFEP capabilities not supported: %s\n", path);
+        return false;
+    }
+    if (host_hash_bytes && host_id_len > 0) {
+        static const char host_name[] = "red-fountain-platform-host";
+        if ((size_t)host_id_len != sizeof(host_name) - 1 ||
+            memcmp(host_id, host_name, sizeof(host_name) - 1) != 0) {
+            fprintf(stderr, "[NATIVE] RFEP host id mismatch: %s\n", path);
+            return false;
+        }
+    }
+    unsigned char *copy = malloc(payload_len ? payload_len : 1);
+    if (!copy) return false;
+    if (payload_len) memcpy(copy, payload, payload_len);
+    *out_payload = copy;
+    *out_length = payload_len;
+    return true;
+}
+
+static bool win_read_file(const char *path, unsigned char **out, size_t *out_length) {
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return false; }
+    long length = ftell(file);
+    if (length < 0) { fclose(file); return false; }
+    rewind(file);
+    unsigned char *data = (unsigned char *)malloc((size_t)length ? (size_t)length : 1);
+    if (!data) { fclose(file); return false; }
+    if (length > 0 && fread(data, 1, (size_t)length, file) != (size_t)length) {
+        free(data);
+        fclose(file);
+        return false;
+    }
+    fclose(file);
+    *out = data;
+    *out_length = (size_t)length;
+    return true;
+}
+
+static bool win_find_payload(char *out, size_t out_size, const char *argv0) {
+    const char *override = getenv("REDEN_NATIVE_RUNTIME");
+    if (override && *override) {
+        if (GetFileAttributesA(override) != INVALID_FILE_ATTRIBUTES) {
+            if (snprintf(out, out_size, "%s", override) < (int)out_size) return true;
+        }
+        return false;
+    }
+    if (argv0 && *argv0 && GetFileAttributesA(argv0) != INVALID_FILE_ATTRIBUTES) {
+        char dir[2048];
+        if (snprintf(dir, sizeof(dir), "%s", argv0) < (int)sizeof(dir)) {
+            char *slash = strrchr(dir, '\\');
+            char *slash2 = strrchr(dir, '/');
+            if (slash2 && (!slash || slash2 > slash)) slash = slash2;
+            if (slash) {
+                *slash = '\0';
+                if (snprintf(out, out_size, "%s\\payload.rfep", dir) < (int)out_size &&
+                    GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES)
+                    return true;
+            }
+        }
+    }
+    char module[2048];
+    if (GetModuleFileNameA(NULL, module, (DWORD)sizeof(module)) > 0) {
+        char *slash = strrchr(module, '\\');
+        if (slash) {
+            *slash = '\0';
+            if (snprintf(out, out_size, "%s\\payload.rfep", module) < (int)out_size &&
+                GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES)
+                return true;
+        }
+    }
+    if (snprintf(out, out_size, "payload.rfep") < (int)out_size &&
+        GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES)
+        return true;
+    return false;
+}
+
+bool native_runtime_supported(void) { return true; }
+
+bool native_runtime_host_run(const char *game_file, const char *project_manifest,
+                             const char *argv0) {
+    (void)project_manifest;
+    char payload_path[2048];
+    if (!win_find_payload(payload_path, sizeof(payload_path), argv0)) {
+        fprintf(stderr,
+                "[NATIVE] Could not find payload.rfep (set REDEN_NATIVE_RUNTIME)\n");
+        return false;
+    }
+    unsigned char *file_data = NULL;
+    size_t file_size = 0;
+    if (!win_read_file(payload_path, &file_data, &file_size)) {
+        fprintf(stderr, "[NATIVE] Could not read native runtime image: %s\n", payload_path);
+        return false;
+    }
+    unsigned char *payload = NULL;
+    size_t payload_size = 0;
+    if (!win_unpack_rfep(file_data, file_size, payload_path, &payload, &payload_size)) {
+        free(file_data);
+        return false;
+    }
+    free(file_data);
+    char temp_dir[1024];
+    char temp_path[2048];
+    if (GetTempPathA((DWORD)sizeof(temp_dir), temp_dir) == 0 ||
+        snprintf(temp_path, sizeof(temp_path), "%s\\reden-payload-%lu.exe",
+                 temp_dir, (unsigned long)GetCurrentProcessId()) >= (int)sizeof(temp_path)) {
+        free(payload);
+        return false;
+    }
+    FILE *out_file = fopen(temp_path, "wb");
+    if (!out_file) {
+        fprintf(stderr, "[NATIVE] Could not create temporary payload file\n");
+        free(payload);
+        return false;
+    }
+    bool wrote = payload_size == 0 ||
+                 fwrite(payload, 1, payload_size, out_file) == payload_size;
+    if (fclose(out_file) != 0) wrote = false;
+    free(payload);
+    if (!wrote) {
+        DeleteFileA(temp_path);
+        return false;
+    }
+    char command_line[4096];
+    if (game_file && *game_file) {
+        if (snprintf(command_line, sizeof(command_line), "\"%s\" \"%s\"",
+                     temp_path, game_file) >= (int)sizeof(command_line)) {
+            DeleteFileA(temp_path);
+            return false;
+        }
+    } else {
+        if (snprintf(command_line, sizeof(command_line), "\"%s\"",
+                     temp_path) >= (int)sizeof(command_line)) {
+            DeleteFileA(temp_path);
+            return false;
+        }
+    }
+    STARTUPINFOA startup;
+    PROCESS_INFORMATION process;
+    memset(&startup, 0, sizeof(startup));
+    memset(&process, 0, sizeof(process));
+    startup.cb = sizeof(startup);
+    fflush(stdout);
+    fflush(stderr);
+    BOOL started = CreateProcessA(NULL, command_line, NULL, NULL, TRUE, 0,
+                                  NULL, NULL, &startup, &process);
+    if (!started) {
+        fprintf(stderr, "[NATIVE] Could not start payload process: %s\n", temp_path);
+        DeleteFileA(temp_path);
+        return false;
+    }
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(process.hProcess, &exit_code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    DeleteFileA(temp_path);
+    return exit_code == 0;
+}
+
+#else /* non Linux x86-64/aarch64 */
 
 bool native_runtime_supported(void) { return false; }
 
@@ -979,7 +1600,7 @@ bool native_runtime_host_run(const char *game_file, const char *project_manifest
     (void)project_manifest;
     (void)argv0;
     fprintf(stderr,
-            "[NATIVE] The windowed native runtime backend is only available on Linux x86-64\n");
+            "[NATIVE] The windowed native runtime backend is only available on Linux x86-64/aarch64/riscv64\n");
     return false;
 }
 

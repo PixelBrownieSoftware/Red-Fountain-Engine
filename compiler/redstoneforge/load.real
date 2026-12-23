@@ -11,9 +11,9 @@
 (define rsfrg-load-observer #f)
 
 (define (rsfrg-load-notify path)
-  (if (eq? rsfrg-load-observer #f)
-      #t
-      (rsfrg-load-observer path)))
+  (if rsfrg-load-observer
+      (rsfrg-load-observer path)
+      #t))
 
 (define (rsfrg-load-member? path paths)
   (cond

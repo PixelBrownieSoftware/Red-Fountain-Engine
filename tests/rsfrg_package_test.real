@@ -1,0 +1,163 @@
+; Red Stone Forge payload envelope, SHA-256 and host compatibility checks.
+(load-file "compiler/redstoneforge/targets.real")
+(load-file "compiler/redstoneforge/package.real")
+
+(define (rsfrg-package-check condition message)
+  (if condition #t (error message)))
+
+(rsfrg-package-check (= (bit-and 12 10) 8) "bit-and mismatch")
+(rsfrg-package-check (= (bit-or 12 10) 14) "bit-or mismatch")
+(rsfrg-package-check (= (bit-xor 12 10) 6) "bit-xor mismatch")
+(rsfrg-package-check (= (bit-not 0) -1) "bit-not mismatch")
+(rsfrg-package-check (= (bit-shl 3 4) 48) "bit-shl mismatch")
+(rsfrg-package-check (= (bit-shr 48 4) 3) "bit-shr mismatch")
+(rsfrg-package-check (= (bit-shr -8 2) -2) "arithmetic bit-shr mismatch")
+
+(rsfrg-package-check
+  (equal? (rsfrg-package-sha256-hex "")
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  "SHA-256 empty vector mismatch")
+(rsfrg-package-check
+  (equal? (rsfrg-package-sha256-hex "abc")
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  "SHA-256 abc vector mismatch")
+(rsfrg-package-check
+  (equal? (rsfrg-package-sha256-hex
+            "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+          "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+  "SHA-256 two-block vector mismatch")
+(rsfrg-package-check
+  (equal? (rsfrg-package-bytes->hex (rsfrg-sha256-bytes (list 97 98 99)))
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  "SHA-256 byte-list path mismatch")
+
+(rsfrg-package-check (= (string-byte-length rsfrg-package-printable) 95)
+                     "printable metadata template length mismatch")
+(rsfrg-package-check
+  (equal? (rsfrg-package-bytes->string
+            (rsfrg-package-string->bytes "x86_64-linux-sysv"))
+          "x86_64-linux-sysv")
+  "metadata string roundtrip mismatch")
+(rsfrg-package-check
+  (equal? (rsfrg-package-bytes->hex (list 0 15 16 255)) "000f10ff")
+  "hex conversion mismatch")
+
+; Envelope roundtrip with and without host checksum.
+(let* ((payload (list 1 2 3 4 5 250))
+       (host (list 104 105 10 0 255))
+       (host-sha (rsfrg-sha256-bytes host))
+       (env (rsfrg-payload-build "x86_64-linux-sysv" 1 1
+              rsfrg-capability-default payload
+              rsfrg-host-artifact-kind host-sha))
+       (parsed (rsfrg-payload-parse-result env))
+       (info (nth 1 parsed)))
+  (rsfrg-package-check (nth 0 parsed) "envelope parse failed")
+  (rsfrg-package-check (= (length env) 177)
+                       "envelope length mismatch")
+  (rsfrg-package-check (equal? (nth 0 env) 82)
+                       "envelope magic mismatch")
+  (rsfrg-package-check (= (rsfrg-payload-info-format info) 1)
+                       "envelope format mismatch")
+  (rsfrg-package-check (= (rsfrg-payload-info-min-abi info) 1)
+                       "envelope min abi mismatch")
+  (rsfrg-package-check (= (rsfrg-payload-info-max-abi info) 1)
+                       "envelope max abi mismatch")
+  (rsfrg-package-check (= (rsfrg-payload-info-payload-length info) 6)
+                       "envelope payload length mismatch")
+  (rsfrg-package-check
+    (equal? (rsfrg-payload-info-target info) "x86_64-linux-sysv")
+    "envelope target mismatch")
+  (rsfrg-package-check
+    (equal? (rsfrg-payload-info-host-id info) rsfrg-host-artifact-kind)
+    "envelope host id mismatch")
+  (rsfrg-package-check (equal? (rsfrg-payload-info-host-sha info) host-sha)
+                       "envelope host checksum mismatch")
+  (rsfrg-package-check
+    (nth 0 (rsfrg-payload-verify-result env host))
+    "envelope host verification failed")
+  (rsfrg-package-check
+    (not (nth 0 (rsfrg-payload-verify-result env (list 9 9))))
+    "wrong host accepted")
+  (rsfrg-package-check
+    (rsfrg-payload-capabilities-compatible? info
+      rsfrg-capability-default)
+    "default capabilities rejected")
+  (rsfrg-package-check
+    (not (rsfrg-payload-capabilities-compatible? info
+           (+ rsfrg-capability-window rsfrg-capability-vessel)))
+    "host with partial capabilities accepted")
+  (let* ((small-env (rsfrg-payload-build "x86_64-linux-sysv" 1 1
+                     (+ rsfrg-capability-window rsfrg-capability-vessel)
+                     (list 1) "" nil))
+         (small-info (nth 1 (rsfrg-payload-parse-result small-env))))
+    (rsfrg-package-check
+      (rsfrg-payload-capabilities-compatible? small-info
+        (+ rsfrg-capability-window rsfrg-capability-vessel))
+      "subset capabilities rejected")
+    (rsfrg-package-check
+      (not (rsfrg-payload-capabilities-compatible? small-info
+             (+ rsfrg-capability-window rsfrg-capability-file-watch)))
+      "missing capability accepted"))
+  ; Tamper with a payload byte: header checksum is fine, payload checksum fails.
+  (let* ((rev (reverse env))
+         (tampered (reverse (cons (+ (car rev) 1) (cdr rev))))
+         (result (rsfrg-payload-parse-result tampered)))
+    (rsfrg-package-check (not (nth 0 result)) "tampered payload accepted")
+    (rsfrg-package-check (equal? (nth 1 result) "PAYLOADERR")
+                         "tampered payload error kind mismatch"))
+  ; Tamper with target metadata: header checksum fails.
+  (let* ((copy (rsfrg-sha256-take env (length env) nil))
+         (head (rsfrg-sha256-take copy 32 nil))
+         (rest (rsfrg-sha256-drop copy 32))
+         (changed (cons (+ (car rest) 1) (cdr rest)))
+         (tampered (append head changed))
+         (result (rsfrg-payload-parse-result tampered)))
+    (rsfrg-package-check (not (nth 0 result)) "tampered header accepted")
+    (rsfrg-package-check (equal? (nth 1 result) "HEADERERR")
+                         "tampered header error kind mismatch"))
+  ; Truncation and wrong magic fail cleanly.
+  (let ((truncated (rsfrg-sha256-take env (- (length env) 1) nil)))
+    (rsfrg-package-check
+      (equal? (nth 1 (rsfrg-payload-parse-result truncated)) "SIZEERR")
+      "truncated envelope error mismatch"))
+  (rsfrg-package-check
+    (equal? (nth 1 (rsfrg-payload-parse-result (list 1 2 3)))
+            "HEADERERR")
+    "short envelope error mismatch"))
+
+; Envelope without host checksum omits the host digest and accepts host bytes
+; without enforcing a host checksum.
+(let* ((env (rsfrg-payload-build "aarch64-linux-aapcs64" 1 1
+              (+ rsfrg-capability-window rsfrg-capability-render)
+              (list 7 7) "" nil))
+       (parsed (rsfrg-payload-parse-result env))
+       (info (nth 1 parsed)))
+  (rsfrg-package-check (nth 0 parsed) "hostless envelope parse failed")
+  (rsfrg-package-check (null? (rsfrg-payload-info-host-sha info))
+                       "hostless envelope unexpectedly has host digest")
+  (rsfrg-package-check
+    (nth 0 (rsfrg-payload-verify-result env (list 1)))
+    "hostless envelope rejected host bytes"))
+
+; Host descriptors and compatibility rules.
+(let* ((checksum (rsfrg-sha256-bytes (list 1 2)))
+       (host (rsfrg-host-descriptor "red-fountain-platform-host" "0.1.0"
+               "x86_64-linux-sysv" 1 rsfrg-capability-default checksum))
+       (arm (rsfrg-host-descriptor "red-fountain-platform-host" "0.1.0"
+              "aarch64-linux-aapcs64" 1 rsfrg-capability-default checksum)))
+  (rsfrg-package-check (= (rsfrg-host-abi host) 1)
+                       "host descriptor ABI mismatch")
+  (rsfrg-package-check (rsfrg-host-compatible? host
+                        "x86_64-linux-sysv" 1 1 rsfrg-capability-default)
+                       "matching host rejected")
+  (rsfrg-package-check (not (rsfrg-host-compatible? arm
+                           "x86_64-linux-sysv" 1 1
+                           rsfrg-capability-default))
+                       "wrong-target host accepted")
+  (rsfrg-package-check (not (rsfrg-host-compatible? host
+                           "x86_64-linux-sysv" 1 1
+                           (+ rsfrg-capability-default
+                              rsfrg-capability-process)))
+                       "host missing a capability accepted"))
+
+(print "RSFRG-PACKAGE-OK")

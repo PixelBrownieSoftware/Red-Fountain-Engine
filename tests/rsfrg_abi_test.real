@@ -72,7 +72,7 @@
               "heap size constant mismatch")
 (rsfrg-abi-check (equal? rsfrg-abi-max-argv 256)
               "max argv constant mismatch")
-(rsfrg-abi-check (equal? rsfrg-abi-max-file-size 1048576)
+(rsfrg-abi-check (equal? rsfrg-abi-max-file-size 67108864)
               "max file size constant mismatch")
 (rsfrg-abi-check (equal? rsfrg-abi-sys-read 0) "read syscall constant mismatch")
 (rsfrg-abi-check (equal? rsfrg-abi-sys-write 1) "write syscall constant mismatch")

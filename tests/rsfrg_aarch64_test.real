@@ -1,0 +1,143 @@
+; REAL compiler rsfrg AArch64 assembler/backend tests.
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/expand.real")
+(load-file "compiler/redstoneforge/core.real")
+(load-file "compiler/redstoneforge/resolve.real")
+(load-file "compiler/redstoneforge/ir.real")
+(load-file "compiler/redstoneforge/optimize.real")
+(load-file "compiler/redstoneforge/closure.real")
+(load-file "compiler/redstoneforge/elf64.real")
+(load-file "compiler/redstoneforge/aarch64.real")
+
+(define (rsfrg-a64-test-check condition message)
+  (if condition #t (error message)))
+
+(define (rsfrg-a64-test-u32 bytes offset)
+  (bit-or (nth offset bytes)
+    (bit-or (bit-shl (nth (+ offset 1) bytes) 8)
+      (bit-or (bit-shl (nth (+ offset 2) bytes) 16)
+              (bit-shl (nth (+ offset 3) bytes) 24)))))
+
+(define (rsfrg-a64-test-text-bytes image)
+  (nth 1 (car (nth 0 image))))
+
+(define (rsfrg-a64-test-section-bytes image name)
+  (cond
+    ((null? (nth 0 image)) nil)
+    ((equal? (nth 0 (car (nth 0 image))) name) (nth 1 (car (nth 0 image))))
+    (else (rsfrg-a64-test-section-bytes (cdr (nth 0 image)) name))))
+
+; Direct instruction encoding sequence against GNU as values.
+(rsfrg-a64-reset)
+(rsfrg-a64-mov 0 1)
+(rsfrg-a64-movz 2 5 0)
+(rsfrg-a64-add-reg 0 1 2)
+(rsfrg-a64-cmpr 0 1)
+(rsfrg-a64-lsl-imm 0 1 3)
+(rsfrg-a64-mul 0 1 2)
+(rsfrg-a64-ret)
+(define enc-image (rsfrg-a64-build-image))
+(define enc-bytes (rsfrg-a64-test-section-bytes enc-image "text"))
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-test-u32 enc-bytes 0) 2852193248)
+  "AArch64 mov x0,x1 encoding mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-test-u32 enc-bytes 4) 3531604130)
+  "AArch64 movz x2,#5 encoding mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-test-u32 enc-bytes 8) 2332164128)
+  "AArch64 add x0,x1,x2 encoding mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-test-u32 enc-bytes 12) 3942711327)
+  "AArch64 cmp x0,x1 encoding mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-test-u32 enc-bytes 16) 3548246048)
+  "AArch64 lsl x0,x1,#3 encoding mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-test-u32 enc-bytes 20) 2600631328)
+  "AArch64 mul x0,x1,x2 encoding mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-test-u32 enc-bytes 24) 3596551104)
+  "AArch64 ret encoding mismatch")
+
+; Branch fixup and ELF machine emission.
+(rsfrg-a64-reset)
+(rsfrg-a64-label "_start")
+(rsfrg-a64-b "end_label")
+(rsfrg-a64-ret)
+(rsfrg-a64-label "end_label")
+(rsfrg-a64-nop)
+(define branch-image (rsfrg-a64-build-image))
+(define branch-elf-result
+  (rsfrg-elf64-emit-image-result-for-machine branch-image 183))
+(rsfrg-a64-test-check (nth 0 branch-elf-result)
+                       "AArch64 branch ELF emission failed")
+(define branch-elf (nth 1 branch-elf-result))
+(rsfrg-a64-test-check (= (nth 18 branch-elf) 183)
+                       "AArch64 e_machine low byte mismatch")
+(rsfrg-a64-test-check (= (nth 19 branch-elf) 0)
+                       "AArch64 e_machine high byte mismatch")
+; Text starts after 64-byte ELF header + 56-byte program header, aligned to 16.
+(define branch-text-offset 128)
+(rsfrg-a64-test-check
+  (= (rsfrg-a64-test-u32 branch-elf branch-text-offset) 335544322)
+  "AArch64 B forward fixup mismatch")
+(rsfrg-a64-test-check
+  (= (rsfrg-a64-test-u32 branch-elf (+ branch-text-offset 4)) 3596551104)
+  "AArch64 ret bytes after branch mismatch")
+
+; Backend helper maps cover float, entity, system and host runtime names.
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-external-helper 'string->number) "rsfrg_rt_str_to_num")
+  "AArch64 string->number helper mapping mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-external-helper 'entity-set) "rsfrg_rt_entity_set")
+  "AArch64 entity-set helper mapping mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-external-helper 'dir-list) "rsfrg_rt_dir_list")
+  "AArch64 dir-list helper mapping mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-external-helper 'file-chmod) "rsfrg_rt_file_chmod")
+  "AArch64 file-chmod helper mapping mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-external-helper 'file-write-bytes) "rsfrg_rt_file_write_bytes")
+  "AArch64 file-write-bytes helper mapping mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-external-helper 'native-host-call) "rsfrg_rt_host_call")
+  "AArch64 native-host-call helper mapping mismatch")
+(rsfrg-a64-test-check
+  (equal? (rsfrg-a64-external-helper 'gc-collect) "rsfrg_rt_gc_collect")
+  "AArch64 gc-collect helper mapping mismatch")
+
+; Float bit decomposition and project-root helper checks.
+(define bits-15 (rsfrg-a64-float-bits 1.5))
+(rsfrg-a64-test-check (equal? (nth 0 bits-15) 1073217536)
+  "AArch64 float bits high word mismatch")
+(rsfrg-a64-test-check (equal? (nth 1 bits-15) 0)
+  "AArch64 float bits low word mismatch")
+(rsfrg-a64-test-check (equal? (rsfrg-a64-dirname "a/b/c.real") "a/b")
+  "AArch64 dirname helper mismatch")
+(rsfrg-a64-test-check (equal? (rsfrg-a64-parent-dir "a/b") "a")
+  "AArch64 parent-dir helper mismatch")
+
+; Validate external arity rules through the structured error path.
+(define (rsfrg-a64-test-valid? name argc)
+  (catch-result 'rsfrg-a64-error
+    (lambda () (rsfrg-a64-validate-external name argc (rsfrg-node 'atom 0 0 0 1 1 1 1)))))
+(rsfrg-a64-test-check
+  (equal? (nth 0 (rsfrg-a64-test-valid? 'file-write-bytes 2)) #t)
+  "AArch64 file-write-bytes arity rejected")
+(rsfrg-a64-test-check
+  (equal? (nth 0 (rsfrg-a64-test-valid? 'file-chmod 2)) #t)
+  "AArch64 file-chmod arity rejected")
+(rsfrg-a64-test-check
+  (equal? (nth 0 (rsfrg-a64-test-valid? 'entity-set 3)) #t)
+  "AArch64 entity-set arity rejected")
+(rsfrg-a64-test-check
+  (equal? (nth 0 (rsfrg-a64-test-valid? 'native-host-call-string 2)) #t)
+  "AArch64 native-host-call-string arity rejected")
+(rsfrg-a64-test-check
+  (equal? (nth 0 (rsfrg-a64-test-valid? 'file-write-bytes 3)) #f)
+  "AArch64 file-write-bytes wrong arity accepted")
+
+(print "RSFRG-AARCH64-OK")

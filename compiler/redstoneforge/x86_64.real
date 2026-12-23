@@ -1,11 +1,13 @@
-; REAL compiler rsfrg x86-64/Linux backend (assembly stage).
+; REAL compiler rsfrg x86-64 backend (assembly stage: Linux ELF and Windows PE).
 ;
-; Lowers closure-converted IR to GNU as (Intel syntax) assembly text using
-; the native runtime ABI in compiler/redstoneforge/abi.real.  The generated program is a
-; freestanding Linux x86-64 executable entry (_start) using direct syscalls for
+; Lowers closure-converted IR to GNU as (Intel syntax) assembly text using the
+; native runtime ABI in compiler/redstoneforge/abi.real. The Linux target emits
+; a freestanding x86-64 executable entry (_start) using direct syscalls for
 ; write/exit and an mmap-backed heap with bump/free-list allocation plus
 ; explicit non-moving mark-sweep GC at (gc-collect) safe points; no libc or C
-; runtime is required.
+; runtime is required. The Windows target emits a PE32+ `_start_windows` entry
+; and runtime whose Linux syscall sites are rewritten by x86_asm into calls to
+; a kernel32 import shim (`pe64.real` lays out the import table).
 ;
 ; Supported IR subset for this first backend slice:
 ;   - literals: integers (fixnum tagged), boxed binary64 floats, booleans, nil
@@ -47,6 +49,7 @@
 (define rsfrg-x86-string-counter 0)
 (define rsfrg-x86-symbol-counter 0)
 (define rsfrg-x86-float-counter 0)
+(define rsfrg-x86-windows-target #f)
 
 (define (rsfrg-x86-fail message source)
   (throw 'rsfrg-x86-error
@@ -509,6 +512,12 @@
     ((equal? name '>) "rsfrg_rt_gt")
     ((equal? name '<=) "rsfrg_rt_le")
     ((equal? name '>=) "rsfrg_rt_ge")
+    ((equal? name 'bit-and) "rsfrg_rt_bit_and")
+    ((equal? name 'bit-or) "rsfrg_rt_bit_or")
+    ((equal? name 'bit-xor) "rsfrg_rt_bit_xor")
+    ((equal? name 'bit-not) "rsfrg_rt_bit_not")
+    ((equal? name 'bit-shl) "rsfrg_rt_bit_shl")
+    ((equal? name 'bit-shr) "rsfrg_rt_bit_shr")
     ((equal? name 'not) "rsfrg_rt_not")
     ((equal? name 'print) "rsfrg_rt_print")
     ((equal? name 'cons) "rsfrg_rt_cons")
@@ -533,6 +542,7 @@
     ((equal? name 'eq?) "rsfrg_rt_eqp")
     ((equal? name 'file-read) "rsfrg_rt_file_read")
     ((equal? name 'file-write) "rsfrg_rt_file_write")
+    ((equal? name 'file-chmod) "rsfrg_rt_file_chmod")
     ((equal? name 'file-exists?) "rsfrg_rt_file_exists")
     ((equal? name 'file-directory?) "rsfrg_rt_file_directoryp")
     ((equal? name 'file-delete) "rsfrg_rt_file_delete")
@@ -596,7 +606,10 @@
   (cond
     ((or (equal? name '/) (equal? name '=)
          (equal? name '<) (equal? name '>)
-         (equal? name '<=) (equal? name '>=))
+         (equal? name '<=) (equal? name '>=)
+         (equal? name 'bit-and) (equal? name 'bit-or)
+         (equal? name 'bit-xor) (equal? name 'bit-shl)
+         (equal? name 'bit-shr))
      (if (not (= argc 2))
          (rsfrg-x86-fail
            (string-append "external " (rsfrg-x86-symbol-name name)
@@ -617,6 +630,7 @@
          (equal? name 'reverse) (equal? name 'write-to-string)
          (equal? name 'string->number) (equal? name 'error)
          (equal? name 'floor) (equal? name 'sqrt)
+         (equal? name 'bit-not)
          (equal? name 'callable?)
          (equal? name 'string-utf8-codepoints)
          (equal? name 'string-utf8-rest)
@@ -638,7 +652,7 @@
          (equal? name 'string-byte-take)
          (equal? name 'string-byte-drop)
          (equal? name 'eq?)
-         (equal? name 'file-write)
+         (equal? name 'file-write) (equal? name 'file-chmod)
          (equal? name 'equal?) (equal? name 'map)
          (equal? name 'catch-result) (equal? name 'throw)
          (equal? name 'file-write-bytes) (equal? name 'apply)
@@ -3736,7 +3750,7 @@
     "mov r13, [rip + rsfrg_stat_buf + 48]"
     "test r13, r13"
     "jl rsfrg_rt_file_read_close_nil"
-    "cmp r13, 1048576"
+    "cmp r13, 67108864"
     "jg rsfrg_rt_file_read_close_nil"
     "mov rdi, r13"
     "add rdi, 17"
@@ -3884,6 +3898,31 @@
     "mov rax, 2"
     "ret"
     "rsfrg_rt_file_directoryp_false:"
+    "mov rax, 1"
+    "ret"
+
+    "rsfrg_rt_file_chmod:"
+    "mov rax, [rsi]"
+    "mov rcx, rax"
+    "and rcx, 7"
+    "cmp rcx, 4"
+    "jne rsfrg_rt_type_error"
+    "sub rax, 4"
+    "cmp qword ptr [rax], 4"
+    "jne rsfrg_rt_type_error"
+    "lea rdi, [rax + 16]"
+    "mov rax, [rsi + 8]"
+    "test rax, 7"
+    "jne rsfrg_rt_type_error"
+    "sar rax, 3"
+    "mov rsi, rax"
+    "mov rax, 90"
+    "syscall"
+    "test rax, rax"
+    "jl rsfrg_rt_file_chmod_false"
+    "mov rax, 2"
+    "ret"
+    "rsfrg_rt_file_chmod_false:"
     "mov rax, 1"
     "ret"
 
@@ -4097,6 +4136,90 @@
 
     "rsfrg_rt_symbol_count:"
     "mov rax, [rip + rsfrg_symbol_count]"
+    "shl rax, 3"
+    "ret"
+
+    "rsfrg_rt_bit_and:"
+    "mov rax, [rsi]"
+    "mov rcx, [rsi + 8]"
+    "mov r8, rax"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "mov r8, rcx"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "and rax, rcx"
+    "ret"
+
+    "rsfrg_rt_bit_or:"
+    "mov rax, [rsi]"
+    "mov rcx, [rsi + 8]"
+    "mov r8, rax"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "mov r8, rcx"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "or rax, rcx"
+    "ret"
+
+    "rsfrg_rt_bit_xor:"
+    "mov rax, [rsi]"
+    "mov rcx, [rsi + 8]"
+    "mov r8, rax"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "mov r8, rcx"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "xor rax, rcx"
+    "ret"
+
+    "rsfrg_rt_bit_not:"
+    "mov rax, [rsi]"
+    "mov r8, rax"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "sar rax, 3"
+    "not rax"
+    "shl rax, 3"
+    "ret"
+
+    "rsfrg_rt_bit_shl:"
+    "mov rax, [rsi]"
+    "mov rcx, [rsi + 8]"
+    "mov r8, rax"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "mov r8, rcx"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "sar rax, 3"
+    "sar rcx, 3"
+    "test rcx, rcx"
+    "js rsfrg_rt_type_error"
+    "cmp rcx, 62"
+    "jg rsfrg_rt_type_error"
+    "shl rax, cl"
+    "shl rax, 3"
+    "ret"
+
+    "rsfrg_rt_bit_shr:"
+    "mov rax, [rsi]"
+    "mov rcx, [rsi + 8]"
+    "mov r8, rax"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "mov r8, rcx"
+    "and r8, 7"
+    "jne rsfrg_rt_type_error"
+    "sar rax, 3"
+    "sar rcx, 3"
+    "test rcx, rcx"
+    "js rsfrg_rt_type_error"
+    "cmp rcx, 62"
+    "jg rsfrg_rt_type_error"
+    "sar rax, cl"
     "shl rax, 3"
     "ret"
 
@@ -6265,10 +6388,559 @@
     "call rsfrg_rt_make_float_bits"
     "ret"))
 
+; Windows x86-64 PE syscall translation runtime. x86_asm rewrites every
+; emitted Linux `syscall` instruction to `call rsfrg_win_syscall`; this shim
+; maps the Linux syscall subset used by the runtime onto imported kernel32
+; APIs (Win64 ABI) and restores the internal SysV-style register state.
+(define (rsfrg-x86-windows-import-names)
+  (rsfrg-pe64-kernel32-imports))
+
+(define (rsfrg-x86-windows-iat-lines names)
+  (if (null? names)
+      nil
+      (cons
+        (string-append "rsfrg_iat_" (car names) ": .quad 0")
+        (rsfrg-x86-windows-iat-lines (cdr names)))))
+
+(define (rsfrg-x86-windows-runtime-lines)
+  (list
+    ".text"
+    "_start_windows:"
+    "mov [rip + rsfrg_stack_top], rsp"
+    "xor rax, rax"
+    "mov [rip + rsfrg_host_call_ptr], rax"
+    "call rsfrg_win_init_args"
+    "call rsfrg_win_init_env"
+    "lea rax, [rip + rsfrg_win_env_table]"
+    "mov [rip + rsfrg_envp], rax"
+    "jmp _start_frame"
+
+    "rsfrg_win_init_args:"
+    "push rbp"
+    "mov rbp, rsp"
+    "and rsp, -16"
+    "sub rsp, 64"
+    "mov rax, [rip + rsfrg_iat_GetCommandLineA]"
+    "call rax"
+    "mov rsi, rax"
+    "lea rdi, [rip + rsfrg_win_argbuf]"
+    "lea rbx, [rip + rsfrg_win_argv_table]"
+    "xor r12, r12"
+    "xor r13, r13"
+    "rsfrg_win_arg_loop:"
+    "movzx eax, byte ptr [rsi]"
+    "test eax, eax"
+    "je rsfrg_win_arg_end"
+    "cmp eax, 34"
+    "je rsfrg_win_arg_quote"
+    "cmp eax, 32"
+    "je rsfrg_win_arg_space"
+    "cmp eax, 9"
+    "je rsfrg_win_arg_space"
+    "cmp r13, 0"
+    "jne rsfrg_win_arg_store"
+    "cmp r12, 32"
+    "jge rsfrg_win_arg_store"
+    "mov [rbx], rdi"
+    "add rbx, 8"
+    "mov r13, 1"
+    "rsfrg_win_arg_store:"
+    "mov [rdi], al"
+    "inc rdi"
+    "inc rsi"
+    "jmp rsfrg_win_arg_loop"
+    "rsfrg_win_arg_quote:"
+    "inc rsi"
+    "rsfrg_win_arg_quote_loop:"
+    "movzx eax, byte ptr [rsi]"
+    "test eax, eax"
+    "je rsfrg_win_arg_end"
+    "cmp eax, 34"
+    "je rsfrg_win_arg_quote_end"
+    "cmp r13, 0"
+    "jne rsfrg_win_arg_quote_store"
+    "cmp r12, 32"
+    "jge rsfrg_win_arg_quote_store"
+    "mov [rbx], rdi"
+    "add rbx, 8"
+    "mov r13, 1"
+    "rsfrg_win_arg_quote_store:"
+    "mov [rdi], al"
+    "inc rdi"
+    "inc rsi"
+    "jmp rsfrg_win_arg_quote_loop"
+    "rsfrg_win_arg_quote_end:"
+    "inc rsi"
+    "jmp rsfrg_win_arg_loop"
+    "rsfrg_win_arg_space:"
+    "cmp r13, 0"
+    "je rsfrg_win_arg_space_skip"
+    "mov byte ptr [rdi], 0"
+    "inc rdi"
+    "inc r12"
+    "xor r13, r13"
+    "rsfrg_win_arg_space_skip:"
+    "inc rsi"
+    "jmp rsfrg_win_arg_loop"
+    "rsfrg_win_arg_end:"
+    "cmp r13, 0"
+    "je rsfrg_win_arg_done"
+    "mov byte ptr [rdi], 0"
+    "inc rdi"
+    "inc r12"
+    "rsfrg_win_arg_done:"
+    "mov [rip + rsfrg_argc], r12"
+    "lea rax, [rip + rsfrg_win_argv_table]"
+    "mov [rip + rsfrg_argv], rax"
+    "mov qword ptr [rbx], 0"
+    "mov rsp, rbp"
+    "pop rbp"
+    "ret"
+
+    "rsfrg_win_init_env:"
+    "push rbp"
+    "mov rbp, rsp"
+    "and rsp, -16"
+    "sub rsp, 64"
+    "mov rax, [rip + rsfrg_iat_GetEnvironmentStringsA]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_env_empty"
+    "mov rsi, rax"
+    "lea rdi, [rip + rsfrg_win_env_table]"
+    "rsfrg_win_env_loop:"
+    "movzx ecx, byte ptr [rsi]"
+    "test ecx, ecx"
+    "je rsfrg_win_env_done"
+    "mov [rdi], rsi"
+    "add rdi, 8"
+    "rsfrg_win_env_scan:"
+    "movzx ecx, byte ptr [rsi]"
+    "test ecx, ecx"
+    "je rsfrg_win_env_next"
+    "inc rsi"
+    "jmp rsfrg_win_env_scan"
+    "rsfrg_win_env_next:"
+    "inc rsi"
+    "jmp rsfrg_win_env_loop"
+    "rsfrg_win_env_done:"
+    "mov qword ptr [rdi], 0"
+    "jmp rsfrg_win_env_return"
+    "rsfrg_win_env_empty:"
+    "lea rdi, [rip + rsfrg_win_env_table]"
+    "mov qword ptr [rdi], 0"
+    "rsfrg_win_env_return:"
+    "mov rsp, rbp"
+    "pop rbp"
+    "ret"
+
+    "rsfrg_win_syscall:"
+    "push rbp"
+    "mov rbp, rsp"
+    "sub rsp, 128"
+    "mov [rbp - 8], rbx"
+    "mov [rbp - 16], rcx"
+    "mov [rbp - 24], rdx"
+    "mov [rbp - 32], rsi"
+    "mov [rbp - 40], rdi"
+    "mov [rbp - 48], r8"
+    "mov [rbp - 56], r9"
+    "mov [rbp - 64], r10"
+    "mov [rbp - 72], r11"
+    "mov [rbp - 80], r12"
+    "mov [rbp - 88], r13"
+    "mov [rbp - 96], r14"
+    "mov [rbp - 104], r15"
+    "and rsp, -16"
+    "sub rsp, 256"
+    "cmp rax, 1"
+    "je rsfrg_win_sys_write"
+    "cmp rax, 0"
+    "je rsfrg_win_sys_read"
+    "cmp rax, 60"
+    "je rsfrg_win_sys_exit"
+    "cmp rax, 3"
+    "je rsfrg_win_sys_close"
+    "cmp rax, 257"
+    "je rsfrg_win_sys_openat"
+    "cmp rax, 5"
+    "je rsfrg_win_sys_fstat"
+    "cmp rax, 21"
+    "je rsfrg_win_sys_access"
+    "cmp rax, 83"
+    "je rsfrg_win_sys_mkdir"
+    "cmp rax, 87"
+    "je rsfrg_win_sys_unlink"
+    "cmp rax, 90"
+    "je rsfrg_win_sys_chmod"
+    "cmp rax, 217"
+    "je rsfrg_win_sys_getdents"
+    "cmp rax, 9"
+    "je rsfrg_win_sys_mmap"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_write:"
+    "mov rax, [rbp - 32]"
+    "mov [rbp - 112], rax"
+    "mov rax, [rbp - 24]"
+    "mov [rbp - 120], rax"
+    "mov rcx, [rbp - 40]"
+    "cmp rcx, 1"
+    "je rsfrg_win_write_stdout"
+    "cmp rcx, 2"
+    "je rsfrg_win_write_stderr"
+    "jmp rsfrg_win_write_have_handle"
+    "rsfrg_win_write_stdout:"
+    "mov rcx, -11"
+    "mov rax, [rip + rsfrg_iat_GetStdHandle]"
+    "call rax"
+    "mov rcx, rax"
+    "jmp rsfrg_win_write_have_handle"
+    "rsfrg_win_write_stderr:"
+    "mov rcx, -12"
+    "mov rax, [rip + rsfrg_iat_GetStdHandle]"
+    "call rax"
+    "mov rcx, rax"
+    "rsfrg_win_write_have_handle:"
+    "mov rdx, [rbp - 112]"
+    "mov r8, [rbp - 120]"
+    "lea r9, [rsp + 64]"
+    "xor eax, eax"
+    "mov [rsp + 64], rax"
+    "mov [rsp + 32], rax"
+    "mov rax, [rip + rsfrg_iat_WriteFile]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_write_fail"
+    "mov rax, [rsp + 64]"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_write_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_read:"
+    "mov rax, [rbp - 32]"
+    "mov [rbp - 112], rax"
+    "mov rax, [rbp - 24]"
+    "mov [rbp - 120], rax"
+    "mov rcx, [rbp - 40]"
+    "cmp rcx, 0"
+    "jne rsfrg_win_read_have_handle"
+    "mov rcx, -10"
+    "mov rax, [rip + rsfrg_iat_GetStdHandle]"
+    "call rax"
+    "mov rcx, rax"
+    "rsfrg_win_read_have_handle:"
+    "mov rdx, [rbp - 112]"
+    "mov r8, [rbp - 120]"
+    "lea r9, [rsp + 64]"
+    "xor eax, eax"
+    "mov [rsp + 64], rax"
+    "mov [rsp + 32], rax"
+    "mov rax, [rip + rsfrg_iat_ReadFile]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_read_fail"
+    "mov rax, [rsp + 64]"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_read_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_exit:"
+    "mov rcx, [rbp - 40]"
+    "mov rax, [rip + rsfrg_iat_ExitProcess]"
+    "call rax"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_close:"
+    "mov rax, [rbp - 40]"
+    "mov rcx, 1179991620"
+    "cmp rax, rcx"
+    "je rsfrg_win_close_dir"
+    "mov rcx, [rbp - 40]"
+    "mov rax, [rip + rsfrg_iat_CloseHandle]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_close_fail"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_close_dir:"
+    "mov rcx, [rip + rsfrg_win_find_handle]"
+    "mov rax, [rip + rsfrg_iat_FindClose]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_close_fail"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_close_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_openat:"
+    "mov rcx, [rbp - 32]"
+    "mov rax, [rbp - 24]"
+    "cmp rax, 577"
+    "je rsfrg_win_open_write"
+    "cmp rax, 65536"
+    "je rsfrg_win_open_dir"
+    "mov rdx, -2147483648"
+    "mov r8, 7"
+    "xor r9, r9"
+    "mov rax, 3"
+    "mov [rsp + 32], rax"
+    "mov rax, 128"
+    "mov [rsp + 40], rax"
+    "xor eax, eax"
+    "mov [rsp + 48], rax"
+    "jmp rsfrg_win_open_call"
+    "rsfrg_win_open_write:"
+    "mov rdx, 1073741824"
+    "mov r8, 7"
+    "xor r9, r9"
+    "mov rax, 2"
+    "mov [rsp + 32], rax"
+    "mov rax, 128"
+    "mov [rsp + 40], rax"
+    "xor eax, eax"
+    "mov [rsp + 48], rax"
+    "jmp rsfrg_win_open_call"
+    "rsfrg_win_open_dir:"
+    "mov rcx, [rbp - 32]"
+    "mov rax, [rip + rsfrg_iat_GetFileAttributesA]"
+    "call rax"
+    "cmp eax, 4294967295"
+    "je rsfrg_win_open_fail"
+    "test rax, 16"
+    "je rsfrg_win_open_fail"
+    "mov r8, [rbp - 32]"
+    "lea r9, [rip + rsfrg_win_find_pattern]"
+    "xor r11, r11"
+    "rsfrg_win_pattern_loop:"
+    "movzx r10d, byte ptr [r8]"
+    "test r10d, r10d"
+    "je rsfrg_win_pattern_done"
+    "cmp r10d, 47"
+    "jne rsfrg_win_pattern_store"
+    "mov r10d, 92"
+    "rsfrg_win_pattern_store:"
+    "mov [r9], r10b"
+    "mov r11d, r10d"
+    "inc r8"
+    "inc r9"
+    "jmp rsfrg_win_pattern_loop"
+    "rsfrg_win_pattern_done:"
+    "cmp r11d, 92"
+    "je rsfrg_win_pattern_star"
+    "mov r10d, 92"
+    "mov [r9], r10b"
+    "inc r9"
+    "rsfrg_win_pattern_star:"
+    "mov r10d, 42"
+    "mov [r9], r10b"
+    "inc r9"
+    "xor r10d, r10d"
+    "mov [r9], r10b"
+    "lea rcx, [rip + rsfrg_win_find_pattern]"
+    "lea rdx, [rip + rsfrg_win_find_data]"
+    "mov rax, [rip + rsfrg_iat_FindFirstFileA]"
+    "call rax"
+    "cmp rax, -1"
+    "je rsfrg_win_open_fail"
+    "mov [rip + rsfrg_win_find_handle], rax"
+    "mov rax, 1"
+    "mov [rip + rsfrg_win_find_first], rax"
+    "mov rax, 1179991620"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_open_call:"
+    "mov rax, [rip + rsfrg_iat_CreateFileA]"
+    "call rax"
+    "cmp rax, -1"
+    "je rsfrg_win_open_fail"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_open_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_fstat:"
+    "mov rcx, [rbp - 40]"
+    "mov rax, [rbp - 32]"
+    "mov [rbp - 112], rax"
+    "lea rdx, [rsp + 64]"
+    "mov rax, [rip + rsfrg_iat_GetFileSizeEx]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_fstat_fail"
+    "mov rax, [rsp + 64]"
+    "mov rdx, [rbp - 112]"
+    "mov [rdx + 48], rax"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_fstat_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_access:"
+    "mov rcx, [rbp - 40]"
+    "mov rax, [rip + rsfrg_iat_GetFileAttributesA]"
+    "call rax"
+    "cmp eax, 4294967295"
+    "je rsfrg_win_access_fail"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_access_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_mkdir:"
+    "mov rcx, [rbp - 40]"
+    "xor rdx, rdx"
+    "mov rax, [rip + rsfrg_iat_CreateDirectoryA]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_mkdir_fail"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_mkdir_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_unlink:"
+    "mov rcx, [rbp - 40]"
+    "mov rax, [rip + rsfrg_iat_DeleteFileA]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_unlink_fail"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_unlink_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_chmod:"
+    "mov rcx, [rbp - 40]"
+    "mov rax, [rip + rsfrg_iat_GetFileAttributesA]"
+    "call rax"
+    "cmp eax, 4294967295"
+    "je rsfrg_win_chmod_fail"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_chmod_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_getdents:"
+    "mov rax, [rip + rsfrg_win_find_first]"
+    "test rax, rax"
+    "jne rsfrg_win_getdents_have"
+    "mov rcx, [rip + rsfrg_win_find_handle]"
+    "lea rdx, [rip + rsfrg_win_find_data]"
+    "mov rax, [rip + rsfrg_iat_FindNextFileA]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_getdents_done"
+    "rsfrg_win_getdents_have:"
+    "xor rax, rax"
+    "mov [rip + rsfrg_win_find_first], rax"
+    "mov r8, [rbp - 32]"
+    "xor rcx, rcx"
+    "mov [r8], rcx"
+    "mov [r8 + 8], rcx"
+    "mov [r8 + 18], cl"
+    "lea r9, [rip + rsfrg_win_find_data]"
+    "add r9, 44"
+    "lea r10, [r8 + 19]"
+    "xor r11, r11"
+    "rsfrg_win_getdents_copy:"
+    "movzx eax, byte ptr [r9]"
+    "test eax, eax"
+    "je rsfrg_win_getdents_copy_done"
+    "mov [r10], al"
+    "inc r9"
+    "inc r10"
+    "inc r11"
+    "jmp rsfrg_win_getdents_copy"
+    "rsfrg_win_getdents_copy_done:"
+    "mov byte ptr [r10], 0"
+    "mov rax, r11"
+    "add rax, 27"
+    "and rax, -8"
+    "mov r9, rax"
+    "mov rcx, rax"
+    "and rcx, 255"
+    "mov [r8 + 16], cl"
+    "mov rcx, r9"
+    "shr rcx, 8"
+    "and rcx, 255"
+    "mov [r8 + 17], cl"
+    "mov rax, r9"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_getdents_done:"
+    "xor eax, eax"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_sys_mmap:"
+    "xor rcx, rcx"
+    "mov rdx, [rbp - 32]"
+    "mov r8, 12288"
+    "mov r9, 4"
+    "mov rax, [rip + rsfrg_iat_VirtualAlloc]"
+    "call rax"
+    "test rax, rax"
+    "je rsfrg_win_mmap_fail"
+    "jmp rsfrg_win_return"
+    "rsfrg_win_mmap_fail:"
+    "mov rax, -1"
+    "jmp rsfrg_win_return"
+
+    "rsfrg_win_return:"
+    "mov rbx, [rbp - 8]"
+    "mov rcx, [rbp - 16]"
+    "mov rdx, [rbp - 24]"
+    "mov rsi, [rbp - 32]"
+    "mov rdi, [rbp - 40]"
+    "mov r8, [rbp - 48]"
+    "mov r9, [rbp - 56]"
+    "mov r10, [rbp - 64]"
+    "mov r11, [rbp - 72]"
+    "mov r12, [rbp - 80]"
+    "mov r13, [rbp - 88]"
+    "mov r14, [rbp - 96]"
+    "mov r15, [rbp - 104]"
+    "mov rsp, rbp"
+    "pop rbp"
+    "ret"))
+
+(define (rsfrg-x86-windows-data-lines)
+  (append
+    (list ".data" ".align 8")
+    (rsfrg-x86-windows-iat-lines (rsfrg-x86-windows-import-names))
+    (list
+      ".section .bss"
+      ".align 8"
+      "rsfrg_win_argv_table: .skip 272"
+      ".align 8"
+      "rsfrg_win_argbuf: .skip 4096"
+      ".align 8"
+      "rsfrg_win_env_table: .skip 4096"
+      ".align 8"
+      "rsfrg_win_find_data: .skip 512"
+      ".align 8"
+      "rsfrg_win_find_pattern: .skip 2048"
+      ".align 8"
+      "rsfrg_win_find_handle: .skip 8"
+      ".align 8"
+      "rsfrg_win_find_first: .skip 8")))
+
 (define (rsfrg-x86-runtime-with-entries)
   (append
     (rsfrg-x86-runtime-lines)
     (rsfrg-x86-host-runtime-lines)
+    (if rsfrg-x86-windows-target
+        (rsfrg-x86-windows-runtime-lines)
+        nil)
     (rsfrg-x86-external-entry-lines rsfrg-x86-external-constants)))
 
 (define (rsfrg-x86-global-lines count)
@@ -6528,7 +7200,8 @@
     ".align 8"
     "rsfrg_data_tok_buf: .skip 512"))
 
-(define (rsfrg-x86-compile-program irs file)
+(define (rsfrg-x86-compile-program-with-os irs file os)
+  (set! rsfrg-x86-windows-target (equal? os "windows"))
   (rsfrg-x86-reset file)
   (let* ((global-count (rsfrg-x86-count-globals irs))
          (dispatch-entries (rsfrg-x86-collect-dispatch-entries irs nil))
@@ -6603,8 +7276,30 @@
              (rsfrg-x86-dispatch-lines dispatch-entries)
              (rsfrg-x86-rodata-lines)
              (rsfrg-x86-constant-lines)
-             (rsfrg-x86-bss-lines))))
+             (rsfrg-x86-bss-lines)
+             (if rsfrg-x86-windows-target
+                 (rsfrg-x86-windows-data-lines)
+                 nil))))
     (string-append (rsfrg-x86-join all-lines) "\n")))
+
+(define (rsfrg-x86-compile-program irs file)
+  (rsfrg-x86-compile-program-with-os irs file "linux"))
+
+(define (rsfrg-x86-compile-program-result-for-os irs file os)
+  (let ((caught
+          (catch-result 'rsfrg-x86-error
+            (lambda ()
+              (rsfrg-x86-compile-program-with-os irs file os)))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (let ((info (nth 1 caught)))
+          (list #f
+                (nth 0 info)
+                "x86"
+                (nth 4 info)
+                (nth 1 info)
+                (nth 2 info)
+                (nth 3 info))))))
 
 (define (rsfrg-x86-compile-program-result irs file)
   (let ((caught

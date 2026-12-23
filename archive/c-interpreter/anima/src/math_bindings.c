@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <stdint.h>
 #ifdef _WIN32
 #include <direct.h>
 #include <string.h>
@@ -55,6 +56,88 @@ static lisp_value *builtin_math_floor(lisp_env *env, lisp_value *args) {
         return lisp_nil();
     }
     return lisp_number(floor(args->data.cons.car->data.number));
+}
+
+static lisp_value *math_bit_binary(lisp_env *env, lisp_value *args,
+                                     const char *name, int operation) {
+    (void)env;
+    (void)name;
+    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_CONS ||
+        args->data.cons.cdr->data.cons.cdr->type != LISP_NIL ||
+        args->data.cons.car->type != LISP_NUMBER ||
+        args->data.cons.cdr->data.cons.car->type != LISP_NUMBER) {
+        lisp_transaction_error("bitwise operation expects two integer arguments");
+        return lisp_nil();
+    }
+    double da = args->data.cons.car->data.number;
+    double db = args->data.cons.cdr->data.cons.car->data.number;
+    if (!isfinite(da) || !isfinite(db) ||
+        floor(da) != da || floor(db) != db ||
+        da < -9007199254740992.0 || da > 9007199254740992.0 ||
+        db < -9007199254740992.0 || db > 9007199254740992.0) {
+        lisp_transaction_error("bitwise operation expects integer arguments");
+        return lisp_nil();
+    }
+    int64_t a = (int64_t)da;
+    int64_t b = (int64_t)db;
+    int64_t result = 0;
+    if (operation == 0) result = a & b;
+    else if (operation == 1) result = a | b;
+    else if (operation == 2) result = a ^ b;
+    else if (operation == 3) {
+        if (b < 0 || b > 62) {
+            lisp_transaction_error("bit-shl shift count must be 0..62");
+            return lisp_nil();
+        }
+        result = (int64_t)((uint64_t)a << (unsigned)b);
+    } else {
+        if (b < 0 || b > 62) {
+            lisp_transaction_error("bit-shr shift count must be 0..62");
+            return lisp_nil();
+        }
+        uint64_t ua = (uint64_t)a;
+        uint64_t shifted = a >= 0
+            ? (ua >> (unsigned)b)
+            : ~((uint64_t)(~ua) >> (unsigned)b);
+        result = (int64_t)shifted;
+    }
+    return lisp_number((double)result);
+}
+
+static lisp_value *builtin_bit_and(lisp_env *env, lisp_value *args) {
+    return math_bit_binary(env, args, "bit-and", 0);
+}
+
+static lisp_value *builtin_bit_or(lisp_env *env, lisp_value *args) {
+    return math_bit_binary(env, args, "bit-or", 1);
+}
+
+static lisp_value *builtin_bit_xor(lisp_env *env, lisp_value *args) {
+    return math_bit_binary(env, args, "bit-xor", 2);
+}
+
+static lisp_value *builtin_bit_shl(lisp_env *env, lisp_value *args) {
+    return math_bit_binary(env, args, "bit-shl", 3);
+}
+
+static lisp_value *builtin_bit_shr(lisp_env *env, lisp_value *args) {
+    return math_bit_binary(env, args, "bit-shr", 4);
+}
+
+static lisp_value *builtin_bit_not(lisp_env *env, lisp_value *args) {
+    (void)env;
+    if (args->type != LISP_CONS || args->data.cons.cdr->type != LISP_NIL ||
+        args->data.cons.car->type != LISP_NUMBER) {
+        lisp_transaction_error("bit-not expects one integer argument");
+        return lisp_nil();
+    }
+    double value = args->data.cons.car->data.number;
+    if (!isfinite(value) || floor(value) != value ||
+        value < -9007199254740992.0 || value > 9007199254740992.0) {
+        lisp_transaction_error("bit-not expects an integer argument");
+        return lisp_nil();
+    }
+    return lisp_number((double)(~(int64_t)value));
 }
 
 static lisp_value *builtin_math_tan(lisp_env *env, lisp_value *args) {
@@ -253,6 +336,12 @@ void math_bindings_register(lisp_env *env) {
     lisp_env_define(env, "sin", lisp_builtin(builtin_math_sin, "sin"));
     lisp_env_define(env, "cos", lisp_builtin(builtin_math_cos, "cos"));
     lisp_env_define(env, "floor", lisp_builtin(builtin_math_floor, "floor"));
+    lisp_env_define(env, "bit-and", lisp_builtin(builtin_bit_and, "bit-and"));
+    lisp_env_define(env, "bit-or", lisp_builtin(builtin_bit_or, "bit-or"));
+    lisp_env_define(env, "bit-xor", lisp_builtin(builtin_bit_xor, "bit-xor"));
+    lisp_env_define(env, "bit-not", lisp_builtin(builtin_bit_not, "bit-not"));
+    lisp_env_define(env, "bit-shl", lisp_builtin(builtin_bit_shl, "bit-shl"));
+    lisp_env_define(env, "bit-shr", lisp_builtin(builtin_bit_shr, "bit-shr"));
     lisp_env_define(env, "tan", lisp_builtin(builtin_math_tan, "tan"));
     lisp_env_define(env, "atan2", lisp_builtin(builtin_math_atan2, "atan2"));
     lisp_env_define(env, "sqrt", lisp_builtin(builtin_math_sqrt, "sqrt"));

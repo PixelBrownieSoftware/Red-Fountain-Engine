@@ -1,0 +1,627 @@
+; Red Stone Forge AArch64 machine-code builder and encoder.
+;
+; Builds the same target-neutral image shape consumed by elf64.real:
+;   ((text data rodata bss) labels fixups)
+; Rather than parsing GNU as text for this target, the AArch64 backend emits
+; fixed-width 32-bit little-endian instruction words directly through these
+; helpers.  Sections hold reversed byte lists while building and are reversed
+; once in rsfrg-a64-build-image.
+;
+; In Windows PE mode, SVC is emitted as an a64_bl fixup to rsfrg_win_syscall
+; so the shared runtime can run under the kernel32 translation shim.
+;
+; Fixup kinds emitted for AArch64:
+;   a64_adrp       patch instruction at offset; addend = Rd
+;   a64_add_lo12   patch add xd, xd, #lo12; addend = Rd
+;   a64_b          patch B label (addend unused)
+;   a64_bl         patch BL label (addend unused)
+;   a64_bcond      patch B.cond label; addend = cond code 0..15
+;   a64_cbz        patch CBZ xRt, label; addend = Rt
+;   a64_cbnz       patch CBNZ xRt, label; addend = Rt
+
+(define rsfrg-a64-section "text")
+(define rsfrg-a64-text-rev nil)
+(define rsfrg-a64-text-len 0)
+(define rsfrg-a64-data-rev nil)
+(define rsfrg-a64-data-len 0)
+(define rsfrg-a64-rodata-rev nil)
+(define rsfrg-a64-rodata-len 0)
+(define rsfrg-a64-bss-len 0)
+(define rsfrg-a64-labels-rev nil)
+(define rsfrg-a64-fixups-rev nil)
+(define rsfrg-a64-windows-mode #f)
+
+(define (rsfrg-a64-set-windows-mode flag)
+  (set! rsfrg-a64-windows-mode flag))
+
+; AArch64 condition codes.
+(define rsfrg-a64-cond-eq 0)
+(define rsfrg-a64-cond-ne 1)
+(define rsfrg-a64-cond-lt 11)
+(define rsfrg-a64-cond-gt 12)
+(define rsfrg-a64-cond-le 13)
+(define rsfrg-a64-cond-ge 10)
+(define rsfrg-a64-cond-hi 8)
+(define rsfrg-a64-cond-hs 2)
+(define rsfrg-a64-cond-lo 3)
+(define rsfrg-a64-cond-ls 9)
+
+(define (rsfrg-a64-reset)
+  (set! rsfrg-a64-section "text")
+  (set! rsfrg-a64-text-rev nil)
+  (set! rsfrg-a64-text-len 0)
+  (set! rsfrg-a64-data-rev nil)
+  (set! rsfrg-a64-data-len 0)
+  (set! rsfrg-a64-rodata-rev nil)
+  (set! rsfrg-a64-rodata-len 0)
+  (set! rsfrg-a64-bss-len 0)
+  (set! rsfrg-a64-labels-rev nil)
+  (set! rsfrg-a64-fixups-rev nil))
+
+(define (rsfrg-a64-set-section name)
+  (set! rsfrg-a64-section name))
+
+(define (rsfrg-a64-current-offset)
+  (cond
+    ((equal? rsfrg-a64-section "text") rsfrg-a64-text-len)
+    ((equal? rsfrg-a64-section "data") rsfrg-a64-data-len)
+    ((equal? rsfrg-a64-section "rodata") rsfrg-a64-rodata-len)
+    (else rsfrg-a64-bss-len)))
+
+(define (rsfrg-a64-emit-byte-raw byte)
+  (cond
+    ((equal? rsfrg-a64-section "text")
+     (set! rsfrg-a64-text-rev (cons byte rsfrg-a64-text-rev))
+     (set! rsfrg-a64-text-len (+ rsfrg-a64-text-len 1)))
+    ((equal? rsfrg-a64-section "data")
+     (set! rsfrg-a64-data-rev (cons byte rsfrg-a64-data-rev))
+     (set! rsfrg-a64-data-len (+ rsfrg-a64-data-len 1)))
+    ((equal? rsfrg-a64-section "rodata")
+     (set! rsfrg-a64-rodata-rev (cons byte rsfrg-a64-rodata-rev))
+     (set! rsfrg-a64-rodata-len (+ rsfrg-a64-rodata-len 1)))
+    (else
+     (set! rsfrg-a64-bss-len (+ rsfrg-a64-bss-len 1)))))
+
+(define (rsfrg-a64-emit-byte byte)
+  (rsfrg-a64-emit-byte-raw (bit-and byte 255)))
+
+(define (rsfrg-a64-emit-bytes-loop bytes)
+  (if (null? bytes)
+      #t
+      (begin
+        (rsfrg-a64-emit-byte (car bytes))
+        (rsfrg-a64-emit-bytes-loop (cdr bytes)))))
+
+(define (rsfrg-a64-emit-bytes bytes)
+  (rsfrg-a64-emit-bytes-loop bytes))
+
+(define (rsfrg-a64-emit-u32 value)
+  (rsfrg-a64-emit-byte (bit-and value 255))
+  (rsfrg-a64-emit-byte (bit-and (bit-shr value 8) 255))
+  (rsfrg-a64-emit-byte (bit-and (bit-shr value 16) 255))
+  (rsfrg-a64-emit-byte (bit-and (bit-shr value 24) 255)))
+
+(define (rsfrg-a64-emit-u64 value)
+  (rsfrg-a64-emit-u32 (bit-and value 4294967295))
+  (rsfrg-a64-emit-u32 (bit-and (bit-shr value 32) 4294967295)))
+
+(define (rsfrg-a64-label name)
+  (let ((entry (list name rsfrg-a64-section
+                     (rsfrg-a64-current-offset))))
+    (set! rsfrg-a64-labels-rev (cons entry rsfrg-a64-labels-rev))
+    name))
+
+(define (rsfrg-a64-fixup kind label addend)
+  (let ((fixup (list kind rsfrg-a64-section
+                     (rsfrg-a64-current-offset) 0 label addend)))
+    ; Consuming current offset then emitting the placeholder word keeps the
+    ; patch offset equal to the instruction start.
+    (set! rsfrg-a64-fixups-rev (cons fixup rsfrg-a64-fixups-rev))
+    fixup))
+
+(define (rsfrg-a64-align section alignment)
+  (rsfrg-a64-set-section section)
+  (let ((offset (rsfrg-a64-current-offset)))
+    (let ((rem (- offset (* alignment (floor (/ offset alignment))))))
+      (if (= rem 0)
+          #t
+          (begin
+            (rsfrg-a64-emit-byte 0)
+            (rsfrg-a64-align section alignment))))))
+
+(define (rsfrg-a64-build-image)
+  (list
+    (list
+      (list "text" (reverse rsfrg-a64-text-rev) rsfrg-a64-text-len)
+      (list "data" (reverse rsfrg-a64-data-rev) rsfrg-a64-data-len)
+      (list "rodata" (reverse rsfrg-a64-rodata-rev) rsfrg-a64-rodata-len)
+      (list "bss" nil rsfrg-a64-bss-len))
+    (reverse rsfrg-a64-labels-rev)
+    (reverse rsfrg-a64-fixups-rev)))
+
+; ------------------------------------------------------------ encoders
+
+(define (rsfrg-a64-reg value)
+  (bit-and value 31))
+
+(define (rsfrg-a64-or2 a b) (bit-or a b))
+(define (rsfrg-a64-or3 a b c) (bit-or (bit-or a b) c))
+(define (rsfrg-a64-or4 a b c d) (bit-or (bit-or (bit-or a b) c) d))
+
+(define (rsfrg-a64-movz rd imm16 hw)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 3531603968 ; 0xD2800000
+                   (bit-shl (bit-and hw 3) 21)
+                   (bit-shl (bit-and imm16 65535) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-movk rd imm16 hw)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 4068474880 ; 0xF2800000
+                   (bit-shl (bit-and hw 3) 21)
+                   (bit-shl (bit-and imm16 65535) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-imm16-limb value index)
+  (bit-and (bit-shr value (* index 16)) 65535))
+
+(define (rsfrg-a64-emit-load-imm64 rd value)
+  ; Normalize signed values into four 16-bit two's-complement limbs by
+  ; repeated exact division through the modular remainder.
+  (let ((lo (bit-and value 65535))
+        (rest (floor (/ (- value (bit-and value 65535)) 65536))))
+    (let ((u1 (bit-and rest 65535))
+          (rest1 (floor (/ (- rest (bit-and rest 65535)) 65536))))
+      (let ((u2 (bit-and rest1 65535))
+            (rest2 (floor (/ (- rest1 (bit-and rest1 65535)) 65536))))
+        (let ((u3 (bit-and rest2 65535)))
+          (rsfrg-a64-movz rd lo 0)
+          (if (= u1 0) #t (rsfrg-a64-movk rd u1 1))
+          (if (= u2 0) #t (rsfrg-a64-movk rd u2 2))
+          (if (= u3 0) #t (rsfrg-a64-movk rd u3 3)))))))
+
+(define (rsfrg-a64-mov rd rn)
+  (if (or (= rd 31) (= rn 31))
+      (rsfrg-a64-emit-u32
+        (rsfrg-a64-or3 2432696320 ; 0x91000000 add imm
+                       (bit-shl (rsfrg-a64-reg rn) 5)
+                       (rsfrg-a64-reg rd)))
+      (rsfrg-a64-emit-u32
+        (rsfrg-a64-or3 2852127712 ; 0xAA0003E0 orr rd, xzr, rm
+                       (bit-shl (rsfrg-a64-reg rn) 16)
+                       (rsfrg-a64-reg rd)))))
+
+(define (rsfrg-a64-addi rd rn imm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2432696320 ; 0x91000000
+                   (bit-shl (bit-and imm 4095) 10)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-subi rd rn imm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 3506438144 ; 0xD1000000
+                   (bit-shl (bit-and imm 4095) 10)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-add-reg rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2332033024 ; 0x8B000000 add shifted register
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-subr rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 3405774848 ; 0xCB000000
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-cmpr rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 3942645791 ; 0xEB00001F SUBS xzr, xn, xm
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5))))
+
+(define (rsfrg-a64-cmpi rn imm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 4043309087 ; 0xF100001F SUBS xzr, xn, #imm
+                   (bit-shl (bit-and imm 4095) 10)
+                   (bit-shl (rsfrg-a64-reg rn) 5))))
+
+(define (rsfrg-a64-andr rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2315255808 ; 0x8A000000
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-orr rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2852126720 ; 0xAA000000
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-eor rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 3388997632 ; 0xCA000000 EOR
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-tst rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 3925868575 ; 0xEA00001F ANDS xzr, xn, xm
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5))))
+
+(define (rsfrg-a64-lsl-imm rd rn amount)
+  (let ((shift (bit-and amount 63)))
+    (rsfrg-a64-emit-u32
+      (rsfrg-a64-or4 3544186880 ; 0xD3400000 UBFM
+                     (bit-shl (bit-and (- 64 shift) 63) 16)
+                     (bit-shl (bit-and (- 63 shift) 63) 10)
+                     (rsfrg-a64-or2 (bit-shl (rsfrg-a64-reg rn) 5)
+                                    (rsfrg-a64-reg rd))))))
+
+(define (rsfrg-a64-lsr-imm rd rn amount)
+  (let ((shift (bit-and amount 63)))
+    (rsfrg-a64-emit-u32
+      (rsfrg-a64-or4 3544186880 ; 0xD3400000 UBFM
+                     (bit-shl shift 16)
+                     (bit-shl 63 10)
+                     (rsfrg-a64-or2 (bit-shl (rsfrg-a64-reg rn) 5)
+                                    (rsfrg-a64-reg rd))))))
+
+(define (rsfrg-a64-asr-imm rd rn amount)
+  (let ((shift (bit-and amount 63)))
+    (rsfrg-a64-emit-u32
+      (rsfrg-a64-or4 2470445056 ; 0x93400000 SBFM
+                     (bit-shl shift 16)
+                     (bit-shl 63 10)
+                     (rsfrg-a64-or2 (bit-shl (rsfrg-a64-reg rn) 5)
+                                    (rsfrg-a64-reg rd))))))
+
+(define (rsfrg-a64-lsl-reg rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2596282368 ; 0x9AC02000 LSLV
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-lsr-reg rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2596283392 ; 0x9AC02400 LSRV
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-mul rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2600500224 ; 0x9B007C00 MUL (MADD xd,xn,xm,xzr)
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-sdiv rd rn rm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2596277248 ; 0x9AC00C00 SDIV
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-msub rd rn rm ra)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2600501248 ; 0x9B008000 MSUB
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (rsfrg-a64-or2 (bit-shl (rsfrg-a64-reg ra) 10)
+                                  (bit-shl (rsfrg-a64-reg rn) 5))
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-ldr-x rd rn imm)
+  (if (and (>= imm -256) (<= imm 255))
+      (rsfrg-a64-ldur-x rd rn imm)
+      (rsfrg-a64-emit-u32
+        (rsfrg-a64-or4 4181721088 ; 0xF9400000 LDR x, [xn, #imm]
+                       (bit-shl (bit-and (floor (/ imm 8)) 16383) 10)
+                       (bit-shl (rsfrg-a64-reg rn) 5)
+                       (rsfrg-a64-reg rd)))))
+
+(define (rsfrg-a64-str-x rt rn imm)
+  (if (and (>= imm -256) (<= imm 255))
+      (rsfrg-a64-stur-x rt rn imm)
+      (rsfrg-a64-emit-u32
+        (rsfrg-a64-or4 4177526784 ; 0xF9000000 STR x
+                       (bit-shl (bit-and (floor (/ imm 8)) 16383) 10)
+                       (bit-shl (rsfrg-a64-reg rn) 5)
+                       (rsfrg-a64-reg rt)))))
+
+(define (rsfrg-a64-ldur-x rd rn imm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 4164943872 ; 0xF8400000 LDUR x
+                   (bit-shl (bit-and imm 511) 12)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-stur-x rt rn imm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 4160749568 ; 0xF8000000 STUR x
+                   (bit-shl (bit-and imm 511) 12)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rt))))
+
+(define (rsfrg-a64-ldrb-w rd rn imm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 960495616 ; 0x39400000 LDRB w
+                   (bit-shl (bit-and imm 4095) 10)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-strb-w rt rn imm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 956301312 ; 0x39000000 STRB w
+                   (bit-shl (bit-and imm 4095) 10)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rt))))
+
+(define (rsfrg-a64-sub-sp amount)
+  (if (<= amount 0)
+      #t
+      (if (> amount 4080)
+          (begin
+            (rsfrg-a64-subi 31 31 4080)
+            (rsfrg-a64-sub-sp (- amount 4080)))
+          (rsfrg-a64-subi 31 31 amount))))
+
+(define (rsfrg-a64-add-sp amount)
+  (if (<= amount 0)
+      #t
+      (if (> amount 4080)
+          (begin
+            (rsfrg-a64-addi 31 31 4080)
+            (rsfrg-a64-add-sp (- amount 4080)))
+          (rsfrg-a64-addi 31 31 amount))))
+
+(define (rsfrg-a64-slot-address offset)
+  (if (<= offset 4095)
+      (rsfrg-a64-subi 16 29 offset)
+      (begin
+        (rsfrg-a64-emit-load-imm64 16 offset)
+        (rsfrg-a64-subr 16 29 16))))
+
+(define (rsfrg-a64-ldr-slot rd offset)
+  ; Negative x29-relative frame slot access (offset is a positive distance).
+  (if (<= offset 256)
+      (rsfrg-a64-ldur-x rd 29 (- 0 offset))
+      (begin
+        (rsfrg-a64-slot-address offset)
+        (rsfrg-a64-ldr-x rd 16 0))))
+
+(define (rsfrg-a64-str-slot rt offset)
+  (if (<= offset 256)
+      (rsfrg-a64-stur-x rt 29 (- 0 offset))
+      (begin
+        (rsfrg-a64-slot-address offset)
+        (rsfrg-a64-str-x rt 16 0))))
+
+(define (rsfrg-a64-stp-fp-lr)
+  (rsfrg-a64-emit-u32 2847898621)) ; 0xA9BF7BFD
+
+(define (rsfrg-a64-ldp-fp-lr)
+  (rsfrg-a64-emit-u32 2831252477)) ; 0xA8C17BFD
+
+(define (rsfrg-a64-mov-sp-to reg)
+  (rsfrg-a64-addi reg 31 0))
+
+(define (rsfrg-a64-mov-sp-from reg)
+  (rsfrg-a64-addi 31 reg 0))
+
+(define (rsfrg-a64-ret)
+  (rsfrg-a64-emit-u32 3596551104)) ; 0xD65F03C0
+
+(define (rsfrg-a64-br reg)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or2 3592355840 ; 0xD61F0000 BR
+                   (bit-shl (rsfrg-a64-reg reg) 5))))
+
+(define (rsfrg-a64-blr reg)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or2 3594452992 ; 0xD63F0000 BLR
+                   (bit-shl (rsfrg-a64-reg reg) 5))))
+
+(define (rsfrg-a64-svc)
+  (if rsfrg-a64-windows-mode
+      (begin
+        ; Linux SVC preserves x30 and all other registers except x0/flags.
+        ; The Windows mode uses BL to the translation shim, so save/restore
+        ; the caller's link register around the call.
+        (rsfrg-a64-subi 31 31 16)
+        (rsfrg-a64-str-x 30 31 0)
+        (rsfrg-a64-b-fix "a64_bl" "rsfrg_win_syscall" 0)
+        (rsfrg-a64-ldr-x 30 31 0)
+        (rsfrg-a64-addi 31 31 16))
+      (rsfrg-a64-emit-u32 3556769793))) ; 0xD4000001
+
+(define (rsfrg-a64-nop)
+  (rsfrg-a64-emit-u32 3573751839)) ; 0xD503201F
+
+(define (rsfrg-a64-neg rd rn)
+  ; SUB xd, xzr, xn
+  (rsfrg-a64-subr rd 31 rn))
+
+(define (rsfrg-a64-b-fix kind label addend)
+  (rsfrg-a64-fixup kind label addend)
+  (rsfrg-a64-emit-u32 0))
+
+(define (rsfrg-a64-b label)
+  (rsfrg-a64-b-fix "a64_b" label 0))
+
+(define (rsfrg-a64-bl label)
+  (rsfrg-a64-b-fix "a64_bl" label 0))
+
+(define (rsfrg-a64-bcond cond label)
+  (rsfrg-a64-b-fix "a64_bcond" label cond))
+
+(define (rsfrg-a64-cbz rt label)
+  (rsfrg-a64-b-fix "a64_cbz" label rt))
+
+(define (rsfrg-a64-cbnz rt label)
+  (rsfrg-a64-b-fix "a64_cbnz" label rt))
+
+(define (rsfrg-a64-addr reg label)
+  (rsfrg-a64-fixup "a64_adrp" label reg)
+  (rsfrg-a64-emit-u32 0)
+  (rsfrg-a64-fixup "a64_add_lo12" label reg)
+  (rsfrg-a64-emit-u32 0))
+
+; ---------------------------------------------------- floating-point encoders
+
+(define rsfrg-a64-cond-mi 4)
+
+(define (rsfrg-a64-fmov-d-x dest-d src-x)
+  ; FMOV Dd, Xn
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 2657550336 ; 0x9E670000
+                   (bit-shl (rsfrg-a64-reg src-x) 5)
+                   (rsfrg-a64-reg dest-d))))
+
+(define (rsfrg-a64-fmov-x-d dest-x src-d)
+  ; FMOV Xd, Dn
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 2657484800 ; 0x9E660000
+                   (bit-shl (rsfrg-a64-reg src-d) 5)
+                   (rsfrg-a64-reg dest-x))))
+
+(define (rsfrg-a64-scvtf-d-x dest-d src-x)
+  ; SCVTF Dd, Xn (signed 64-bit integer to double)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 2657222656 ; 0x9E620000
+                   (bit-shl (rsfrg-a64-reg src-x) 5)
+                   (rsfrg-a64-reg dest-d))))
+
+(define (rsfrg-a64-fcvtzs-x-d dest-x src-d)
+  ; FCVTZS Xd, Dn (truncate toward zero)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 2658664448 ; 0x9E780000
+                   (bit-shl (rsfrg-a64-reg src-d) 5)
+                   (rsfrg-a64-reg dest-x))))
+
+(define (rsfrg-a64-fcvtms-x-d dest-x src-d)
+  ; FCVTMS Xd, Dn (floor toward -infinity)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 2658140160 ; 0x9E700000
+                   (bit-shl (rsfrg-a64-reg src-d) 5)
+                   (rsfrg-a64-reg dest-x))))
+
+(define (rsfrg-a64-fadd-d dd dn dm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 509618176 ; 0x1E602800
+                   (bit-shl (rsfrg-a64-reg dm) 16)
+                   (bit-shl (rsfrg-a64-reg dn) 5)
+                   (rsfrg-a64-reg dd))))
+
+(define (rsfrg-a64-fsub-d dd dn dm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 509622272 ; 0x1E603800
+                   (bit-shl (rsfrg-a64-reg dm) 16)
+                   (bit-shl (rsfrg-a64-reg dn) 5)
+                   (rsfrg-a64-reg dd))))
+
+(define (rsfrg-a64-fmul-d dd dn dm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 509609984 ; 0x1E600800
+                   (bit-shl (rsfrg-a64-reg dm) 16)
+                   (bit-shl (rsfrg-a64-reg dn) 5)
+                   (rsfrg-a64-reg dd))))
+
+(define (rsfrg-a64-fdiv-d dd dn dm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 509614080 ; 0x1E601800
+                   (bit-shl (rsfrg-a64-reg dm) 16)
+                   (bit-shl (rsfrg-a64-reg dn) 5)
+                   (rsfrg-a64-reg dd))))
+
+(define (rsfrg-a64-fcmp-d dn dm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 509616128 ; 0x1E602000
+                   (bit-shl (rsfrg-a64-reg dm) 16)
+                   (bit-shl (rsfrg-a64-reg dn) 5))))
+
+(define (rsfrg-a64-fsqrt-d dd dn)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 509722624 ; 0x1E61C000
+                   (bit-shl (rsfrg-a64-reg dn) 5)
+                   (rsfrg-a64-reg dd))))
+
+(define (rsfrg-a64-frintm-d dd dn)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 509952000 ; 0x1E654000
+                   (bit-shl (rsfrg-a64-reg dn) 5)
+                   (rsfrg-a64-reg dd))))
+
+(define (rsfrg-a64-fabs-d dd dn)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 509657088 ; 0x1E60C000
+                   (bit-shl (rsfrg-a64-reg dn) 5)
+                   (rsfrg-a64-reg dd))))
+
+(define (rsfrg-a64-fneg-d dd dn)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 509689856 ; 0x1E614000
+                   (bit-shl (rsfrg-a64-reg dn) 5)
+                   (rsfrg-a64-reg dd))))
+
+(define (rsfrg-a64-add-ext rd rn rm)
+  ; ADD (extended register), 64-bit, option UXTX; supports SP operands.
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 2334130176 ; 0x8B200000
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (rsfrg-a64-or3 24576 ; UXTX
+                                  (bit-shl (rsfrg-a64-reg rn) 5)
+                                  (rsfrg-a64-reg rd)))))
+
+(define (rsfrg-a64-sub-ext rd rn rm)
+  ; SUB (extended register), 64-bit, option UXTX; supports SP operands.
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 3407872000 ; 0xCB200000
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (rsfrg-a64-or3 24576 ; UXTX
+                                  (bit-shl (rsfrg-a64-reg rn) 5)
+                                  (rsfrg-a64-reg rd)))))
+
+(define (rsfrg-a64-asr-reg rd rn rm)
+  ; ASRV Xd, Xn, Xm (arithmetic shift right by register)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2596284416 ; 0x9AC02800
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-mvn rd rm)
+  ; MVN Xd, Xm (alias of ORN Xd, XZR, Xm)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 2854224864 ; 0xAA2003E0
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-udiv rd rn rm)
+  ; UDIV Xd, Xn, Xm (unsigned divide)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or4 2596276224 ; 0x9AC00800
+                   (bit-shl (rsfrg-a64-reg rm) 16)
+                   (bit-shl (rsfrg-a64-reg rn) 5)
+                   (rsfrg-a64-reg rd))))
+
+(define (rsfrg-a64-ucvtf-d-x dest-d src-x)
+  ; UCVTF Dd, Xn (unsigned 64-bit integer to double)
+  (rsfrg-a64-emit-u32
+    (rsfrg-a64-or3 2657288192 ; 0x9E630000
+                   (bit-shl (rsfrg-a64-reg src-x) 5)
+                   (rsfrg-a64-reg dest-d))))
+
+(define (rsfrg-a64-bss-reserve count)
+  (let ((grow (if (> count 0) count 0)))
+    (set! rsfrg-a64-bss-len (+ rsfrg-a64-bss-len grow))))

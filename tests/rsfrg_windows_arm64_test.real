@@ -1,0 +1,105 @@
+; REAL compiler ARM64 Windows PE writer / AArch64 syscall-mode tests.
+(load-file "compiler/redstoneforge/x86_asm.real")
+(load-file "compiler/redstoneforge/pe64.real")
+(load-file "compiler/redstoneforge/aarch64_asm.real")
+
+(define (rsfrg-winarm-test-check condition message)
+  (if condition #t (error message)))
+
+(define (rsfrg-winarm-test-u16 bytes offset)
+  (bit-or (nth offset bytes) (bit-shl (nth (+ offset 1) bytes) 8)))
+
+(define (rsfrg-winarm-test-u32 bytes offset)
+  (bit-or (nth offset bytes)
+    (bit-or (bit-shl (nth (+ offset 1) bytes) 8)
+      (bit-or (bit-shl (nth (+ offset 2) bytes) 16)
+              (bit-shl (nth (+ offset 3) bytes) 24)))))
+
+(define (rsfrg-winarm-test-text-bytes image)
+  (nth 1 (car (nth 0 image))))
+
+(define (rsfrg-winarm-test-fixups image) (nth 2 image))
+
+(define (rsfrg-winarm-test-iat-lines names)
+  (if (null? names)
+      #t
+      (begin
+        (rsfrg-a64-label (string-append "rsfrg_iat_" (car names)))
+        (rsfrg-a64-emit-u64 0)
+        (rsfrg-winarm-test-iat-lines (cdr names)))))
+
+; Windows syscall mode rewrites SVC into an a64_bl fixup to rsfrg_win_syscall.
+(rsfrg-a64-reset)
+(rsfrg-a64-set-windows-mode #t)
+(rsfrg-a64-svc)
+(define svc-windows-image (rsfrg-a64-build-image))
+(define svc-windows-fixups (rsfrg-winarm-test-fixups svc-windows-image))
+(rsfrg-winarm-test-check (= (length svc-windows-fixups) 1)
+                         "Windows svc mode must emit one a64_bl fixup")
+(rsfrg-winarm-test-check
+  (equal? (nth 0 (car svc-windows-fixups)) "a64_bl")
+  "Windows svc mode fixup kind mismatch")
+(rsfrg-winarm-test-check
+  (equal? (nth 4 (car svc-windows-fixups)) "rsfrg_win_syscall")
+  "Windows svc mode fixup target mismatch")
+
+; Linux mode restores the normal SVC instruction.
+(rsfrg-a64-reset)
+(rsfrg-a64-set-windows-mode #f)
+(rsfrg-a64-svc)
+(define svc-linux-image (rsfrg-a64-build-image))
+(rsfrg-winarm-test-check
+  (= (rsfrg-winarm-test-u32
+       (rsfrg-winarm-test-text-bytes svc-linux-image) 0)
+     3556769793)
+  "Linux svc encoding changed")
+
+; Build a tiny ARM64 image and emit a PE32+ ARM64 executable.
+(rsfrg-a64-reset)
+(rsfrg-a64-set-windows-mode #f)
+(rsfrg-a64-set-section "text")
+(rsfrg-a64-label "_start_windows")
+(rsfrg-a64-bl "helper")
+(rsfrg-a64-ret)
+(rsfrg-a64-label "helper")
+(rsfrg-a64-ret)
+(rsfrg-a64-set-section "rodata")
+(rsfrg-a64-label "ro_const")
+(rsfrg-a64-emit-byte 7)
+(rsfrg-a64-set-section "data")
+(rsfrg-winarm-test-iat-lines (rsfrg-pe64-kernel32-imports))
+(rsfrg-a64-set-section "bss")
+(rsfrg-a64-label "bss_obj")
+(rsfrg-a64-bss-reserve 32)
+(define winarm-image (rsfrg-a64-build-image))
+(define winarm-result
+  (rsfrg-pe64-emit-image-result-for-machine
+    winarm-image "_start_windows" rsfrg-pe64-machine-arm64))
+(rsfrg-winarm-test-check (nth 0 winarm-result)
+                         "ARM64 Windows PE emission failed")
+(define winarm-pe (nth 1 winarm-result))
+(rsfrg-winarm-test-check (and (= (nth 0 winarm-pe) 77)
+                              (= (nth 1 winarm-pe) 90))
+                         "ARM64 PE DOS signature mismatch")
+(rsfrg-winarm-test-check (= (rsfrg-winarm-test-u32 winarm-pe 60) 64)
+                         "ARM64 PE e_lfanew mismatch")
+(rsfrg-winarm-test-check
+  (and (= (nth 64 winarm-pe) 80) (= (nth 65 winarm-pe) 69)
+       (= (nth 66 winarm-pe) 0) (= (nth 67 winarm-pe) 0))
+  "ARM64 PE signature mismatch")
+(rsfrg-winarm-test-check (= (rsfrg-winarm-test-u16 winarm-pe 68) 43620)
+                         "ARM64 PE machine field mismatch")
+(rsfrg-winarm-test-check (= (rsfrg-winarm-test-u16 winarm-pe 70) 5)
+                         "ARM64 PE section count mismatch")
+(rsfrg-winarm-test-check (= (rsfrg-winarm-test-u16 winarm-pe 84) 240)
+                         "ARM64 PE optional header size mismatch")
+(rsfrg-winarm-test-check (= (rsfrg-winarm-test-u16 winarm-pe 88) 523)
+                         "ARM64 PE32+ magic mismatch")
+(rsfrg-winarm-test-check (> (rsfrg-winarm-test-u32 winarm-pe 104) 0)
+                         "ARM64 PE entry RVA is zero")
+(rsfrg-winarm-test-check (> (rsfrg-winarm-test-u32 winarm-pe 208) 0)
+                         "ARM64 PE import directory RVA is zero")
+(rsfrg-winarm-test-check (= (rsfrg-winarm-test-u32 winarm-pe 212) 40)
+                         "ARM64 PE import directory size mismatch")
+
+(print "RSFRG-WINARM64-OK")

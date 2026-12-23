@@ -15,6 +15,10 @@ grep -q 'Red Stone Forge' "$dir/help.out"
 grep -q -- '--elf' "$dir/help.out"
 grep -q -- '--assemble' "$dir/help.out"
 grep -q -- '--project' "$dir/help.out"
+grep -q -- '--target' "$dir/help.out"
+grep -q -- '--package' "$dir/help.out"
+grep -q -- '--inspect-payload' "$dir/help.out"
+grep -q -- '--sha256' "$dir/help.out"
 
 "$redstone" --version >"$dir/version.out"
 grep -q 'Red Stone Forge' "$dir/version.out"
@@ -136,5 +140,93 @@ cat >"$dir/dispatch.expected" <<'EOF'
 nil
 EOF
 cmp "$dir/dispatch.expected" "$dir/dispatch-run.out"
+
+# Target selection: x86-64 is ready and byte-identical to the default target;
+# planned targets fail cleanly with TARGETERR.
+"$redstone" --elf --target x86_64-linux "$dir/args.real" "$dir/args-target" >"$dir/target-elf.out"
+grep -q '^ELF$' "$dir/target-elf.out"
+chmod +x "$dir/args-target"
+cmp "$dir/args-direct" "$dir/args-target"
+
+"$redstone" --elf --target riscv64-linux "$dir/args.real" "$dir/args-rv" >"$dir/target-rv.out"
+grep -q '^ELF$' "$dir/target-rv.out"
+test -s "$dir/args-rv"
+rv_machine=$(od -An -tx1 -j18 -N2 "$dir/args-rv" | tr -d ' \n')
+test "$rv_machine" = "f300"
+rv_flags=$(od -An -tx1 -j48 -N4 "$dir/args-rv" | tr -d ' \n')
+test "$rv_flags" = "04000000"
+
+if "$redstone" --elf --target x86_64-macos "$dir/args.real" "$dir/args-win" >"$dir/target-win.out" 2>&1; then
+    echo "redstone compiled a planned target silently" >&2
+    exit 1
+else
+    status=$?
+    test "$status" -eq 13
+fi
+grep -q '^TARGETERR$' "$dir/target-win.out"
+
+
+cat >"$dir/arm.real" <<'EOF'
+(print (+ 1 2))
+EOF
+"$redstone" --elf --target aarch64-linux "$dir/arm.real" "$dir/arm-bin" >"$dir/target-arm.out"
+grep -q '^ELF$' "$dir/target-arm.out"
+test -s "$dir/arm-bin"
+arm_machine=$(od -An -tx1 -j18 -N2 "$dir/arm-bin" | tr -d ' \n')
+test "$arm_machine" = "b700"
+"$redstone" --elf --target x86_64-windows-win64 "$dir/arm.real" "$dir/win.exe" >"$dir/target-pe.out"
+grep -q '^PE$' "$dir/target-pe.out"
+test -s "$dir/win.exe"
+win_machine=$(od -An -tx1 -j68 -N2 "$dir/win.exe" | tr -d ' \n')
+test "$win_machine" = "6486"
+
+"$redstone" --elf --target aarch64-windows-win64 "$dir/arm.real" "$dir/winarm.exe" >"$dir/target-pearm.out"
+grep -q '^PE$' "$dir/target-pearm.out"
+test -s "$dir/winarm.exe"
+winarm_machine=$(od -An -tx1 -j68 -N2 "$dir/winarm.exe" | tr -d ' \n')
+test "$winarm_machine" = "64aa"
+
+# SHA-256 command and payload envelope commands.
+printf 'abc' >"$dir/abc.txt"
+"$redstone" --sha256 "$dir/abc.txt" >"$dir/sha.out"
+grep -q '^ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad$' "$dir/sha.out"
+
+"$redstone" --wrap-payload x86_64-linux "$dir/args-direct" "$dir/args.rfep" >"$dir/wrap.out"
+grep -q '^PAYLOAD$' "$dir/wrap.out"
+test -s "$dir/args.rfep"
+"$redstone" --inspect-payload "$dir/args.rfep" >"$dir/inspect.out"
+grep -q '^PAYLOAD-OK$' "$dir/inspect.out"
+grep -q '^target=x86_64-linux-sysv$' "$dir/inspect.out"
+grep -q '^host-sha256=none$' "$dir/inspect.out"
+grep -q '^payload-length=' "$dir/inspect.out"
+grep -q '^payload-sha256=[0-9a-f]\{64\}$' "$dir/inspect.out"
+
+# Packaging copies the grey-box host artifact, writes payload.rfep and a
+# structured manifest with version/target/checksum metadata.  Use an ELF host
+# fixture so the copy also exercises binary (NUL-containing) file I/O.
+cp "$dir/args-direct" "$dir/host.bin"
+"$redstone" --package x86_64-linux "$dir/host.bin" "0.1.0-test" \
+    "$dir/args-direct" "$dir/bundle" >"$dir/package.out"
+grep -q '^PACKAGED$' "$dir/package.out"
+grep -q '^target=x86_64-linux-sysv$' "$dir/package.out"
+test -f "$dir/bundle/payload.rfep"
+test -f "$dir/bundle/platform-host"
+test -x "$dir/bundle/platform-host"
+test -f "$dir/bundle/manifest.real"
+cmp "$dir/host.bin" "$dir/bundle/platform-host"
+"$redstone" --inspect-payload "$dir/bundle/payload.rfep" >"$dir/bundle-inspect.out"
+grep -q '^PAYLOAD-OK$' "$dir/bundle-inspect.out"
+grep -q '^host-id=red-fountain-platform-host$' "$dir/bundle-inspect.out"
+grep -q '^host-sha256=[0-9a-f]\{64\}$' "$dir/bundle-inspect.out"
+grep -q '^payload-sha256=[0-9a-f]\{64\}$' "$dir/bundle-inspect.out"
+grep -q 'target "x86_64-linux-sysv"' "$dir/bundle/manifest.real"
+grep -q 'payload-file "payload.rfep"' "$dir/bundle/manifest.real"
+grep -q 'host-file "platform-host"' "$dir/bundle/manifest.real"
+grep -q 'host-version "0.1.0-test"' "$dir/bundle/manifest.real"
+grep -q 'host-id "red-fountain-platform-host"' "$dir/bundle/manifest.real"
+expected_payload_sha=$("$redstone" --sha256 "$dir/args-direct")
+grep -q "payload-sha256 \"$expected_payload_sha\"" "$dir/bundle/manifest.real"
+expected_host_sha=$("$redstone" --sha256 "$dir/host.bin")
+grep -q "host-sha256 \"$expected_host_sha\"" "$dir/bundle/manifest.real"
 
 echo "Red Stone Forge CLI tests passed"

@@ -67,6 +67,15 @@
       }
     },
     {
+      "name": "linux-aarch64",
+      "displayName": "Linux AArch64 (headless + QEMU)",
+      "inherits": "linux-headless-release",
+      "binaryDir": "${sourceDir}/build/linux-aarch64",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/linux-aarch64.cmake"
+      }
+    },
+    {
       "name": "macos-debug",
       "displayName": "macOS Debug",
       "generator": "Unix Makefiles",
@@ -152,6 +161,10 @@
       "configurePreset": "linux-riscv64"
     },
     {
+      "name": "linux-aarch64",
+      "configurePreset": "linux-aarch64"
+    },
+    {
       "name": "macos-debug",
       "configurePreset": "macos-debug"
     },
@@ -209,6 +222,13 @@
       }
     },
     {
+      "name": "linux-aarch64",
+      "configurePreset": "linux-aarch64",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "macos-debug",
       "configurePreset": "macos-debug",
       "output": {
@@ -218,6 +238,13 @@
     {
       "name": "windows-msvc",
       "configurePreset": "windows-msvc",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-wine",
+      "configurePreset": "windows-wine",
       "output": {
         "outputOnFailure": true
       }

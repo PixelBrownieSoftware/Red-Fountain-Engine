@@ -10,6 +10,8 @@
 ;   - RIP-relative label fixups and rel32 call/jmp/jcc fixups
 ;   - full signed/unsigned 64-bit integer literals via high/low 32-bit limbs
 ;     (beyond the host/native string->number 2^60-1 fixnum range)
+;   - optional Windows PE mode: `syscall` emits a rel32 call to
+;     `rsfrg_win_syscall` so the same runtime body targets the Win64 shim
 ; All instruction encodings use fixed choices (e.g. mod=10 disp32 memory,
 ; movabs for 64-bit immediates) so label addresses resolve with fixed widths.
 ;
@@ -36,6 +38,7 @@
 (define rsfrg-asm-bss-len 0)
 (define rsfrg-asm-labels nil)
 (define rsfrg-asm-fixups nil)
+(define rsfrg-asm-windows-mode #f)
 
 (define (rsfrg-asm-reset)
   (set! rsfrg-asm-current-line 0)
@@ -884,7 +887,13 @@
     ((equal? mnemonic "cqo")
      (rsfrg-asm-emit-bytes (list 72 153)))
     ((equal? mnemonic "syscall")
-     (rsfrg-asm-emit-bytes (list 15 5)))
+     (if rsfrg-asm-windows-mode
+         (begin
+           ; Windows PE target: replace Linux syscall with a call to the
+           ; Win32 syscall translation shim emitted by the Windows runtime.
+           (rsfrg-asm-emit-u8 232)
+           (rsfrg-asm-emit-rel32 "rsfrg_win_syscall"))
+         (rsfrg-asm-emit-bytes (list 15 5))))
     ((equal? mnemonic "push") (rsfrg-asm-encode-push operands))
     ((equal? mnemonic "pop") (rsfrg-asm-encode-pop operands))
     ((equal? mnemonic "mov") (rsfrg-asm-encode-mov operands))
@@ -901,6 +910,7 @@
     ((equal? mnemonic "movzx") (rsfrg-asm-encode-movzx operands))
     ((equal? mnemonic "lea") (rsfrg-asm-encode-lea operands))
     ((equal? mnemonic "add") (rsfrg-asm-encode-arith operands 0))
+    ((equal? mnemonic "or") (rsfrg-asm-encode-arith operands 1))
     ((equal? mnemonic "sub") (rsfrg-asm-encode-arith operands 5))
     ((equal? mnemonic "and") (rsfrg-asm-encode-arith operands 4))
     ((equal? mnemonic "xor") (rsfrg-asm-encode-arith operands 6))
@@ -912,6 +922,7 @@
     ((equal? mnemonic "imul") (rsfrg-asm-encode-imul operands))
     ((equal? mnemonic "idiv") (rsfrg-asm-encode-div operands 7))
     ((equal? mnemonic "div") (rsfrg-asm-encode-div operands 6))
+    ((equal? mnemonic "not") (rsfrg-asm-encode-unary operands 247 2))
     ((equal? mnemonic "neg") (rsfrg-asm-encode-unary operands 247 3))
     ((equal? mnemonic "inc") (rsfrg-asm-encode-unary operands 255 0))
     ((equal? mnemonic "dec") (rsfrg-asm-encode-unary operands 255 1))
@@ -924,6 +935,7 @@
     ((equal? mnemonic "jbe") (rsfrg-asm-encode-jcc operands 134))
     ((equal? mnemonic "ja") (rsfrg-asm-encode-jcc operands 135))
     ((equal? mnemonic "jp") (rsfrg-asm-encode-jcc operands 138))
+    ((equal? mnemonic "js") (rsfrg-asm-encode-jcc operands 136))
     ((equal? mnemonic "jl") (rsfrg-asm-encode-jcc operands 140))
     ((equal? mnemonic "jge") (rsfrg-asm-encode-jcc operands 141))
     ((equal? mnemonic "jle") (rsfrg-asm-encode-jcc operands 142))
@@ -1041,6 +1053,7 @@
   (cond
     ((= size 8)
      (cond ((= ext 0) 0)   ; add
+           ((= ext 1) 8)   ; or
            ((= ext 4) 32)  ; and
            ((= ext 5) 40)  ; sub
            ((= ext 6) 48)  ; xor
@@ -1048,6 +1061,7 @@
            (else (rsfrg-asm-fail "bad arithmetic opcode" rsfrg-asm-current-line))))
     (else
      (cond ((= ext 0) 1)   ; add
+           ((= ext 1) 9)   ; or
            ((= ext 4) 33)  ; and
            ((= ext 5) 41)  ; sub
            ((= ext 6) 49)  ; xor
@@ -1058,6 +1072,7 @@
   (cond
     ((= size 8)
      (cond ((= ext 0) 2)   ; add
+           ((= ext 1) 10)  ; or
            ((= ext 4) 34)  ; and
            ((= ext 5) 42)  ; sub
            ((= ext 6) 50)  ; xor
@@ -1065,6 +1080,7 @@
            (else (rsfrg-asm-fail "bad arithmetic opcode" rsfrg-asm-current-line))))
     (else
      (cond ((= ext 0) 3)   ; add
+           ((= ext 1) 11)  ; or
            ((= ext 4) 35)  ; and
            ((= ext 5) 43)  ; sub
            ((= ext 6) 51)  ; xor
@@ -1369,8 +1385,9 @@
     (reverse rsfrg-asm-labels)
     (reverse rsfrg-asm-fixups)))
 
-(define (rsfrg-asm-assemble-result text file)
+(define (rsfrg-asm-assemble-result-mode text file windows-mode)
   (rsfrg-asm-reset)
+  (set! rsfrg-asm-windows-mode windows-mode)
   (let ((caught
           (catch-result 'rsfrg-asm-error
             (lambda ()
@@ -1386,6 +1403,9 @@
                 (nth 1 info)
                 0
                 0)))))
+
+(define (rsfrg-asm-assemble-result text file)
+  (rsfrg-asm-assemble-result-mode text file #f))
 (define (rsfrg-asm-assemble text file)
   (let ((result (rsfrg-asm-assemble-result text file)))
     (if (nth 0 result)

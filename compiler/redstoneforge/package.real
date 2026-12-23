@@ -1,0 +1,625 @@
+; Red Stone Forge payload envelope and grey-box platform-host packaging.
+;
+; A compiled REAL program is stored as a target-tagged "RFEP" payload
+; envelope.  The envelope records the payload format version, the compatible
+; platform-host ABI range, target triple, capability bits, payload length,
+; header checksum, payload checksum and an optional checksum of the matching
+; platform-host artifact.  Checksums are integrity checks, not signatures.
+;
+; Envelope layout (all integers little-endian):
+;   0   magic             4 bytes "RFEP"
+;   4   format            u16  rsfrg-payload-format-version
+;   6   min-host-abi      u16  rsfrg-host-abi-min-version
+;   8   max-host-abi      u16  rsfrg-host-abi-max-version
+;   10  flags             u16  bit 0 = host checksum present
+;   12  capabilities      u32  required host capability bits
+;   16  payload-length    u64  payload byte length
+;   24  target-length     u16  target triple byte length
+;   26  host-id-length    u16  host artifact id byte length
+;   28  reserved          u32  must be 0
+;   32  target            target-length bytes, printable UTF-8
+;       host-id           host-id-length bytes, printable UTF-8
+;       payload-sha256    32 bytes
+;       host-sha256       32 bytes (only when flags bit 0 is set)
+;       header-sha256     32 bytes over all preceding header bytes
+;       payload           payload-length bytes
+
+(define rsfrg-package-printable
+  " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
+
+(define (rsfrg-package-mod n d)
+  (- n (* d (floor (/ n d)))))
+
+(define (rsfrg-package-pow2 n)
+  (cond
+    ((<= n 0) 1)
+    ((= n 1) 2)
+    ((= n 2) 4)
+    ((= n 3) 8)
+    ((= n 4) 16)
+    ((= n 5) 32)
+    ((= n 6) 64)
+    ((= n 7) 128)
+    ((= n 8) 256)
+    ((= n 9) 512)
+    ((= n 10) 1024)
+    ((= n 11) 2048)
+    ((= n 12) 4096)
+    ((= n 13) 8192)
+    ((= n 14) 16384)
+    ((= n 15) 32768)
+    ((= n 16) 65536)
+    ((= n 17) 131072)
+    ((= n 18) 262144)
+    ((= n 19) 524288)
+    ((= n 20) 1048576)
+    ((= n 21) 2097152)
+    ((= n 22) 4194304)
+    ((= n 23) 8388608)
+    ((= n 24) 16777216)
+    ((= n 25) 33554432)
+    ((= n 26) 67108864)
+    ((= n 27) 134217728)
+    ((= n 28) 268435456)
+    ((= n 29) 536870912)
+    ((= n 30) 1073741824)
+    ((= n 31) 2147483648)
+    (else (* 2 (rsfrg-package-pow2 (- n 1))))))
+
+; ------------------------------------------------------------- SHA-256
+
+(define rsfrg-sha256-initial-state
+  (list 1779033703 3144134277 1013904242 2773480762
+        1359893119 2600822924 528734635 1541459225))
+
+(define rsfrg-sha256-k
+  (list
+    1116352408 1899447441 3049323471 3921009573
+    961987163 1508970993 2453635748 2870763221
+    3624381080 310598401 607225278 1426881987
+    1925078388 2162078206 2614888103 3248222580
+    3835390401 4022224774 264347078 604807628
+    770255983 1249150122 1555081692 1996064986
+    2554220882 2821834349 2952996808 3210313671
+    3336571891 3584528711 113926993 338241895
+    666307205 773529912 1294757372 1396182291
+    1695183700 1986661051 2177026350 2456956037
+    2730485921 2820302411 3259730800 3345764771
+    3516065817 3600352804 4094571909 275423344
+    430227734 506948616 659060556 883997877
+    958139571 1322822218 1537002063 1747873779
+    1955562222 2024104815 2227730452 2361852424
+    2428436474 2756734187 3204031479 3329325298))
+
+(define rsfrg-sha256-hex-digits "0123456789abcdef")
+
+(define (rsfrg-sha256-hex-char value)
+  (string-byte-slice rsfrg-sha256-hex-digits value (+ value 1)))
+
+(define (rsfrg-sha256-hex-pair value)
+  (string-append
+    (rsfrg-sha256-hex-char (bit-shr value 4))
+    (rsfrg-sha256-hex-char (bit-and value 15))))
+
+(define (rsfrg-sha256-xor32 a b)
+  (bit-xor a b))
+
+(define (rsfrg-sha256-byte-at word shift)
+  (bit-and (bit-shr word shift) 255))
+
+(define (rsfrg-sha256-add32 a b)
+  (bit-and (+ a b) 4294967295))
+
+(define (rsfrg-sha256-not32 a)
+  (bit-xor a 4294967295))
+
+(define (rsfrg-sha256-and32 a b)
+  (bit-and a b))
+
+(define (rsfrg-sha256-rotr x n)
+  (let* ((low-mask (- (bit-shl 1 n) 1))
+         (low (bit-and x low-mask))
+         (high (bit-shr x n)))
+    (bit-and (bit-or high (bit-shl low (- 32 n))) 4294967295)))
+
+(define (rsfrg-sha256-shr x n)
+  (bit-shr x n))
+
+(define (rsfrg-sha256-big-sigma0 x)
+  (rsfrg-sha256-xor32
+    (rsfrg-sha256-rotr x 2)
+    (rsfrg-sha256-xor32
+      (rsfrg-sha256-rotr x 13)
+      (rsfrg-sha256-rotr x 22))))
+
+(define (rsfrg-sha256-big-sigma1 x)
+  (rsfrg-sha256-xor32
+    (rsfrg-sha256-rotr x 6)
+    (rsfrg-sha256-xor32
+      (rsfrg-sha256-rotr x 11)
+      (rsfrg-sha256-rotr x 25))))
+
+(define (rsfrg-sha256-small-sigma0 x)
+  (rsfrg-sha256-xor32
+    (rsfrg-sha256-rotr x 7)
+    (rsfrg-sha256-xor32
+      (rsfrg-sha256-rotr x 18)
+      (rsfrg-sha256-shr x 3))))
+
+(define (rsfrg-sha256-small-sigma1 x)
+  (rsfrg-sha256-xor32
+    (rsfrg-sha256-rotr x 17)
+    (rsfrg-sha256-xor32
+      (rsfrg-sha256-rotr x 19)
+      (rsfrg-sha256-shr x 10))))
+
+(define (rsfrg-sha256-ch x y z)
+  (let* ((xy (rsfrg-sha256-and32 x y))
+         (nx (rsfrg-sha256-not32 x))
+         (nxy (rsfrg-sha256-and32 nx z)))
+    (rsfrg-sha256-xor32 xy nxy)))
+
+(define (rsfrg-sha256-maj x y z)
+  (let* ((xy-xor (rsfrg-sha256-xor32 x y))
+         (xy-and (floor (/ (+ x y (- xy-xor)) 2)))
+         (t-and-z (rsfrg-sha256-and32 xy-xor z)))
+    (rsfrg-sha256-xor32 xy-and t-and-z)))
+
+(define (rsfrg-sha256-string->bytes text index length acc)
+  (if (< index length)
+      (rsfrg-sha256-string->bytes text (+ index 1) length
+        (cons (string-byte-code text index) acc))
+      (reverse acc)))
+
+(define (rsfrg-package-string->bytes text)
+  (rsfrg-sha256-string->bytes text 0 (string-byte-length text) nil))
+
+(define (rsfrg-package-bytes->string bytes)
+  (if (null? bytes)
+      ""
+      (let ((code (car bytes)))
+        (if (or (< code 32) (> code 126))
+            (string-append "?" (rsfrg-package-bytes->string (cdr bytes)))
+            (string-append
+              (string-byte-slice rsfrg-package-printable
+                                 (- code 32) (- code 31))
+              (rsfrg-package-bytes->string (cdr bytes)))))))
+
+(define (rsfrg-package-bytes->hex bytes)
+  (if (null? bytes)
+      ""
+      (string-append
+        (rsfrg-sha256-hex-pair (car bytes))
+        (rsfrg-package-bytes->hex (cdr bytes)))))
+
+(define (rsfrg-sha256-length bytes count)
+  (if (null? bytes)
+      count
+      (rsfrg-sha256-length (cdr bytes) (+ count 1))))
+
+(define (rsfrg-sha256-take xs count acc)
+  (if (or (<= count 0) (null? xs))
+      (reverse acc)
+      (rsfrg-sha256-take (cdr xs) (- count 1) (cons (car xs) acc))))
+
+(define (rsfrg-sha256-drop xs count)
+  (if (or (<= count 0) (null? xs))
+      xs
+      (rsfrg-sha256-drop (cdr xs) (- count 1))))
+
+(define (rsfrg-sha256-reverse-loop xs acc)
+  (if (null? xs)
+      acc
+      (rsfrg-sha256-reverse-loop (cdr xs) (cons (car xs) acc))))
+
+(define (rsfrg-sha256-zeros count)
+  (if (<= count 0)
+      nil
+      (cons 0 (rsfrg-sha256-zeros (- count 1)))))
+
+(define (rsfrg-sha256-u32-byte-le value shift)
+  (bit-and (bit-shr value shift) 255))
+
+(define (rsfrg-sha256-block-words block rev)
+  (if (null? block)
+      rev
+      (let* ((rest1 (cdr block))
+             (rest2 (cdr rest1))
+             (rest3 (cdr rest2))
+             (rest4 (cdr rest3))
+             (b0 (car block))
+             (b1 (car rest1))
+             (b2 (car rest2))
+             (b3 (car rest3))
+             (word (+ (* b0 16777216)
+                      (* b1 65536)
+                      (* b2 256)
+                      b3)))
+        (rsfrg-sha256-block-words rest4 (cons word rev)))))
+
+(define (rsfrg-sha256-extend-w wrev count)
+  (if (>= count 64)
+      (rsfrg-sha256-reverse-loop wrev nil)
+      (let* ((w2 (nth 1 wrev))
+             (w7 (nth 6 wrev))
+             (w15 (nth 14 wrev))
+             (w16 (nth 15 wrev))
+             (next (rsfrg-sha256-add32
+                     (rsfrg-sha256-add32
+                       (rsfrg-sha256-small-sigma1 w2) w7)
+                     (rsfrg-sha256-add32
+                       (rsfrg-sha256-small-sigma0 w15) w16))))
+        (rsfrg-sha256-extend-w (cons next wrev) (+ count 1)))))
+
+(define (rsfrg-sha256-rounds w k a b c d e f g h)
+  (if (null? w)
+      (list a b c d e f g h)
+      (let* ((wi (car w))
+             (ki (car k))
+             (s1 (rsfrg-sha256-big-sigma1 e))
+             (ch (rsfrg-sha256-ch e f g))
+             (t1 (rsfrg-sha256-add32
+                   (rsfrg-sha256-add32
+                     (rsfrg-sha256-add32 h s1)
+                     (rsfrg-sha256-add32 ch ki))
+                   wi))
+             (s0 (rsfrg-sha256-big-sigma0 a))
+             (maj (rsfrg-sha256-maj a b c))
+             (t2 (rsfrg-sha256-add32 s0 maj)))
+        (rsfrg-sha256-rounds (cdr w) (cdr k)
+          (rsfrg-sha256-add32 t1 t2)
+          a b c
+          (rsfrg-sha256-add32 d t1)
+          e f g))))
+
+(define (rsfrg-sha256-compress-wrev state wrev)
+  (let* ((w (rsfrg-sha256-extend-w wrev 16))
+         (h0 (nth 0 state))
+         (h1 (nth 1 state))
+         (h2 (nth 2 state))
+         (h3 (nth 3 state))
+         (h4 (nth 4 state))
+         (h5 (nth 5 state))
+         (h6 (nth 6 state))
+         (h7 (nth 7 state))
+         (r (rsfrg-sha256-rounds w rsfrg-sha256-k
+              h0 h1 h2 h3 h4 h5 h6 h7))
+         (a (nth 0 r))
+         (b (nth 1 r))
+         (c (nth 2 r))
+         (d (nth 3 r))
+         (e (nth 4 r))
+         (f (nth 5 r))
+         (g (nth 6 r))
+         (h (nth 7 r)))
+    (list
+      (rsfrg-sha256-add32 h0 a)
+      (rsfrg-sha256-add32 h1 b)
+      (rsfrg-sha256-add32 h2 c)
+      (rsfrg-sha256-add32 h3 d)
+      (rsfrg-sha256-add32 h4 e)
+      (rsfrg-sha256-add32 h5 f)
+      (rsfrg-sha256-add32 h6 g)
+      (rsfrg-sha256-add32 h7 h))))
+
+(define (rsfrg-sha256-compress state block)
+  (rsfrg-sha256-compress-wrev state (rsfrg-sha256-block-words block nil)))
+
+(define (rsfrg-sha256-string-block-words text offset count rev)
+  (if (<= count 0)
+      rev
+      (let* ((b0 (string-byte-code text offset))
+             (b1 (string-byte-code text (+ offset 1)))
+             (b2 (string-byte-code text (+ offset 2)))
+             (b3 (string-byte-code text (+ offset 3)))
+             (word (+ (* b0 16777216) (* b1 65536) (* b2 256) b3)))
+        (rsfrg-sha256-string-block-words text (+ offset 4) (- count 1)
+          (cons word rev)))))
+
+(define (rsfrg-sha256-pad-tail tail len)
+  (let* ((bit-len (* len 8))
+         (hi (bit-shr bit-len 32))
+         (lo (bit-and bit-len 4294967295))
+         (rem (rsfrg-package-mod (+ len 1) 64))
+         (zeros (if (<= rem 56) (- 56 rem) (- 120 rem)))
+         (length-tail
+           (list
+             (rsfrg-sha256-u32-byte-le hi 24)
+             (rsfrg-sha256-u32-byte-le hi 16)
+             (rsfrg-sha256-u32-byte-le hi 8)
+             (rsfrg-sha256-u32-byte-le hi 0)
+             (rsfrg-sha256-u32-byte-le lo 24)
+             (rsfrg-sha256-u32-byte-le lo 16)
+             (rsfrg-sha256-u32-byte-le lo 8)
+             (rsfrg-sha256-u32-byte-le lo 0))))
+    (append tail
+      (append (list 128)
+        (append (rsfrg-sha256-zeros zeros) length-tail)))))
+
+(define (rsfrg-sha256-process-blocks state bytes)
+  (if (null? bytes)
+      state
+      (rsfrg-sha256-process-blocks
+        (rsfrg-sha256-compress state (rsfrg-sha256-take bytes 64 nil))
+        (rsfrg-sha256-drop bytes 64))))
+
+(define (rsfrg-sha256-word-bytes word shift acc)
+  (if (< shift 0)
+      acc
+      (rsfrg-sha256-word-bytes word (- shift 1)
+        (cons (rsfrg-sha256-byte-at word (* shift 8)) acc))))
+
+(define (rsfrg-sha256-state-bytes state acc)
+  (if (null? state)
+      (reverse acc)
+      (rsfrg-sha256-state-bytes (cdr state)
+        (rsfrg-sha256-word-bytes (car state) 3 acc))))
+
+(define (rsfrg-sha256-bytes bytes)
+  (let* ((len (rsfrg-sha256-length bytes 0))
+         (padded (rsfrg-sha256-pad-tail bytes len))
+         (state (rsfrg-sha256-process-blocks
+                  rsfrg-sha256-initial-state padded)))
+    (rsfrg-sha256-state-bytes state nil)))
+
+(define (rsfrg-sha256-string-slice text index remaining acc)
+  (if (<= remaining 0)
+      (reverse acc)
+      (rsfrg-sha256-string-slice text (+ index 1) (- remaining 1)
+        (cons (string-byte-code text index) acc))))
+
+(define (rsfrg-sha256-string-blocks state text offset end)
+  (if (>= offset end)
+      state
+      (rsfrg-sha256-string-blocks
+        (rsfrg-sha256-compress-wrev state
+          (rsfrg-sha256-string-block-words text offset 16 nil))
+        text (+ offset 64) end)))
+
+(define (rsfrg-sha256-string text)
+  (let* ((len (string-byte-length text))
+         (full-end (- len (rsfrg-package-mod len 64)))
+         (full-state (rsfrg-sha256-string-blocks
+                       rsfrg-sha256-initial-state text 0 full-end))
+         (tail (rsfrg-sha256-string-slice
+                 text full-end (- len full-end) nil))
+         (padded (rsfrg-sha256-pad-tail tail len))
+         (final-state (rsfrg-sha256-process-blocks full-state padded)))
+    (rsfrg-sha256-state-bytes final-state nil)))
+
+(define (rsfrg-package-sha256-hex bytes-or-string)
+  (if (string? bytes-or-string)
+      (rsfrg-package-bytes->hex (rsfrg-sha256-string bytes-or-string))
+      (rsfrg-package-bytes->hex (rsfrg-sha256-bytes bytes-or-string))))
+
+; -------------------------------------------------------- payload envelope
+
+(define (rsfrg-package-u16-le value)
+  (list (rsfrg-package-mod value 256)
+        (rsfrg-package-mod (floor (/ value 256)) 256)))
+
+(define (rsfrg-package-u32-le value)
+  (list
+    (rsfrg-package-mod value 256)
+    (rsfrg-package-mod (floor (/ value 256)) 256)
+    (rsfrg-package-mod (floor (/ value 65536)) 256)
+    (rsfrg-package-mod (floor (/ value 16777216)) 256)))
+
+(define (rsfrg-package-u64-le value)
+  (let ((lo (rsfrg-package-mod value 4294967296))
+        (hi (floor (/ value 4294967296))))
+    (append (rsfrg-package-u32-le lo) (rsfrg-package-u32-le hi))))
+
+(define (rsfrg-package-read-u16 bytes offset)
+  (+ (nth offset bytes)
+     (* 256 (nth (+ offset 1) bytes))))
+
+(define (rsfrg-package-read-u32 bytes offset)
+  (+ (nth offset bytes)
+     (* 256 (nth (+ offset 1) bytes))
+     (* 65536 (nth (+ offset 2) bytes))
+     (* 16777216 (nth (+ offset 3) bytes))))
+
+(define (rsfrg-package-read-u64 bytes offset)
+  (let ((lo (rsfrg-package-read-u32 bytes offset))
+        (hi (rsfrg-package-read-u32 bytes (+ offset 4))))
+    (+ lo (* hi 4294967296))))
+
+; Envelope metadata record:
+;   (format min-abi max-abi flags capabilities payload-length target
+;    host-id payload-sha256 host-sha256 header-sha256 body-offset)
+(define (rsfrg-payload-info-make format min-abi max-abi flags capabilities
+                                 payload-length target host-id payload-sha
+                                 host-sha header-sha body-offset)
+  (list format min-abi max-abi flags capabilities payload-length target
+        host-id payload-sha host-sha header-sha body-offset))
+
+(define (rsfrg-payload-info-format i) (nth 0 i))
+(define (rsfrg-payload-info-min-abi i) (nth 1 i))
+(define (rsfrg-payload-info-max-abi i) (nth 2 i))
+(define (rsfrg-payload-info-flags i) (nth 3 i))
+(define (rsfrg-payload-info-capabilities i) (nth 4 i))
+(define (rsfrg-payload-info-payload-length i) (nth 5 i))
+(define (rsfrg-payload-info-target i) (nth 6 i))
+(define (rsfrg-payload-info-host-id i) (nth 7 i))
+(define (rsfrg-payload-info-payload-sha i) (nth 8 i))
+(define (rsfrg-payload-info-host-sha i) (nth 9 i))
+(define (rsfrg-payload-info-header-sha i) (nth 10 i))
+(define (rsfrg-payload-info-body-offset i) (nth 11 i))
+
+(define (rsfrg-payload-header-with-sha target min-abi max-abi capabilities
+                                       payload-len payload-sha
+                                       host-id host-checksum-bytes)
+  (let* ((target-bytes (rsfrg-package-string->bytes target))
+         (host-id-bytes (rsfrg-package-string->bytes host-id))
+         (has-host (if host-checksum-bytes #t #f))
+         (flags (if has-host rsfrg-payload-flag-host-checksum 0))
+         (prefix
+           (append
+             (list 82 70 69 80) ; "RFEP"
+             (rsfrg-package-u16-le rsfrg-payload-format-version)
+             (rsfrg-package-u16-le min-abi)
+             (rsfrg-package-u16-le max-abi)
+             (rsfrg-package-u16-le flags)
+             (rsfrg-package-u32-le capabilities)
+             (rsfrg-package-u64-le payload-len)
+             (rsfrg-package-u16-le (length target-bytes))
+             (rsfrg-package-u16-le (length host-id-bytes))
+             (rsfrg-package-u32-le 0)
+             target-bytes
+             host-id-bytes
+             payload-sha
+             (if has-host host-checksum-bytes nil)))
+         (header-sha (rsfrg-sha256-bytes prefix)))
+    (append prefix header-sha)))
+
+(define (rsfrg-payload-build-with-sha target min-abi max-abi capabilities
+                                      payload-bytes payload-sha
+                                      host-id host-checksum-bytes)
+  (append
+    (rsfrg-payload-header-with-sha target min-abi max-abi capabilities
+      (length payload-bytes) payload-sha host-id host-checksum-bytes)
+    payload-bytes))
+
+(define (rsfrg-payload-build target min-abi max-abi capabilities
+                             payload-bytes host-id host-checksum-bytes)
+  (rsfrg-payload-build-with-sha target min-abi max-abi capabilities
+    payload-bytes (rsfrg-sha256-bytes payload-bytes)
+    host-id host-checksum-bytes))
+
+(define (rsfrg-payload-parse-result bytes)
+  (if (< (length bytes) (+ rsfrg-payload-header-size 32))
+      (list #f "HEADERERR" "payload envelope is shorter than its header")
+      (if (not (and (= (nth 0 bytes) 82)
+                    (= (nth 1 bytes) 70)
+                    (= (nth 2 bytes) 69)
+                    (= (nth 3 bytes) 80)))
+          (list #f "HEADERERR" "payload envelope magic is not RFEP")
+          (let* ((format (rsfrg-package-read-u16 bytes 4))
+                 (min-abi (rsfrg-package-read-u16 bytes 6))
+                 (max-abi (rsfrg-package-read-u16 bytes 8))
+                 (flags (rsfrg-package-read-u16 bytes 10))
+                 (capabilities (rsfrg-package-read-u32 bytes 12))
+                 (payload-length (rsfrg-package-read-u64 bytes 16))
+                 (target-length (rsfrg-package-read-u16 bytes 24))
+                 (host-id-length (rsfrg-package-read-u16 bytes 26))
+                 (reserved (rsfrg-package-read-u32 bytes 28))
+                 (host-present (not (= 0 (rsfrg-package-mod flags 2))))
+                 (host-flag-count (if host-present 32 0))
+                 (header-bytes (+ rsfrg-payload-header-size
+                                  target-length host-id-length 32
+                                  host-flag-count 32))
+                 (body-offset header-bytes))
+            (cond
+              ((not (= format rsfrg-payload-format-version))
+               (list #f "FORMATERR"
+                     (string-append "unsupported payload format version: "
+                                    (write-to-string format))))
+              ((> min-abi max-abi)
+               (list #f "ABIERR" "payload min host ABI exceeds max host ABI"))
+              ((not (= 0 reserved))
+               (list #f "HEADERERR" "payload reserved field is not zero"))
+              ((> flags rsfrg-payload-flag-host-checksum)
+               (list #f "HEADERERR" "payload flags contain unknown bits"))
+              ((<= target-length 0)
+               (list #f "HEADERERR" "payload target triple is empty"))
+              ((< (length bytes) (+ header-bytes payload-length))
+               (list #f "SIZEERR" "payload envelope is truncated"))
+              ((> (length bytes) (+ header-bytes payload-length))
+               (list #f "SIZEERR" "payload envelope has trailing bytes"))
+              ((>= header-bytes (length bytes))
+               (list #f "HEADERERR" "payload header does not fit"))
+              (else
+                (let* ((cursor rsfrg-payload-header-size)
+                       (target-end (+ cursor target-length))
+                       (host-end (+ target-end host-id-length))
+                       (payload-sha-start host-end)
+                       (payload-sha-end (+ payload-sha-start 32))
+                       (host-sha-end (+ payload-sha-end host-flag-count))
+                       (header-sha-end (+ host-sha-end 32))
+                       (target (rsfrg-package-bytes->string
+                                 (rsfrg-sha256-take
+                                   (rsfrg-sha256-drop bytes cursor)
+                                   target-length nil)))
+                       (host-id (rsfrg-package-bytes->string
+                                  (rsfrg-sha256-take
+                                    (rsfrg-sha256-drop bytes target-end)
+                                    host-id-length nil)))
+                       (payload-sha (rsfrg-sha256-take
+                                      (rsfrg-sha256-drop bytes payload-sha-start)
+                                      32 nil))
+                       (host-sha (if host-present
+                                     (rsfrg-sha256-take
+                                       (rsfrg-sha256-drop bytes payload-sha-end)
+                                       32 nil)
+                                     nil))
+                       (stored-header-sha (rsfrg-sha256-take
+                                            (rsfrg-sha256-drop bytes host-sha-end)
+                                            32 nil))
+                       (prefix (rsfrg-sha256-take bytes host-sha-end nil))
+                       (computed-header-sha (rsfrg-sha256-bytes prefix))
+                       (payload (rsfrg-sha256-drop bytes header-bytes))
+                       (computed-payload-sha (rsfrg-sha256-bytes payload)))
+                  (cond
+                    ((not (equal? stored-header-sha computed-header-sha))
+                     (list #f "HEADERERR" "payload header checksum mismatch"))
+                    ((not (rsfrg-target-resolve target))
+                     (list #f "TARGETERR"
+                           (string-append "payload target is not registered: "
+                                          target)))
+                    ((not (equal? payload-sha computed-payload-sha))
+                     (list #f "PAYLOADERR" "payload checksum mismatch"))
+                    (else
+                      (list #t
+                        (rsfrg-payload-info-make
+                          format min-abi max-abi flags capabilities
+                          payload-length target host-id payload-sha host-sha
+                          stored-header-sha body-offset)))))))))))
+
+(define (rsfrg-payload-verify-result bytes host-bytes)
+  (let ((parsed (rsfrg-payload-parse-result bytes)))
+    (if (not (nth 0 parsed))
+        parsed
+        (let* ((info (nth 1 parsed))
+               (host-sha (rsfrg-payload-info-host-sha info)))
+          (if (and host-bytes (not (null? host-sha)))
+              (let ((computed (rsfrg-sha256-bytes host-bytes)))
+                (if (equal? computed host-sha)
+                    (list #t info)
+                    (list #f "HOSTERR"
+                          "platform host checksum does not match payload envelope")))
+              (list #t info))))))
+
+(define (rsfrg-payload-capabilities-compatible? info host-caps)
+  (rsfrg-capabilities-compatible? host-caps
+                                  (rsfrg-payload-info-capabilities info)))
+
+(define (rsfrg-package-join-dir dir name)
+  (if (and (> (string-byte-length dir) 0)
+           (equal? (string-byte-slice dir
+                      (- (string-byte-length dir) 1)
+                      (string-byte-length dir))
+                   "/"))
+      (string-append dir name)
+      (string-append dir "/" name)))
+
+(define (rsfrg-package-manifest target capabilities payload-file payload-size
+                                payload-hex host-file host-id host-version
+                                host-size host-hex host-abi)
+  (string-append
+    "(red-fountain-bundle\n"
+    "  (format 1)\n"
+    "  (target \"" target "\")\n"
+    "  (payload-format " (write-to-string rsfrg-payload-format-version) ")\n"
+    "  (host-abi-min " (write-to-string rsfrg-host-abi-min-version) ")\n"
+    "  (host-abi-max " (write-to-string rsfrg-host-abi-max-version) ")\n"
+    "  (capabilities " (write-to-string capabilities) ")\n"
+    "  (payload-file \"" payload-file "\")\n"
+    "  (payload-bytes " (write-to-string payload-size) ")\n"
+    "  (payload-sha256 \"" payload-hex "\")\n"
+    "  (host-file \"" host-file "\")\n"
+    "  (host-id \"" host-id "\")\n"
+    "  (host-version \"" host-version "\")\n"
+    "  (host-abi " (write-to-string host-abi) ")\n"
+    "  (host-bytes " (write-to-string host-size) ")\n"
+    "  (host-sha256 \"" host-hex "\"))\n"))

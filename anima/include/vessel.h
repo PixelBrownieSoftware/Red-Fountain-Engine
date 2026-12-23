@@ -3,14 +3,14 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include "lisp.h"
 #include "platform_driver.h"
 
 /*
  * Red Energy Soul Vessel saves: encrypted, authenticated .resvsl containers.
  * The application key is embedded (portable/casual keylock, not DRM).
  */
-void vessel_bindings_register(lisp_env *env);
+struct lisp_env;
+void vessel_bindings_register(struct lisp_env *env);
 
 /* Standalone vessel store surface shared by the C bindings and native host. */
 typedef struct {

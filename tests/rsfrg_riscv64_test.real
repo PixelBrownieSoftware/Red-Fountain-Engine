@@ -1,0 +1,165 @@
+; REAL compiler rsfrg RISC-V 64 assembler/backend tests.
+(load-file "compiler/redstoneforge/reader.real")
+(load-file "compiler/redstoneforge/expand.real")
+(load-file "compiler/redstoneforge/core.real")
+(load-file "compiler/redstoneforge/resolve.real")
+(load-file "compiler/redstoneforge/ir.real")
+(load-file "compiler/redstoneforge/optimize.real")
+(load-file "compiler/redstoneforge/closure.real")
+(load-file "compiler/redstoneforge/elf64.real")
+(load-file "compiler/redstoneforge/riscv64.real")
+
+(define (rsfrg-rv-test-check condition message)
+  (if condition #t (error message)))
+
+(define (rsfrg-rv-test-u32 bytes offset)
+  (bit-or (nth offset bytes)
+    (bit-or (bit-shl (nth (+ offset 1) bytes) 8)
+      (bit-or (bit-shl (nth (+ offset 2) bytes) 16)
+              (bit-shl (nth (+ offset 3) bytes) 24)))))
+
+(define (rsfrg-rv-test-section-bytes image name)
+  (cond
+    ((null? (nth 0 image)) nil)
+    ((equal? (nth 0 (car (nth 0 image))) name) (nth 1 (car (nth 0 image))))
+    (else (rsfrg-rv-test-section-bytes (cdr (nth 0 image)) name))))
+
+; Direct RV64IM instruction encoding sequence against GNU as values.
+(rsfrg-rv-reset)
+(rsfrg-rv-mov 0 1)
+(rsfrg-rv-movz 2 5 0)
+(rsfrg-rv-add-reg 0 1 2)
+(rsfrg-rv-cmpr 0 1)
+(rsfrg-rv-lsl-imm 0 1 3)
+(rsfrg-rv-mul 0 1 2)
+(rsfrg-rv-ret)
+(define enc-image (rsfrg-rv-build-image))
+(define enc-bytes (rsfrg-rv-test-section-bytes enc-image "text"))
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-test-u32 enc-bytes 0) 361747)
+  "RISC-V addi x10,x11,0 encoding mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-test-u32 enc-bytes 4) 5244435)
+  "RISC-V addi x12,x0,5 encoding mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-test-u32 enc-bytes 8) 12944691)
+  "RISC-V add x10,x11,x12 encoding mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-test-u32 enc-bytes 12) 3511571)
+  "RISC-V slli x10,x11,3 encoding mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-test-u32 enc-bytes 16) 46499123)
+  "RISC-V mul x10,x11,x12 encoding mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-test-u32 enc-bytes 20) 32871)
+  "RISC-V ret encoding mismatch")
+
+; auipc/jalr far-branch fixup, RISC-V ELF machine and LP64D e_flags.
+(rsfrg-rv-reset)
+(rsfrg-rv-label "_start")
+(rsfrg-rv-b "end_label")
+(rsfrg-rv-ret)
+(rsfrg-rv-label "end_label")
+(rsfrg-rv-nop)
+(define branch-image (rsfrg-rv-build-image))
+(define branch-elf-result
+  (rsfrg-elf64-emit-image-result-for-machine branch-image 243))
+(rsfrg-rv-test-check (nth 0 branch-elf-result)
+                     "RISC-V branch ELF emission failed")
+(define branch-elf (nth 1 branch-elf-result))
+(rsfrg-rv-test-check (= (nth 18 branch-elf) 243)
+                     "RISC-V e_machine low byte mismatch")
+(rsfrg-rv-test-check (= (nth 19 branch-elf) 0)
+                     "RISC-V e_machine high byte mismatch")
+(rsfrg-rv-test-check (and (= (nth 48 branch-elf) 4)
+                          (= (nth 49 branch-elf) 0)
+                          (= (nth 50 branch-elf) 0)
+                          (= (nth 51 branch-elf) 0))
+                     "RISC-V LP64D e_flags mismatch")
+; Text starts after 64-byte ELF header + 56-byte program header, aligned to 16.
+(define branch-text-offset 128)
+(rsfrg-rv-test-check
+  (= (rsfrg-rv-test-u32 branch-elf branch-text-offset) 3991)
+  "RISC-V auipc fixup mismatch")
+(rsfrg-rv-test-check
+  (= (rsfrg-rv-test-u32 branch-elf (+ branch-text-offset 4)) 13598823)
+  "RISC-V jalr fixup mismatch")
+(rsfrg-rv-test-check
+  (= (rsfrg-rv-test-u32 branch-elf (+ branch-text-offset 8)) 32871)
+  "RISC-V ret bytes after branch mismatch")
+(rsfrg-rv-test-check
+  (= (rsfrg-rv-test-u32 branch-elf (+ branch-text-offset 12)) 19)
+  "RISC-V nop bytes after label mismatch")
+
+; Float compare encodings use the RISC-V FCMP funct3 values.
+(rsfrg-rv-reset)
+(rsfrg-rv-label "_start")
+(rsfrg-rv-fcmp-d 1 2)
+(rsfrg-rv-bcond rsfrg-rv-cond-eq "fcmp_end")
+(rsfrg-rv-label "fcmp_end")
+(rsfrg-rv-nop)
+(define fcmp-image (rsfrg-rv-build-image))
+(define fcmp-elf-result
+  (rsfrg-elf64-emit-image-result-for-machine fcmp-image 243))
+(rsfrg-rv-test-check (nth 0 fcmp-elf-result)
+                     "RISC-V float compare ELF emission failed")
+(define fcmp-elf (nth 1 fcmp-elf-result))
+(rsfrg-rv-test-check
+  (= (rsfrg-rv-test-u32 fcmp-elf branch-text-offset) 2720051155)
+  "RISC-V FEQ.D encoding mismatch")
+
+; Backend helper maps cover float, entity, system and host runtime names.
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-external-helper 'string->number) "rsfrg_rt_str_to_num")
+  "RISC-V string->number helper mapping mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-external-helper 'entity-set) "rsfrg_rt_entity_set")
+  "RISC-V entity-set helper mapping mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-external-helper 'dir-list) "rsfrg_rt_dir_list")
+  "RISC-V dir-list helper mapping mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-external-helper 'file-chmod) "rsfrg_rt_file_chmod")
+  "RISC-V file-chmod helper mapping mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-external-helper 'file-write-bytes) "rsfrg_rt_file_write_bytes")
+  "RISC-V file-write-bytes helper mapping mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-external-helper 'native-host-call) "rsfrg_rt_host_call")
+  "RISC-V native-host-call helper mapping mismatch")
+(rsfrg-rv-test-check
+  (equal? (rsfrg-rv-external-helper 'gc-collect) "rsfrg_rt_gc_collect")
+  "RISC-V gc-collect helper mapping mismatch")
+
+; Float bit decomposition and project-root helper checks.
+(define bits-15 (rsfrg-rv-float-bits 1.5))
+(rsfrg-rv-test-check (equal? (nth 0 bits-15) 1073217536)
+  "RISC-V float bits high word mismatch")
+(rsfrg-rv-test-check (equal? (nth 1 bits-15) 0)
+  "RISC-V float bits low word mismatch")
+(rsfrg-rv-test-check (equal? (rsfrg-rv-dirname "a/b/c.real") "a/b")
+  "RISC-V dirname helper mismatch")
+(rsfrg-rv-test-check (equal? (rsfrg-rv-parent-dir "a/b") "a")
+  "RISC-V parent-dir helper mismatch")
+
+; Validate external arity rules through the structured error path.
+(define (rsfrg-rv-test-valid? name argc)
+  (catch-result 'rsfrg-rv-error
+    (lambda () (rsfrg-rv-validate-external name argc (rsfrg-node 'atom 0 0 0 1 1 1 1)))))
+(rsfrg-rv-test-check
+  (equal? (nth 0 (rsfrg-rv-test-valid? 'file-write-bytes 2)) #t)
+  "RISC-V file-write-bytes arity rejected")
+(rsfrg-rv-test-check
+  (equal? (nth 0 (rsfrg-rv-test-valid? 'file-chmod 2)) #t)
+  "RISC-V file-chmod arity rejected")
+(rsfrg-rv-test-check
+  (equal? (nth 0 (rsfrg-rv-test-valid? 'entity-set 3)) #t)
+  "RISC-V entity-set arity rejected")
+(rsfrg-rv-test-check
+  (equal? (nth 0 (rsfrg-rv-test-valid? 'native-host-call-string 2)) #t)
+  "RISC-V native-host-call-string arity rejected")
+(rsfrg-rv-test-check
+  (equal? (nth 0 (rsfrg-rv-test-valid? 'file-write-bytes 3)) #f)
+  "RISC-V file-write-bytes wrong arity accepted")
+
+(print "RSFRG-RISCV64-OK")

@@ -60,9 +60,9 @@
   (set! loading-events nil)
   (set! loading-launched nil)
   (engine-launch-project-with-loading
-    "worlds/demo/manifest.real" "Delicate Potency")
+    "worlds/demo/manifest.real" "Demo World")
   (loading-check
-    (loading-has-text? "Loading Delicate Potency" loading-events)
+    (loading-has-text? "Loading Demo World" loading-events)
     "loading window did not draw the project loading label")
   (loading-check
     (equal? loading-launched "worlds/demo/manifest.real")

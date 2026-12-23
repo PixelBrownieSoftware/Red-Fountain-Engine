@@ -1,0 +1,686 @@
+; Red Stone Forge PE32+ (Windows x86-64) executable writer.
+;
+; Consumes the assembled x86_asm image (sections, labels, fixups) plus the
+; Windows import list and emits a freestanding PE32+ console executable:
+;   - DOS/PE/COFF/optional headers and section table
+;   - sections .text, .rdata, .data, .bss and generated .idata
+;   - kernel32.dll import directory with ILT/IAT and hint/name entries
+;   - rel32/rip32/abs64 fixups patched to image RVAs/absolute VAs
+; The generated binary imports only kernel32 APIs used by the Win64 syscall
+; translation runtime in x86_64.real.
+
+(load-file "compiler/redstoneforge/x86_asm.real")
+
+(define rsfrg-pe64-image-base 5368709120) ; 0x140000000
+(define rsfrg-pe64-section-alignment 4096)
+(define rsfrg-pe64-file-alignment 512)
+(define rsfrg-pe64-headers-size 1024)
+(define rsfrg-pe64-machine-amd64 34404) ; 0x8664
+(define rsfrg-pe64-machine-arm64 43620) ; 0xAA64
+
+(define (rsfrg-pe64-fail message)
+  (throw 'rsfrg-pe-error (list message 0)))
+
+(define (rsfrg-pe64-kernel32-imports)
+  (list
+    "GetStdHandle"
+    "WriteFile"
+    "ReadFile"
+    "ExitProcess"
+    "VirtualAlloc"
+    "CreateFileA"
+    "CloseHandle"
+    "GetFileSizeEx"
+    "GetFileAttributesA"
+    "CreateDirectoryA"
+    "DeleteFileA"
+    "GetCommandLineA"
+    "GetEnvironmentStringsA"
+    "FindFirstFileA"
+    "FindNextFileA"
+    "FindClose"))
+
+(define (rsfrg-pe64-u16 value) (rsfrg-asm-le-bytes value 2))
+(define (rsfrg-pe64-u32 value) (rsfrg-asm-le-bytes value 4))
+(define (rsfrg-pe64-u64 value) (rsfrg-asm-le-bytes value 8))
+
+(define (rsfrg-pe64-mod n d)
+  (- n (* d (floor (/ n d)))))
+
+(define (rsfrg-pe64-align-up value alignment)
+  (let ((rem (rsfrg-pe64-mod value alignment)))
+    (if (= rem 0) value (+ value (- alignment rem)))))
+
+(define (rsfrg-pe64-zeros count)
+  (if (<= count 0) nil (cons 0 (rsfrg-pe64-zeros (- count 1)))))
+
+(define (rsfrg-pe64-string-bytes-loop text index length acc)
+  (if (>= index length)
+      (reverse acc)
+      (rsfrg-pe64-string-bytes-loop
+        text (+ index 1) length
+        (cons (string-byte-code text index) acc))))
+
+(define (rsfrg-pe64-string-bytes text)
+  (rsfrg-pe64-string-bytes-loop text 0 (string-byte-length text) nil))
+
+(define (rsfrg-pe64-cstring-bytes text)
+  (append (rsfrg-pe64-string-bytes text) (list 0)))
+
+(define (rsfrg-pe64-name8 text)
+  (let ((length (string-byte-length text)))
+    (if (>= length 8)
+        (rsfrg-pe64-string-bytes (string-byte-slice text 0 8))
+        (append (rsfrg-pe64-string-bytes text)
+                (rsfrg-pe64-zeros (- 8 length))))))
+
+(define (rsfrg-pe64-take items count)
+  (if (or (<= count 0) (null? items))
+      nil
+      (cons (car items) (rsfrg-pe64-take (cdr items) (- count 1)))))
+
+(define (rsfrg-pe64-drop items count)
+  (if (or (<= count 0) (null? items))
+      items
+      (rsfrg-pe64-drop (cdr items) (- count 1))))
+
+(define (rsfrg-pe64-patch-at bytes offset replacement)
+  (append
+    (rsfrg-pe64-take bytes offset)
+    replacement
+    (rsfrg-pe64-drop bytes (+ offset (length replacement)))))
+
+; ------------------------------------------------------------- label lookup
+
+(define (rsfrg-pe64-string-compare a b)
+  (rsfrg-pe64-string-compare-loop
+    a b 0 (string-byte-length a) (string-byte-length b)))
+
+(define (rsfrg-pe64-string-compare-loop a b index la lb)
+  (cond
+    ((and (>= index la) (>= index lb)) 0)
+    ((>= index la) -1)
+    ((>= index lb) 1)
+    (else
+      (let ((ca (string-byte-code a index))
+            (cb (string-byte-code b index)))
+        (cond
+          ((< ca cb) -1)
+          ((> ca cb) 1)
+          (else
+            (rsfrg-pe64-string-compare-loop
+              a b (+ index 1) la lb)))))))
+
+(define (rsfrg-pe64-merge left right acc)
+  (cond
+    ((null? left) (append (reverse acc) right))
+    ((null? right) (append (reverse acc) left))
+    ((< (rsfrg-pe64-string-compare (nth 0 (car left)) (nth 0 (car right))) 0)
+     (rsfrg-pe64-merge (cdr left) right (cons (car left) acc)))
+    (else
+     (rsfrg-pe64-merge left (cdr right) (cons (car right) acc)))))
+
+(define (rsfrg-pe64-sort-labels items)
+  (if (or (null? items) (null? (cdr items)))
+      items
+      (let* ((half (floor (/ (length items) 2)))
+             (left (rsfrg-pe64-sort-labels (rsfrg-pe64-take items half)))
+             (right (rsfrg-pe64-sort-labels (rsfrg-pe64-drop items half))))
+        (rsfrg-pe64-merge left right nil))))
+
+(define (rsfrg-pe64-build-tree sorted)
+  (if (null? sorted)
+      #f
+      (let* ((half (floor (/ (length sorted) 2)))
+             (left (rsfrg-pe64-take sorted half))
+             (tail (rsfrg-pe64-drop sorted half))
+             (entry (car tail))
+             (right (cdr tail)))
+        (list entry
+              (rsfrg-pe64-build-tree left)
+              (rsfrg-pe64-build-tree right)))))
+
+(define (rsfrg-pe64-tree-find tree name)
+  (if (not tree)
+      #f
+      (let* ((entry (car tree))
+             (cmp (rsfrg-pe64-string-compare name (nth 0 entry))))
+        (cond
+          ((= cmp 0) entry)
+          ((< cmp 0) (rsfrg-pe64-tree-find (nth 1 tree) name))
+          (else (rsfrg-pe64-tree-find (nth 2 tree) name))))))
+
+; ------------------------------------------------------------- layout helpers
+
+(define (rsfrg-pe64-section-find sections name)
+  (cond
+    ((null? sections) nil)
+    ((equal? (nth 0 (car sections)) name) (car sections))
+    (else (rsfrg-pe64-section-find (cdr sections) name))))
+
+(define (rsfrg-pe64-layout-find layout name)
+  (cond
+    ((null? layout) nil)
+    ((equal? (nth 0 (car layout)) name) (car layout))
+    (else (rsfrg-pe64-layout-find (cdr layout) name))))
+
+(define (rsfrg-pe64-section-rva layout name)
+  (let ((entry (rsfrg-pe64-layout-find layout name)))
+    (if (not entry)
+        (rsfrg-pe64-fail (string-append "missing PE section: " name))
+        (nth 1 entry))))
+
+(define (rsfrg-pe64-label-vaddr tree layout name)
+  (let ((entry (rsfrg-pe64-tree-find tree name)))
+    (if (not entry)
+        (rsfrg-pe64-fail (string-append "undefined label: " name))
+        (+ rsfrg-pe64-image-base
+           (rsfrg-pe64-section-rva layout (nth 1 entry))
+           (nth 2 entry)))))
+
+; ------------------------------------------------------------- fixup patching
+
+(define (rsfrg-pe64-section-fixups fixups section acc)
+  (if (null? fixups)
+      (reverse acc)
+      (let ((fixup (car fixups)))
+        (if (equal? section (nth 1 fixup))
+            (rsfrg-pe64-section-fixups (cdr fixups) section
+                                       (cons fixup acc))
+            (rsfrg-pe64-section-fixups (cdr fixups) section acc)))))
+
+(define (rsfrg-pe64-collect-patches fixups section layout tree acc)
+  (if (null? fixups)
+      acc
+      (let* ((fixup (car fixups))
+             (kind (nth 0 fixup))
+             (patch-offset (nth 2 fixup))
+             (next-offset (nth 3 fixup))
+             (label (nth 4 fixup))
+             (addend (nth 5 fixup))
+             (target (rsfrg-pe64-label-vaddr tree layout label))
+             (pc (+ rsfrg-pe64-image-base
+                    (rsfrg-pe64-section-rva layout section)
+                    patch-offset))
+             (next (+ rsfrg-pe64-image-base
+                      (rsfrg-pe64-section-rva layout section)
+                      next-offset))
+             (bytes
+               (cond
+                 ((equal? kind "abs64")
+                  (rsfrg-pe64-u64 (+ target addend)))
+                 ((equal? kind "a64_adrp")
+                  (let* ((delta-pages
+                           (- (floor (/ target 4096))
+                              (floor (/ pc 4096))))
+                         (imm21 (bit-and delta-pages 2097151))
+                         (immlo (bit-and imm21 3))
+                         (immhi (bit-and (bit-shr imm21 2) 524287))
+                         (word (bit-or 2415919104
+                                 (bit-or (bit-shl immlo 29)
+                                   (bit-or (bit-shl immhi 5)
+                                     (bit-and addend 31))))))
+                    (rsfrg-pe64-u32 word)))
+                 ((equal? kind "a64_add_lo12")
+                  (let* ((imm12 (bit-and target 4095))
+                         (rd (bit-and addend 31))
+                         (word (bit-or 2432696320
+                                 (bit-or (bit-shl imm12 10)
+                                   (bit-or (bit-shl rd 5) rd)))))
+                    (rsfrg-pe64-u32 word)))
+                 ((equal? kind "a64_b")
+                  (let* ((delta (floor (/ (- target pc) 4)))
+                         (imm26 (bit-and delta 67108863))
+                         (word (bit-or 335544320 imm26)))
+                    (rsfrg-pe64-u32 word)))
+                 ((equal? kind "a64_bl")
+                  (let* ((delta (floor (/ (- target pc) 4)))
+                         (imm26 (bit-and delta 67108863))
+                         (word (bit-or 2483027968 imm26)))
+                    (rsfrg-pe64-u32 word)))
+                 ((equal? kind "a64_bcond")
+                  (let* ((delta (floor (/ (- target pc) 4)))
+                         (imm19 (bit-and delta 524287))
+                         (word (bit-or 1409286144
+                                 (bit-or (bit-shl imm19 5)
+                                   (bit-and addend 15)))))
+                    (rsfrg-pe64-u32 word)))
+                 ((equal? kind "a64_cbz")
+                  (let* ((delta (floor (/ (- target pc) 4)))
+                         (imm19 (bit-and delta 524287))
+                         (word (bit-or 3019898880
+                                 (bit-or (bit-shl imm19 5)
+                                   (bit-and addend 31)))))
+                    (rsfrg-pe64-u32 word)))
+                 ((equal? kind "a64_cbnz")
+                  (let* ((delta (floor (/ (- target pc) 4)))
+                         (imm19 (bit-and delta 524287))
+                         (word (bit-or 3036676096
+                                 (bit-or (bit-shl imm19 5)
+                                   (bit-and addend 31)))))
+                    (rsfrg-pe64-u32 word)))
+                 (else
+                  (rsfrg-pe64-u32 (- (+ target addend) next))))))
+        (rsfrg-pe64-collect-patches
+          (cdr fixups) section layout tree
+          (cons (cons patch-offset bytes) acc)))))
+
+(define (rsfrg-pe64-prepend-bytes bytes acc)
+  (if (null? bytes)
+      acc
+      (rsfrg-pe64-prepend-bytes (cdr bytes) (cons (car bytes) acc))))
+
+(define (rsfrg-pe64-build-patched bytes index patches acc)
+  (cond
+    ((null? bytes) (reverse acc))
+    ((not (null? patches))
+     (let ((patch (car patches)))
+       (if (= index (nth 0 patch))
+           (let ((patch-bytes (cdr patch)))
+             (rsfrg-pe64-build-patched
+               (rsfrg-pe64-drop bytes (length patch-bytes))
+               (+ index (length patch-bytes))
+               (cdr patches)
+               (rsfrg-pe64-prepend-bytes patch-bytes acc)))
+           (rsfrg-pe64-build-patched
+             (cdr bytes) (+ index 1) patches
+             (cons (car bytes) acc)))))
+    (else (append (reverse acc) bytes))))
+
+(define (rsfrg-pe64-patch-section-bytes bytes section layout tree fixups)
+  (if (null? bytes)
+      nil
+      (let* ((relevant (rsfrg-pe64-section-fixups fixups section nil))
+             (patches (reverse
+                        (rsfrg-pe64-collect-patches
+                          relevant section layout tree nil))))
+        (rsfrg-pe64-build-patched bytes 0 patches nil))))
+
+; ----------------------------------------------------------- PE import data
+
+(define (rsfrg-pe64-iat-offsets names tree acc)
+  (if (null? names)
+      (reverse acc)
+      (let* ((name (car names))
+             (label (string-append "rsfrg_iat_" name))
+             (entry (rsfrg-pe64-tree-find tree label)))
+        (if (not entry)
+            (rsfrg-pe64-fail (string-append "missing IAT label: " label))
+            (if (not (equal? (nth 1 entry) "data"))
+                (rsfrg-pe64-fail
+                  (string-append "IAT label not in data section: " label))
+                (rsfrg-pe64-iat-offsets
+                  (cdr names) tree
+                  (cons (list name (nth 2 entry)) acc)))))))
+
+(define (rsfrg-pe64-hints-offset names offset acc)
+  (if (null? names)
+      (list offset (reverse acc))
+      (let* ((name (car names))
+             (length (string-byte-length name))
+             (entry-size (+ 2 length 1))
+             (padded (rsfrg-pe64-align-up entry-size 2)))
+        (rsfrg-pe64-hints-offset
+          (cdr names) (+ offset padded)
+          (cons (list name offset) acc)))))
+
+(define (rsfrg-pe64-hint-entry-bytes name)
+  (let* ((text (rsfrg-pe64-cstring-bytes name))
+         (entry (append (rsfrg-pe64-u16 0) text))
+         (pad (rsfrg-pe64-mod (length entry) 2)))
+    (if (= pad 0) entry (append entry (list 0)))))
+
+(define (rsfrg-pe64-hints-bytes hints)
+  (if (null? hints)
+      nil
+      (append
+        (rsfrg-pe64-hint-entry-bytes (nth 0 (car hints)))
+        (rsfrg-pe64-hints-bytes (cdr hints)))))
+
+(define (rsfrg-pe64-ilt-entries hints idata-rva)
+  (if (null? hints)
+      (rsfrg-pe64-u64 0)
+      (append
+        (rsfrg-pe64-u64 (+ idata-rva (nth 1 (car hints))))
+        (rsfrg-pe64-ilt-entries (cdr hints) idata-rva))))
+
+(define (rsfrg-pe64-iat-patches iat-offsets hints idata-rva acc)
+  (if (or (null? iat-offsets) (null? hints))
+      acc
+      (let* ((off (nth 1 (car iat-offsets)))
+             (hint-off (nth 1 (car hints)))
+             (entry (cons off
+                          (rsfrg-pe64-u64 (+ idata-rva hint-off)))))
+        (rsfrg-pe64-iat-patches
+          (cdr iat-offsets) (cdr hints) idata-rva
+          (cons entry acc)))))
+
+(define (rsfrg-pe64-merge-patches left right acc)
+  (cond
+    ((null? left) (append (reverse acc) right))
+    ((null? right) (append (reverse acc) left))
+    ((< (car (car left)) (car (car right)))
+     (rsfrg-pe64-merge-patches (cdr left) right (cons (car left) acc)))
+    (else
+     (rsfrg-pe64-merge-patches left (cdr right)
+       (cons (car right) acc)))))
+
+; --------------------------------------------------------------- PE layout
+
+(define (rsfrg-pe64-section-specs sections)
+  (let ((text (rsfrg-pe64-section-find sections "text"))
+        (data (rsfrg-pe64-section-find sections "data"))
+        (rodata (rsfrg-pe64-section-find sections "rodata"))
+        (bss (rsfrg-pe64-section-find sections "bss")))
+    (list
+      (list "text" (if text (nth 1 text) nil) (if text (nth 2 text) 0))
+      (list "rodata" (if rodata (nth 1 rodata) nil)
+            (if rodata (nth 2 rodata) 0))
+      (list "data" (if data (nth 1 data) nil)
+            (if data (nth 2 data) 0))
+      (list "bss" nil (if bss (nth 2 bss) 0)))))
+
+(define (rsfrg-pe64-rva-layout specs cursor acc)
+  (if (null? specs)
+      (list (reverse acc) cursor)
+      (let* ((spec (car specs))
+             (name (nth 0 spec))
+             (length (nth 2 spec))
+             (vlen (if (< length 1) 1 length))
+             (rva (rsfrg-pe64-align-up cursor
+                    rsfrg-pe64-section-alignment))
+             (next (rsfrg-pe64-align-up (+ rva vlen)
+                     rsfrg-pe64-section-alignment)))
+        (rsfrg-pe64-rva-layout (cdr specs) next
+          (cons (list name rva vlen) acc)))))
+
+(define (rsfrg-pe64-pe-name name)
+  (cond
+    ((equal? name "text") ".text")
+    ((equal? name "rodata") ".rdata")
+    ((equal? name "data") ".data")
+    ((equal? name "bss") ".bss")
+    ((equal? name "idata") ".idata")
+    (else (rsfrg-pe64-fail (string-append "unknown PE section: " name)))))
+
+(define (rsfrg-pe64-section-chars name)
+  (cond
+    ((equal? name "text") 1610612768)   ; 0x60000020
+    ((equal? name "rodata") 1073741888) ; 0x40000040
+    ((equal? name "data") 3221225536)   ; 0xC0000040
+    ((equal? name "bss") 3221225600)    ; 0xC0000080
+    ((equal? name "idata") 3221225536)  ; 0xC0000040
+    (else 0)))
+
+; Assign file offsets for the final 5 sections. Each final spec is:
+;   (name bytes vlen rva)
+(define (rsfrg-pe64-file-layout specs cursor acc)
+  (if (null? specs)
+      (reverse acc)
+      (let* ((spec (car specs))
+             (name (nth 0 spec))
+             (bytes (nth 1 spec))
+             (vlen (nth 2 spec))
+             (rva (nth 3 spec))
+             (is-bss (equal? name "bss"))
+             (raw-size (if is-bss 0
+                           (rsfrg-pe64-align-up
+                             (if (null? bytes) 0 (length bytes))
+                             rsfrg-pe64-file-alignment)))
+             (raw-ptr (if (= raw-size 0) 0
+                          (rsfrg-pe64-align-up cursor
+                            rsfrg-pe64-file-alignment)))
+             (next-cursor (if (= raw-size 0) cursor
+                              (+ raw-ptr raw-size))))
+        (rsfrg-pe64-file-layout
+          (cdr specs) next-cursor
+          (cons (list name bytes vlen rva raw-size raw-ptr) acc)))))
+
+; --------------------------------------------------------------- headers
+
+(define (rsfrg-pe64-dos-header)
+  (append
+    (list 77 90)
+    (rsfrg-pe64-zeros 58)
+    (rsfrg-pe64-u32 64)))
+
+(define (rsfrg-pe64-coff-header machine section-count optional-size)
+  (append
+    (rsfrg-pe64-u16 machine)
+    (rsfrg-pe64-u16 section-count)
+    (rsfrg-pe64-u32 0)
+    (rsfrg-pe64-u32 0)
+    (rsfrg-pe64-u32 0)
+    (rsfrg-pe64-u16 optional-size)
+    (rsfrg-pe64-u16 35))) ; EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | RELOCS_STRIPPED
+
+(define (rsfrg-pe64-data-directories import-rva import-size)
+  (append
+    (rsfrg-pe64-u32 0) (rsfrg-pe64-u32 0)
+    (rsfrg-pe64-u32 import-rva) (rsfrg-pe64-u32 import-size)
+    (append
+      (rsfrg-pe64-zeros (* 14 8)))))
+
+(define (rsfrg-pe64-optional-header code-size init-data-size
+                                    entry-rva base-code-rva size-of-image
+                                    import-rva import-size)
+  (append
+    (rsfrg-pe64-u16 523)      ; 0x20b PE32+
+    (list 1 0)                ; linker version
+    (rsfrg-pe64-u32 code-size)
+    (rsfrg-pe64-u32 init-data-size)
+    (rsfrg-pe64-u32 0)
+    (rsfrg-pe64-u32 entry-rva)
+    (rsfrg-pe64-u32 base-code-rva)
+    (rsfrg-pe64-u64 rsfrg-pe64-image-base)
+    (rsfrg-pe64-u32 rsfrg-pe64-section-alignment)
+    (rsfrg-pe64-u32 rsfrg-pe64-file-alignment)
+    (rsfrg-pe64-u16 6) (rsfrg-pe64-u16 0)
+    (rsfrg-pe64-u16 0) (rsfrg-pe64-u16 0)
+    (rsfrg-pe64-u16 6) (rsfrg-pe64-u16 0)
+    (rsfrg-pe64-u32 0)
+    (rsfrg-pe64-u32 size-of-image)
+    (rsfrg-pe64-u32 rsfrg-pe64-headers-size)
+    (rsfrg-pe64-u32 0)        ; checksum
+    (rsfrg-pe64-u16 3)        ; IMAGE_SUBSYSTEM_WINDOWS_CUI
+    (rsfrg-pe64-u16 0)        ; DllCharacteristics
+    (rsfrg-pe64-u64 1048576)  ; stack reserve
+    (rsfrg-pe64-u64 4096)     ; stack commit
+    (rsfrg-pe64-u64 1048576)  ; heap reserve
+    (rsfrg-pe64-u64 4096)     ; heap commit
+    (rsfrg-pe64-u32 0)        ; loader flags
+    (rsfrg-pe64-u32 16)       ; number of RVA/size entries
+    (rsfrg-pe64-data-directories import-rva import-size)))
+
+(define (rsfrg-pe64-section-header entry)
+  (let* ((name (nth 0 entry))
+         (vlen (nth 2 entry))
+         (rva (nth 3 entry))
+         (raw-size (nth 4 entry))
+         (raw-ptr (nth 5 entry)))
+    (append
+      (rsfrg-pe64-name8 (rsfrg-pe64-pe-name name))
+      (rsfrg-pe64-u32 vlen)
+      (rsfrg-pe64-u32 rva)
+      (rsfrg-pe64-u32 raw-size)
+      (rsfrg-pe64-u32 raw-ptr)
+      (rsfrg-pe64-u32 0)
+      (rsfrg-pe64-u32 0)
+      (rsfrg-pe64-u16 0)
+      (rsfrg-pe64-u16 0)
+      (rsfrg-pe64-u32 (rsfrg-pe64-section-chars name)))))
+
+(define (rsfrg-pe64-section-headers entries)
+  (if (null? entries)
+      nil
+      (append (rsfrg-pe64-section-header (car entries))
+              (rsfrg-pe64-section-headers (cdr entries)))))
+
+(define (rsfrg-pe64-entry-find entries name)
+  (cond
+    ((null? entries) nil)
+    ((equal? (nth 0 (car entries)) name) (car entries))
+    (else (rsfrg-pe64-entry-find (cdr entries) name))))
+
+(define (rsfrg-pe64-sum-sizes entries names)
+  (if (null? names)
+      0
+      (let ((entry (rsfrg-pe64-entry-find entries (car names))))
+        (+ (if entry (nth 4 entry) 0)
+           (rsfrg-pe64-sum-sizes entries (cdr names))))))
+
+(define (rsfrg-pe64-raw-section-bytes entry)
+  (let ((bytes (nth 1 entry))
+        (raw-size (nth 4 entry)))
+    (if (= raw-size 0)
+        nil
+        (append bytes (rsfrg-pe64-zeros (- raw-size (length bytes)))))))
+
+(define (rsfrg-pe64-file-sections entries)
+  (if (null? entries)
+      nil
+      (append
+        (rsfrg-pe64-raw-section-bytes (car entries))
+        (rsfrg-pe64-file-sections (cdr entries)))))
+
+; --------------------------------------------------------------- emitter
+
+(define (rsfrg-pe64-emit-image-for-entry image entry-label machine)
+  (let* ((sections (nth 0 image))
+         (labels (nth 1 image))
+         (fixups (nth 2 image))
+         (tree (rsfrg-pe64-build-tree
+                 (rsfrg-pe64-sort-labels labels)))
+         (imports (rsfrg-pe64-kernel32-imports))
+         (specs (rsfrg-pe64-section-specs sections))
+         (rva-result (rsfrg-pe64-rva-layout specs 4096 nil))
+         (orig-rvas (nth 0 rva-result))
+         (idata-rva (rsfrg-pe64-align-up (nth 1 rva-result)
+                      rsfrg-pe64-section-alignment))
+         ; Original section bytes patched for relocations.
+         (text-section (rsfrg-pe64-section-find sections "text"))
+         (data-section (rsfrg-pe64-section-find sections "data"))
+         (rodata-section (rsfrg-pe64-section-find sections "rodata"))
+         (text-bytes
+           (rsfrg-pe64-patch-section-bytes
+             (if text-section (nth 1 text-section) nil)
+             "text" orig-rvas tree fixups))
+         (rodata-bytes
+           (rsfrg-pe64-patch-section-bytes
+             (if rodata-section (nth 1 rodata-section) nil)
+             "rodata" orig-rvas tree fixups))
+         (data-raw (if data-section (nth 1 data-section) nil))
+         ; Import/layout structures.
+         (iat-offsets (rsfrg-pe64-iat-offsets imports tree nil))
+         (data-rva (rsfrg-pe64-section-rva orig-rvas "data"))
+         (iat-rva (+ data-rva (nth 1 (car iat-offsets))))
+         (dll-name (rsfrg-pe64-cstring-bytes "kernel32.dll"))
+         (desc-size 40)
+         (dll-name-offset desc-size)
+         (ilt-offset (rsfrg-pe64-align-up (+ desc-size (length dll-name)) 8))
+         (ilt-size (* (+ (length imports) 1) 8))
+         (hints-base (rsfrg-pe64-align-up (+ ilt-offset ilt-size) 2))
+         (hints-result (rsfrg-pe64-hints-offset imports hints-base nil))
+         (hints (nth 1 hints-result))
+         (idata-length (nth 0 hints-result))
+         (data-fixups
+           (rsfrg-pe64-section-fixups fixups "data" nil))
+         (data-existing-patches
+           (reverse
+             (rsfrg-pe64-collect-patches
+               data-fixups "data" orig-rvas tree nil)))
+         (data-iat-patches
+           (rsfrg-pe64-iat-patches iat-offsets hints idata-rva nil))
+         (data-all-patches
+           (rsfrg-pe64-merge-patches
+             data-existing-patches data-iat-patches nil))
+         (iat-patched-data
+           (rsfrg-pe64-build-patched data-raw 0 data-all-patches nil))
+         (dll-name-rva (+ idata-rva dll-name-offset))
+         (ilt-rva (+ idata-rva ilt-offset))
+         (descriptor
+           (append
+             (rsfrg-pe64-u32 ilt-rva)
+             (rsfrg-pe64-u32 0)
+             (rsfrg-pe64-u32 0)
+             (rsfrg-pe64-u32 dll-name-rva)
+             (rsfrg-pe64-u32 iat-rva)))
+         (descriptor-terminator (rsfrg-pe64-zeros 20))
+         (idata-bytes
+           (append
+             descriptor
+             descriptor-terminator
+             dll-name
+             (rsfrg-pe64-zeros (- ilt-offset (+ desc-size (length dll-name))))
+             (rsfrg-pe64-ilt-entries hints idata-rva)
+             (rsfrg-pe64-zeros (- hints-base (+ ilt-offset ilt-size)))
+             (rsfrg-pe64-hints-bytes hints)))
+         ; Final 5-section list in PE order.
+         (bss-rva-entry (rsfrg-pe64-layout-find orig-rvas "bss"))
+         (fixed-specs
+           (list
+             (list "text" text-bytes
+                   (if text-section (nth 2 text-section) 0)
+                   (rsfrg-pe64-section-rva orig-rvas "text"))
+             (list "rodata" rodata-bytes
+                   (if rodata-section (nth 2 rodata-section) 0)
+                   (rsfrg-pe64-section-rva orig-rvas "rodata"))
+             (list "data" iat-patched-data
+                   (if data-section (nth 2 data-section) 0)
+                   (rsfrg-pe64-section-rva orig-rvas "data"))
+             (list "bss" nil (nth 2 bss-rva-entry)
+                   (rsfrg-pe64-section-rva orig-rvas "bss"))
+             (list "idata" idata-bytes idata-length idata-rva)))
+         (entries (rsfrg-pe64-file-layout fixed-specs
+                    rsfrg-pe64-headers-size nil))
+         (entry-rva (- (rsfrg-pe64-label-vaddr tree orig-rvas entry-label)
+                       rsfrg-pe64-image-base))
+         (text-rva (rsfrg-pe64-section-rva orig-rvas "text"))
+         (code-size (rsfrg-pe64-sum-sizes entries (list "text")))
+         (init-data-size
+           (rsfrg-pe64-sum-sizes entries (list "rodata" "data" "idata")))
+         (last (car (reverse entries)))
+         (size-of-image
+           (rsfrg-pe64-align-up
+             (+ (nth 3 last) (nth 2 last))
+             rsfrg-pe64-section-alignment))
+         (headers
+           (append
+             (rsfrg-pe64-dos-header)
+             (list 80 69 0 0)
+             (rsfrg-pe64-coff-header machine (length entries) 240)
+             (rsfrg-pe64-optional-header
+               code-size init-data-size entry-rva text-rva
+               size-of-image idata-rva desc-size)
+             (rsfrg-pe64-section-headers entries)
+             (rsfrg-pe64-zeros
+               (- rsfrg-pe64-headers-size
+                  (+ 64 4 20 240 (* (length entries) 40)))))))
+    (append
+      headers
+      (rsfrg-pe64-file-sections entries))))
+
+(define (rsfrg-pe64-emit-image-result-for-machine image entry-label machine)
+  (let ((caught
+          (catch-result 'rsfrg-pe-error
+            (lambda ()
+              (rsfrg-pe64-emit-image-for-entry image entry-label machine)))))
+    (if (nth 0 caught)
+        (list #t (nth 1 caught))
+        (let ((info (nth 1 caught)))
+          (list #f (nth 0 info) "pe" "" 0 0 0)))))
+
+(define (rsfrg-pe64-emit-image-result image)
+  (rsfrg-pe64-emit-image-result-for-machine
+    image "_start_windows" rsfrg-pe64-machine-amd64))
+
+(define (rsfrg-pe64-emit-image-for-machine image entry-label machine)
+  (let ((result
+          (rsfrg-pe64-emit-image-result-for-machine image entry-label machine)))
+    (if (nth 0 result)
+        (nth 1 result)
+        (error (nth 1 result)))))
+
+(define (rsfrg-pe64-emit-image image)
+  (rsfrg-pe64-emit-image-for-machine
+    image "_start_windows" rsfrg-pe64-machine-amd64))

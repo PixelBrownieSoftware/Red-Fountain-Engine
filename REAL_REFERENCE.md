@@ -355,7 +355,10 @@ interpreter-global functions.
   appending without a read/rewrite cycle; other hosts may not define it, so
   guard it with `try-eval` or a fallback. Check results. In
   particular, `file-read-lines` and `dir-list` can return `nil` for either
-  failure or an empty result.
+  failure or an empty result. The freestanding rsfrg native runtime accepts
+  raw `file-read` inputs up to 64 MiB; the C-hosted interpreter reads
+  NUL-terminated text, so binary payload/host files should be handled with the
+  native `redstone` CLI commands.
 - `(read-data-file path)` parses one passive REAL expression without
   evaluation. Validate its shape. `(write-data value)` serializes supported
   data; `(write-to-string value)` is for display, not lossless persistence.
@@ -398,6 +401,11 @@ interpreter-global functions.
     numbered/prefix selection, `@back`, `@execute`, cancellation/EOF, help,
     handler-message output and stale-menu refresh; `?`/`help`, `@back` and
     `@execute` are recognized shortcuts when not shadowed by an option ID.
+- `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shl`, `bit-shr` are integer
+  bitwise primitives (two arguments except unary `bit-not`; shift counts are
+  `0..62`; `bit-shr` is an arithmetic right shift and `bit-not` returns the
+  two's-complement complement). They are available in the C-hosted oracle,
+  REAL evaluator and freestanding rsfrg native runtime.
 - `sin`, `cos`, `tan`, `atan2`, `sqrt`, `pow`, `floor` are host math functions. `floor` accepts one finite number (the rsfrg native runtime supports fixnum and boxed binary64 float numbers and implements `floor`/`sqrt` for both).
   `random-u32` is seeded by the game host. Headless supports `--seed`,
   `--step-us`, `--duration-us`, `(simulation-time-us)` and
@@ -823,6 +831,46 @@ Load only what a project uses:
   in-process and writes artifacts through `engine-cache-path` to the engine
   cache folder. Hosts must load `examples/lib/global_command.real` (or define
   the engine command state helpers) for panel open/close integration.
+- `compiler/redstoneforge/targets.real` and `package.real` define the target
+  triple table (`x86_64-linux-sysv`, `aarch64-linux-aapcs64` and
+  `riscv64-linux-lp64d` ready, `x86_64-windows-win64` and
+  `aarch64-windows-win64` experimental, macOS/WASM planned), host
+  ABI/capability constants and the versioned `RFEP` payload envelope. A payload
+  header records target triple, payload format version, compatible host ABI
+  range, required capability bits, payload length, header/payload SHA-256 and an
+  optional matching host-artifact SHA-256; checksums provide integrity, not
+  authenticity. `redstone --wrap-payload`, `--inspect-payload`, `--package` and
+  `--sha256` expose these operations; `--package` copies the grey-box platform
+  host beside `payload.rfep` and writes a structured `manifest.real`.
+  `redstone --elf --target aarch64-linux` and `--target riscv64-linux` emit
+  freestanding AArch64 and RISC-V 64 (LP64D) ELF executables through
+  `aarch64_asm.real`/`aarch64.real` and `riscv_asm.real`/`riscv64.real`.
+  Both ready backends support fixnum and boxed binary64
+  arithmetic/comparisons, closures/boxes/globals, tail calls, pair/list/
+  string/UTF-8 primitives, printing/serialization, file/directory/argv/env/
+  chmod/entity primitives, dispatch metadata, host-call ABI wrappers,
+  mark-sweep GC with free-list reuse, and Linux mmap/exit syscalls; they
+  compile/run the native runtime seed headless and load verified
+  `payload.rfep` bundles through their C hosts under QEMU (windowed
+  cross-hosts SDL/X11 need a target sysroot). `file-chmod` is a native syscall
+  external (`chmod` on x86-64, `fchmodat` on AArch64 and RISC-V) used to
+  preserve executability of copied platform hosts in packaging bundles.
+  `redstone --elf --target x86_64-windows-win64` emits a PE32+ console
+  executable through `pe64.real` from the x86-64 assembly backend: Windows
+  mode rewrites `syscall` sites to a Win64 kernel32 translation shim
+  (`GetStdHandle`/`WriteFile`/`ReadFile`/`CreateFileA`/`VirtualAlloc`/file/
+  directory/args/env helpers) and writes an import directory with ILT/IAT.
+  The x86-64 target is experimental and verified under Wine.
+  `--target aarch64-windows-win64` emits an ARM64 PE32+ executable using
+  `aarch64.real` in Windows syscall-shim mode and `pe64.real` ARM64 headers/
+  imports. It is covered by `RsfrgWindowsArm64Test` and runtime-tested under
+  `qemu-aarch64` through `tests/winarm64_pe_loader.c` /
+  `tests/redstone_windows_arm64_cli_test.sh` (including `runtime_native.real`).
+  The Win32 x86-64 platform host (`windows-wine` preset) verifies RFEP
+  bundles under Wine and launches verified payload PE files as child
+  processes for headless bundle execution. Windowed in-process host-call
+  bridging on Win32 and true ARM64 Windows/Wine host execution remain
+  pending; WSL2/WSLg is untested.
 - `arbiter/real/inverse_parser.real`: constructs a command from available
   choices; this is **not** a serializer. A word is `(id label predicate)`;
   a rule is `(slot candidate-id ((earlier-slot required-id) ...))`.

@@ -12,6 +12,13 @@ runtime, hot reload, and a REAL-on-REAL development workflow (REALITY).
 The engine repository is engine-only. Games and worlds live in separate
 external project folders; see [Worlds and manifests](#worlds-and-manifests).
 
+RedFountainEngine is designed for both human and AI-agent contributors:
+`AGENTS.md` (also pointed to by `CLAUDE.md`) records repository rules and
+agent workflows, runtime/UI/tooling behavior lives in hot-reloadable `.real`
+files, and the engine exposes an in-app REPL/F1 overlay plus deterministic
+CMake/CTest commands and REAL-first tests so agents can inspect, edit and
+verify changes iteratively without rebuilding the native host unnecessarily.
+
 ## Build pipeline (CMake)
 
 CMake is the single build pipeline. `CMakePresets.json` is the only tracked
@@ -26,25 +33,58 @@ a distro SDL3/SDL3_ttf package avoids that build step. CMake uses a local
 SDL3/SDL3_ttf install when available and falls back to the pinned FetchContent
 versions otherwise.
 
+### Linux build and run
+
 ```sh
-# Build and run on Linux (graphical)
+# Graphical debug build and test
 cmake --preset linux-debug
 cmake --build --preset linux-debug --parallel
 ctest --test-dir build/linux-debug --output-on-failure
 ./build/linux-debug/game
 
-# Lightweight Linux build without SDL
+# Graphical release build
+cmake --preset linux-release
+cmake --build --preset linux-release --parallel
+ctest --test-dir build/linux-release --output-on-failure
+./build/linux-release/game
+
+# Lightweight headless build without SDL
 cmake --preset linux-headless
 cmake --build --preset linux-headless --parallel
 ./build/linux-headless/game --headless --ticks 1 tests/real_language_test.real
+
+# X11 + software-renderer backend (loads libX11 at runtime)
+cmake --preset linux-x11
+cmake --build --preset linux-x11 --parallel
+./build/linux-x11/game
 ```
 
-Other presets: `linux-release`, `linux-riscv64`, `macos-debug`, `macos-release`,
-`windows-msvc`, `web`. On macOS use the matching macOS presets; on Windows
-open a Developer Command Prompt and use `windows-msvc` (Visual Studio 2022,
-x64). To use locally installed SDL instead of FetchContent, set
+Build the native Red Stone Forge compiler in a Linux build with
+`-DREDEN_BUILD_REDSTONE=ON` (for example
+`cmake --preset linux-headless-release -DREDEN_BUILD_REDSTONE=ON`); it is
+emitted as `build/<preset>/bin/redstone`.
+
+### Windows build and run
+
+Open a Visual Studio 2022 **x64 Native Tools / Developer Command Prompt** and
+use the `windows-msvc` preset (Visual Studio 17 2022, x64):
+
+```bat
+cmake --preset windows-msvc
+cmake --build --preset windows-msvc --config Release --parallel
+ctest --preset windows-msvc -C Release --output-on-failure
+build\windows-msvc\Release\game.exe
+```
+
+The `windows-wine` preset builds the Win32 x86-64 `game.exe` and grey-box
+`platform-host.exe` from Linux with Clang + lld and Wine's Win32 headers/import
+libraries. It is intended for cross-building and validating the Windows host
+under Wine; see [Windows x86-64 host via Wine](#windows-x86-64-host-via-wine-cross-build-from-linux).
+
+To use locally installed SDL instead of FetchContent, set
 `CMAKE_PREFIX_PATH` or pass `-DSDL3_DIR=... -DSDL3_ttf_DIR=...` at configure
-time.
+time. Other presets: `linux-aarch64`, `linux-riscv64`, `macos-debug`,
+`macos-release`, `web`.
 
 Platform/windowing backends are pluggable at compile time:
 `REDEN_PLATFORM_BACKEND=SDL` (default), `X11`, `WIN32` or `HEADLESS`. Only the selected
@@ -64,30 +104,79 @@ builds and tests this stack. X11 clipboard selection, cursor shapes and
 UTF-8/XIM text input are supported; ordinary windowing, keyboard/mouse input
 and rendering work.
 
-### RISC-V 64 cross-build (headless + QEMU)
+### AArch64 and RISC-V 64 cross-builds (headless + QEMU)
 
 Path 1 cross-compiles the portable C host/headless backend for Linux
-`riscv64`; graphical backends need a RISC-V sysroot with SDL/X11 libraries.
-Install the cross compiler and user-mode emulator (Ubuntu/Mint):
+`aarch64` and `riscv64`; graphical backends need a target sysroot with SDL/X11
+libraries. Install the cross compiler and user-mode emulator (Ubuntu/Mint):
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y gcc-riscv64-linux-gnu qemu-user
+sudo apt-get install -y gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
 ```
 
-Then configure, build and run the cross test suite:
+Then configure, build and run the cross test suites:
 
 ```sh
+cmake --preset linux-aarch64
+cmake --build --preset linux-aarch64 --parallel
+ctest --test-dir build/linux-aarch64 --output-on-failure
+
 cmake --preset linux-riscv64
 cmake --build --preset linux-riscv64 --parallel
 ctest --test-dir build/linux-riscv64 --output-on-failure
 ```
 
-`cmake/toolchains/linux-riscv64.cmake` selects `riscv64-linux-gnu-gcc` and
-runs cross tests through `qemu-riscv64 -L /usr/riscv64-linux-gnu`. Override
-with `RISCV64_CC`, `RISCV64_QEMU` or `RISCV64_SYSROOT` when tools live in a
-non-system location. Native Red Stone Forge ELF output is still x86-64-only;
-the RISC-V backend will be a separate compiler backend target later.
+`cmake/toolchains/linux-aarch64.cmake` and
+`cmake/toolchains/linux-riscv64.cmake` select the cross compiler and run tests
+through `qemu-aarch64 -L /usr/aarch64-linux-gnu` or
+`qemu-riscv64 -L /usr/riscv64-linux-gnu`. Override with `AARCH64_CC`,
+`AARCH64_QEMU`, `AARCH64_SYSROOT` (or the matching `RISCV64_*` variables) when
+tools live in a non-system location. Red Stone Forge also has native AArch64,
+RISC-V 64 and experimental x86-64/ARM64 Windows PE32+ backends
+(`--target aarch64-linux` / `--target riscv64-linux` /
+`--target x86_64-windows-win64` / `--target aarch64-windows-win64`):
+they emit freestanding ELF executables directly through
+`compiler/redstoneforge/aarch64_asm.real`/`aarch64.real` and
+`riscv_asm.real`/`riscv64.real`, and run under `qemu-aarch64`/`qemu-riscv64`.
+Both cover core values, integer and boxed binary64 arithmetic/comparisons,
+closures/boxes/globals, tail calls, pair/list and string primitives,
+printing/serialization, file/directory/argv/env/entity primitives, dispatch
+metadata and the native host-call ABI, and compile/run
+`arbiter/real/runtime_native.real` headless under QEMU. Their runtimes include
+a reclaiming mark-sweep GC with free-list reuse, and the grey-box platform host
+can load/verify packaged `payload.rfep` bundles (headless cross-hosts verified
+under QEMU). Windowed AArch64/RISC-V hosts still need a target SDL/X11 sysroot.
+The experimental x86-64 Windows backend emits PE32+ executables importing
+`kernel32.dll` and runs headless CLI/projects under Wine; it also compiles and
+runs `runtime_native.real` under Wine. The experimental ARM64 Windows target
+reuses the AArch64 backend with a kernel32 translation shim and emits PE32+
+ARM64 executables with `.idata`; it is runtime-tested under `qemu-aarch64`
+through `tests/winarm64_pe_loader.c` (including `runtime_native.real`).
+### Windows x86-64 host via Wine (cross-build from Linux)
+
+The `windows-wine` preset builds with Clang + lld and Wine's Win32
+headers/import libraries (`clang`/`ld.lld` and Wine development files are
+required; override locations with `CLANG=` and `WINE_DEV_DIR=`). The Win32
+x86-64 platform host launches verified RFEP payload PE files under Wine for
+headless bundle execution. Its CTest surface (`PlatformHostArtifactTest` and
+`PlatformHostBundleTest`) runs the metadata/checksum and RFEP bundle/tamper
+checks under Wine:
+
+```sh
+# Optional: build a host redstone binary first so the bundle test can compile
+# a payload PE; otherwise it is auto-detected from a Linux build tree, or pass
+# -DREDEN_HOST_REDSTONE=/path/to/redstone to configure.
+cmake --preset linux-headless-release -DREDEN_BUILD_REDSTONE=ON
+cmake --build --preset linux-headless-release --parallel
+
+cmake --preset windows-wine
+cmake --build --preset windows-wine --parallel
+ctest --preset windows-wine -R PlatformHost --output-on-failure
+```
+
+In-process windowed Win32 host-call bridging and true ARM64 Windows/Wine host
+execution remain pending.
 
 ## Running
 
@@ -238,6 +327,25 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
 - `compiler/redstoneforge/closure.real` — rsfrg closure conversion: free-variable analysis,
   closure labels/environments, captured-parameter boxing for shared mutation,
   `param`/`env`/`box-ref`/`box`/`box-set!` IR kinds and deterministic names
+- `compiler/redstoneforge/targets.real` — target triple registry
+  (`x86_64-linux-sysv`, `aarch64-linux-aapcs64`, `riscv64-linux-lp64d` ready;
+  `x86_64-windows-win64` and `aarch64-windows-win64` experimental;
+  macOS/WASM planned entries), host ABI/capability constants and host-payload
+  compatibility checks
+- `compiler/redstoneforge/package.real` — REAL SHA-256, `RFEP` payload envelope
+  encode/parse/verify, host artifact descriptors and bundle manifest writing
+- `compiler/redstoneforge/aarch64_asm.real` — direct AArch64 fixed-width
+  instruction encoder/image builder and branch/page-address fixup emission
+- `compiler/redstoneforge/aarch64.real` — AArch64/Linux native backend
+  (closure IR to freestanding ELF with core runtime, float/file/entity helpers
+  and mark-sweep GC)
+- `compiler/redstoneforge/riscv_asm.real` — direct RV64IMFD fixed-width
+  instruction encoder/image builder and auipc/addi/jalr fixup emission
+- `compiler/redstoneforge/riscv64.real` — RISC-V 64/Linux (LP64D) native backend
+  (closure IR to freestanding ELF with core runtime, float/file/entity helpers
+  and mark-sweep GC)
+- `compiler/redstoneforge/pe64.real` — PE32+ Windows x86-64/ARM64 executable
+  writer (headers, section table, kernel32 import directory/ILT/IAT, RVA/VA fixups)
 - `compiler/redstoneforge/abi.real` — rsfrg native runtime ABI: tagged 64-bit values
   (fixnums, booleans, nil, heap pointers), closure/box/pair/string/symbol object
   layouts and closure/runtime calling conventions
@@ -249,6 +357,8 @@ RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
   `args`/`arg-count`/`exit`/`file-read`/`file-write`/`file-exists?`,
   pair/list/string/symbol primitives, interned symbols, runtime type checks,
   `equal?`/`append`/`reverse`/`map`/`write-to-string`/`string->number`/
+  integer bitwise operations (`bit-and`/`bit-or`/`bit-xor`/`bit-not`/
+  `bit-shl`/`bit-shr`; arithmetic right shift)/
   boxed binary64 floats (`+ - * / = < > <= >=`, `floor`, `sqrt`, `number?`/
   `integer?`, decimal/exponent `string->number`, `write-to-string`/`print`),
   `file-write-bytes`/`string-split-lines`/`gensym`/`apply`/`filter`/
@@ -390,8 +500,9 @@ declared `load-file` dependency chains), and the full compiler reaches a
 **Stage-1 == Stage-2 == Stage-3 byte-identical fixed point** through native
 compile + assemble + ELF. Remaining limits: GC is explicit at safe points
 rather than allocation-triggered, and the heap still has a ~2 GiB cap with no
-streaming for future growth beyond it; `file-read` caps raw `--assemble` input at
-1 MiB; full engine/world programs also need native host-api bindings
+streaming for future growth beyond it; native `file-read` accepts files up to
+64 MiB (enough for packaging payloads and host artifacts); full engine/world
+programs also need native host-api bindings
 (entities, renderer, input, UI and project/engine services), and exact host
 `%.17g` float display parity is not implemented yet.
 
@@ -417,18 +528,57 @@ Linux x86-64 binary with no C/libc/SDL runtime dependency:
 # Compile + assemble + write a Linux x86-64 ELF64 executable.
 ./build/linux-headless-release/bin/redstone --elf program.real program
 
+# Select a target explicitly (unknown/planned targets fail with TARGETERR;
+# x86_64-linux, aarch64-linux and riscv64-linux are ready native backends).
+./build/linux-headless-release/bin/redstone --elf --target x86_64-linux program.real program
+./build/linux-headless-release/bin/redstone --elf --target aarch64-linux program.real program-a64
+qemu-aarch64 ./program-a64
+./build/linux-headless-release/bin/redstone --elf --target riscv64-linux program.real program-rv
+qemu-riscv64 ./program-rv
+./build/linux-headless-release/bin/redstone --elf --target x86_64-windows-win64 program.real program.exe
+wine ./program.exe
+./build/linux-headless-release/bin/redstone --elf --target aarch64-windows-win64 program.real program-arm64.exe
+
 # Compile a manifest project (loads manifest files in listed order and keeps
 # project-file root resolution).
 ./build/linux-headless-release/bin/redstone --elf --project /path/to/world world-bin
+./build/linux-headless-release/bin/redstone --elf --target x86_64-linux --project /path/to/world world-bin
 ./build/linux-headless-release/bin/redstone --asm --project /path/to/world world.s
 ./build/linux-headless-release/bin/redstone --project /path/to/world
 
 # Assemble existing assembly text into an ELF64 executable.
 ./build/linux-headless-release/bin/redstone --assemble program.s program
 
+# Wrap a payload in the versioned RFEP envelope, inspect it, or hash a file.
+./build/linux-headless-release/bin/redstone --wrap-payload x86_64-linux program program.rfep
+./build/linux-headless-release/bin/redstone --inspect-payload program.rfep
+./build/linux-headless-release/bin/redstone --sha256 program
+
+# Package a payload envelope with its matching grey-box platform host and
+# manifest.real (target triple, ABI range, capabilities, sizes, SHA-256).
+# CMake builds the separate host artifact (no C interpreter seed linked) and
+# a structured metadata manifest next to it:
+#   build/linux-headless-release/bin/platform-host
+#   build/linux-headless-release/platform-host.meta.real
+./build/linux-headless-release/bin/platform-host --host-info
+./build/linux-headless-release/bin/redstone --package x86_64-linux \
+    build/linux-headless-release/bin/platform-host 0.1.0 program bundle/
+./build/linux-headless-release/bin/redstone --inspect-payload bundle/payload.rfep
+
 chmod +x program
 ./program arg1 arg2
 ```
+
+Payload envelopes are integrity-checked, not signed: each `RFEP` header stores
+the payload format version, compatible host ABI range, target triple,
+capability bits, payload length, header SHA-256, payload SHA-256 and an optional
+SHA-256 of the matching platform-host artifact. The legacy C interpreter
+bootstrap/oracle is a build-time development seed; the shipped grey-box
+platform host (`platform_host` target) does not link it and is copied next to
+the payload by packaging. CMake exposes its version, target triple, ABI,
+capability mask, size and SHA-256 in `platform-host.meta.real` (override the
+version with `-DREDEN_PLATFORM_HOST_VERSION=...`). Run the REAL test suite with
+`ctest --test-dir build/linux-headless-release -R 'Rsfrg(Targets|Package)Test'`.
 
 `--elf` means **Executable and Linkable Format**: the output is a native Linux
 x86-64 executable that runs headlessly from the command line using Linux
@@ -747,8 +897,9 @@ The character appearance editor (`character-editor/main.real`) edits layered
 looks, palette colour swaps, imported image layers, transforms, zoom/pan and
 the inverse-parser command panel. Looks and models are passive `.real` data;
 the PNG kit sheets in `character-editor/assets/` are intentional public
-engine assets. Image paths are references, not embedded pixels. `mila.real`
-and `leon.real` are example character looks. The procedural colour-picker
+engine assets. Image paths are references, not embedded pixels. `mila.real`,
+`mila2.real`, `leon.real` and `lady.real` are example character looks. The
+procedural colour-picker
 gradient atlas is generated at runtime by C and cached as a texture; no
 gradient PNG is required.
 
@@ -792,11 +943,25 @@ and `themes.real`. See `interactive-fiction/README.md`.
 ## Platform notes and accessibility
 
 - **Linux:** primary tested desktop/headless platform; headless
-  `linux-riscv64` is cross-built and tested under QEMU user-mode emulation.
+  `linux-aarch64` and `linux-riscv64` are cross-built and tested under QEMU
+  user-mode emulation. Red Stone Forge's native AArch64 and RISC-V 64
+  backends are ready (full core/float/file/system/entity runtime, reclaiming
+  GC, compile/run the native runtime seed headless and load verified RFEP
+  bundles through their platform hosts under QEMU). x86-64 is the default
+  native backend.
 - **macOS:** CMake presets and file-time support are present; CI/verification
   on a Mac is planned and should be reported as untested until exercised.
 - **Windows:** native MSVC preset is provided with portable platform helpers;
-  WSL2/WSLg remains an alternative. Report untested surfaces honestly.
+  Red Stone Forge’s experimental `x86_64-windows-win64` target emits runnable
+  PE32+ console executables (kernel32 imports, CLI/project compile, file/dir/
+  args/env/GC runtime and `runtime_native.real`) verified under Wine, plus
+  experimental ARM64 Windows PE/COFF emission (`aarch64-windows-win64`) using
+  the AArch64 backend and kernel32 shim, runtime-tested under `qemu-aarch64`
+  with a minimal AArch64 Linux PE loader harness (`tests/winarm64_pe_loader.c`,
+  including `runtime_native.real`). Win32 platform-host RFEP bundle execution
+  is verified under Wine for x86-64. In-process windowed Win32 host bridging,
+  actual ARM64 Windows/Wine host execution and WSL2/WSLg remain pending or
+  untested; report surfaces honestly.
 - **Web:** experimental Emscripten player; canvas input/accessibility remains
   limited and browser storage is temporary.
 - **Fonts:** `REDEN_GAME_FONT` selects a desktop font file;
@@ -814,5 +979,5 @@ the engine; confirm terms before redistributing them separately.
 See `REAL_REFERENCE.md` for the language/API reference, `AGENTS.md` for
 contributor and AI-agent workflows, and [`TODO.md`](TODO.md) for the public
 roadmap (including REAL-first testing with the C host as matchup and the
-RISC-V native backend TODO). Third-party licenses are retained with their
+remaining Win32 host/ARM64 execution validation milestones). Third-party licenses are retained with their
 respective files.

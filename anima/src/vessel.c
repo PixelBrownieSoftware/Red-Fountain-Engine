@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "vessel.h"
+#ifdef REDEN_ENABLE_LEGACY_INTERPRETER
 #include "game_context.h"
+#include "lisp.h"
+#endif
 #include "monocypher.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -366,6 +369,7 @@ static int vessel_load_file(Platform *platform, const char *project_id,
     return 0;
 }
 
+#ifdef REDEN_ENABLE_LEGACY_INTERPRETER
 static lisp_value *builtin_vessel_save(lisp_env *env, lisp_value *args) {
     GameContext *ctx = lisp_env_host_data(env);
     if (!ctx || args->type != LISP_CONS || args->data.cons.car->type != LISP_STRING ||
@@ -435,6 +439,8 @@ static lisp_value *builtin_vessel_directory(lisp_env *env, lisp_value *args) {
     return lisp_string(dir);
 }
 
+#endif /* REDEN_ENABLE_LEGACY_INTERPRETER */
+
 bool vessel_store_save(const VesselStore *store, const char *slot,
                        const char *data, size_t length) {
     if (!store || !store->project_id) return false;
@@ -470,6 +476,7 @@ bool vessel_store_directory(const VesselStore *store, char *out,
                             out, out_size);
 }
 
+#ifdef REDEN_ENABLE_LEGACY_INTERPRETER
 void vessel_bindings_register(lisp_env *env) {
     if (!env) return;
     lisp_env_define(env, "vessel-save", lisp_builtin(builtin_vessel_save, "vessel-save"));
@@ -478,3 +485,4 @@ void vessel_bindings_register(lisp_env *env) {
     lisp_env_define(env, "vessel-directory",
                     lisp_builtin(builtin_vessel_directory, "vessel-directory"));
 }
+#endif /* REDEN_ENABLE_LEGACY_INTERPRETER */

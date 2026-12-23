@@ -886,6 +886,12 @@
         (string-append "number expected for " (rsfrg-eval-symbol-name name))))
   value)
 
+(define (rsfrg-eval-expect-integer value name)
+  (if (not (integer? value))
+      (rsfrg-eval-fail
+        (string-append "integer expected for " (rsfrg-eval-symbol-name name))))
+  value)
+
 (define (rsfrg-eval-expect-string value name)
   (if (not (string? value))
       (rsfrg-eval-fail
@@ -1020,7 +1026,7 @@
         'append 'reverse 'apply 'map 'filter 'equal?
         'eq? 'string? 'symbol? 'number? 'integer? 'string-append
         'string-byte-length 'string-byte-code 'string-byte-take 'string-byte-drop 'string->symbol 'string->number
-        'write-to-string 'print 'floor 'sqrt 'string-utf8-length 'string-utf8-first-char
+        'write-to-string 'print 'floor 'sqrt 'bit-and 'bit-or 'bit-xor 'bit-not 'bit-shl 'bit-shr 'string-utf8-length 'string-utf8-first-char
         'string-utf8-take 'string-utf8-drop 'string-utf8-rest 'string-utf8-pop 'string-utf8-codepoints 'random-u32
         'callable? 'entity-create 'entity-get 'entity-set 'read-data-file 'load-file
         'file-read 'file-exists? 'string-byte-slice 'gensym 'write-data 'special-forms
@@ -1052,6 +1058,9 @@
       (equal? name 'string->symbol) (equal? name 'string->number)
       (equal? name 'write-to-string) (equal? name 'print)
       (equal? name 'floor) (equal? name 'sqrt)
+      (equal? name 'bit-and) (equal? name 'bit-or)
+      (equal? name 'bit-xor) (equal? name 'bit-not)
+      (equal? name 'bit-shl) (equal? name 'bit-shr)
       (equal? name 'string-utf8-length)
       (equal? name 'string-utf8-first-char)
       (equal? name 'string-utf8-take)
@@ -1125,6 +1134,29 @@
     ((equal? name 'floor)
      (rsfrg-eval-expect-count args 1 name)
      (floor (rsfrg-eval-expect-number (car args) name)))
+    ((equal? name 'bit-and)
+     (rsfrg-eval-expect-count args 2 name)
+     (bit-and (rsfrg-eval-expect-integer (car args) name)
+              (rsfrg-eval-expect-integer (nth 1 args) name)))
+    ((equal? name 'bit-or)
+     (rsfrg-eval-expect-count args 2 name)
+     (bit-or (rsfrg-eval-expect-integer (car args) name)
+             (rsfrg-eval-expect-integer (nth 1 args) name)))
+    ((equal? name 'bit-xor)
+     (rsfrg-eval-expect-count args 2 name)
+     (bit-xor (rsfrg-eval-expect-integer (car args) name)
+              (rsfrg-eval-expect-integer (nth 1 args) name)))
+    ((equal? name 'bit-not)
+     (rsfrg-eval-expect-count args 1 name)
+     (bit-not (rsfrg-eval-expect-integer (car args) name)))
+    ((equal? name 'bit-shl)
+     (rsfrg-eval-expect-count args 2 name)
+     (bit-shl (rsfrg-eval-expect-integer (car args) name)
+              (rsfrg-eval-expect-integer (nth 1 args) name)))
+    ((equal? name 'bit-shr)
+     (rsfrg-eval-expect-count args 2 name)
+     (bit-shr (rsfrg-eval-expect-integer (car args) name)
+              (rsfrg-eval-expect-integer (nth 1 args) name)))
     ((equal? name 'write-to-string)
      (rsfrg-eval-expect-count args 1 name)
      (write-to-string (car args)))

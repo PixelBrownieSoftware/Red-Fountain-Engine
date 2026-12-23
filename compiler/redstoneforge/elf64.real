@@ -14,6 +14,9 @@
 (load-file "compiler/redstoneforge/x86_asm.real")
 
 (define rsfrg-elf64-base-address 4194304)
+(define rsfrg-elf64-machine-x86_64 62)
+(define rsfrg-elf64-machine-aarch64 183)
+(define rsfrg-elf64-machine-riscv64 243)
 
 (define (rsfrg-elf64-fail message)
   (throw 'rsfrg-elf-error (list message 0)))
@@ -173,14 +176,99 @@
                    (label (nth 4 fixup))
                    (addend (nth 5 fixup))
                    (target (rsfrg-elf64-label-vaddr tree layout label))
+                   (pc (+ rsfrg-elf64-base-address
+                          (rsfrg-elf64-section-offset layout section)
+                          patch-offset))
                    (bytes
-                     (if (equal? kind "abs64")
-                         (rsfrg-asm-le-bytes (+ target addend) 8)
-                         (let* ((next (+ rsfrg-elf64-base-address
-                                         (rsfrg-elf64-section-offset layout section)
-                                         next-offset))
-                                (disp (- (+ target addend) next)))
-                           (rsfrg-asm-le-bytes disp 4))))
+                     (cond
+                       ((equal? kind "abs64")
+                        (rsfrg-asm-le-bytes (+ target addend) 8))
+                       ((equal? kind "rv_auipc_hi")
+                        (let* ((delta (- target pc))
+                               (hi20 (bit-and (floor (/ (+ delta 2048) 4096))
+                                              1048575))
+                               (rd (bit-and addend 31))
+                               (word (bit-or (bit-shl hi20 12)
+                                       (bit-or (bit-shl rd 7) 23))))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "rv_addi_lo")
+                        (let* ((base-pc (- pc 4))
+                               (delta (- target base-pc))
+                               (lo12 (bit-and delta 4095))
+                               (rd (bit-and addend 31))
+                               (rs1 (bit-and (floor (/ addend 32)) 31))
+                               (word (bit-or (bit-shl lo12 20)
+                                       (bit-or (bit-shl rs1 15)
+                                         (bit-or (bit-shl rd 7) 19)))))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "rv_jalr_lo")
+                        (let* ((base-pc (- pc 4))
+                               (delta (- target base-pc))
+                               (lo12 (bit-and delta 4095))
+                               (rd (bit-and addend 31))
+                               (rs1 (bit-and (floor (/ addend 32)) 31))
+                               (word (bit-or (bit-shl lo12 20)
+                                       (bit-or (bit-shl rs1 15)
+                                         (bit-or (bit-shl rd 7) 103)))))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "a64_adrp")
+                        (let* ((delta-pages
+                                 (- (floor (/ target 4096))
+                                    (floor (/ pc 4096))))
+                               (imm21 (bit-and delta-pages 2097151))
+                               (immlo (bit-and imm21 3))
+                               (immhi (bit-and (bit-shr imm21 2) 524287))
+                               (word (bit-or 2415919104 ; 0x90000000
+                                       (bit-or (bit-shl immlo 29)
+                                         (bit-or (bit-shl immhi 5)
+                                           (bit-and addend 31))))))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "a64_add_lo12")
+                        (let* ((imm12 (bit-and target 4095))
+                               (rd (bit-and addend 31))
+                               (word (bit-or 2432696320 ; 0x91000000
+                                       (bit-or (bit-shl imm12 10)
+                                         (bit-or (bit-shl rd 5) rd)))))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "a64_b")
+                        (let* ((delta (floor (/ (- target pc) 4)))
+                               (imm26 (bit-and delta 67108863))
+                               (word (bit-or 335544320 ; 0x14000000
+                                       imm26)))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "a64_bl")
+                        (let* ((delta (floor (/ (- target pc) 4)))
+                               (imm26 (bit-and delta 67108863))
+                               (word (bit-or 2483027968 ; 0x94000000
+                                       imm26)))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "a64_bcond")
+                        (let* ((delta (floor (/ (- target pc) 4)))
+                               (imm19 (bit-and delta 524287))
+                               (word (bit-or 1409286144 ; 0x54000000
+                                       (bit-or (bit-shl imm19 5)
+                                         (bit-and addend 15)))))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "a64_cbz")
+                        (let* ((delta (floor (/ (- target pc) 4)))
+                               (imm19 (bit-and delta 524287))
+                               (word (bit-or 3019898880 ; 0xB4000000 CBZ x
+                                       (bit-or (bit-shl imm19 5)
+                                         (bit-and addend 31)))))
+                          (rsfrg-asm-le-bytes word 4)))
+                       ((equal? kind "a64_cbnz")
+                        (let* ((delta (floor (/ (- target pc) 4)))
+                               (imm19 (bit-and delta 524287))
+                               (word (bit-or 3036676096 ; 0xB5000000 CBNZ x
+                                       (bit-or (bit-shl imm19 5)
+                                         (bit-and addend 31)))))
+                          (rsfrg-asm-le-bytes word 4)))
+                       (else
+                        (let* ((next (+ rsfrg-elf64-base-address
+                                        (rsfrg-elf64-section-offset layout section)
+                                        next-offset))
+                               (disp (- (+ target addend) next)))
+                          (rsfrg-asm-le-bytes disp 4)))))
                    (record (cons patch-offset bytes)))
               (rsfrg-elf64-collect-patches
                 (cdr fixups) section layout tree
@@ -239,16 +327,17 @@
   (let ((section (rsfrg-elf64-find-section sections "bss")))
     (if section (nth 2 section) 0)))
 
-(define (rsfrg-elf64-header entry file-size mem-size)
+(define (rsfrg-elf64-header-for-machine entry file-size mem-size machine)
+  (let ((flags (if (= machine rsfrg-elf64-machine-riscv64) 4 0)))
   (append
     (list 127 69 76 70 2 1 1 0 0 0 0 0 0 0 0 0)
     (rsfrg-elf64-u16 2)
-    (rsfrg-elf64-u16 62)
+    (rsfrg-elf64-u16 machine)
     (rsfrg-elf64-u32 1)
     (rsfrg-elf64-u64 entry)
     (rsfrg-elf64-u64 64)
     (rsfrg-elf64-u64 0)
-    (rsfrg-elf64-u32 0)
+    (rsfrg-elf64-u32 flags)
     (rsfrg-elf64-u16 64)
     (rsfrg-elf64-u16 56)
     (rsfrg-elf64-u16 1)
@@ -262,7 +351,11 @@
     (rsfrg-elf64-u64 rsfrg-elf64-base-address)
     (rsfrg-elf64-u64 file-size)
     (rsfrg-elf64-u64 mem-size)
-    (rsfrg-elf64-u64 4096)))
+    (rsfrg-elf64-u64 4096))))
+
+(define (rsfrg-elf64-header entry file-size mem-size)
+  (rsfrg-elf64-header-for-machine entry file-size mem-size
+    rsfrg-elf64-machine-x86_64))
 
 (define (rsfrg-elf64-build-file patched-sections layout current-offset acc)
   (if (null? patched-sections)
@@ -286,7 +379,7 @@
                       (+ offset (length bytes))
                       next-acc))))))))
 
-(define (rsfrg-elf64-emit-image image)
+(define (rsfrg-elf64-emit-image-for-machine image machine)
   (let* ((sections (nth 0 image))
          (labels (nth 1 image))
          (fixups (nth 2 image))
@@ -301,18 +394,26 @@
          (entry (rsfrg-elf64-label-vaddr tree layout "_start"))
          (file-size file-end)
          (mem-size (+ bss-offset (rsfrg-elf64-bss-length sections)))
-         (header (rsfrg-elf64-header entry file-size mem-size)))
+         (header (rsfrg-elf64-header-for-machine
+                   entry file-size mem-size machine)))
     (rsfrg-elf64-build-file patched layout 120 header)))
 
-(define (rsfrg-elf64-emit-image-result image)
+(define (rsfrg-elf64-emit-image image)
+  (rsfrg-elf64-emit-image-for-machine image rsfrg-elf64-machine-x86_64))
+
+(define (rsfrg-elf64-emit-image-result-for-machine image machine)
   (let ((caught
           (catch-result 'rsfrg-elf-error
             (lambda ()
-              (rsfrg-elf64-emit-image image)))))
+              (rsfrg-elf64-emit-image-for-machine image machine)))))
     (if (nth 0 caught)
         (list #t (nth 1 caught))
         (let ((info (nth 1 caught)))
           (list #f (nth 0 info) "elf" "" 0 0 0)))))
+
+(define (rsfrg-elf64-emit-image-result image)
+  (rsfrg-elf64-emit-image-result-for-machine
+    image rsfrg-elf64-machine-x86_64))
 
 (define (rsfrg-elf64-emit-image-or-error image)
   (let ((result (rsfrg-elf64-emit-image-result image)))

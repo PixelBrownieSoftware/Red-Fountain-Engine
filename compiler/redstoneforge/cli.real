@@ -6,10 +6,18 @@
 ;       optimize summary (OK / form count / heap-used / symbol-count)
 ;   redstone --asm <source.real> <out.s>
 ;       compile through closure conversion and x86-64 asm text
-;   redstone --elf <source.real> <out.elf>
+;   redstone --elf [--target <target>] <source.real> <out.elf>
 ;       compile + REAL-native assemble + REAL-native ELF64 write
 ;   redstone --assemble <source.s> <out.elf>
 ;       assemble raw Intel-syntax asm text with the REAL-native assembler/ELF
+;   redstone --wrap-payload <target> <payload> <out.rfep>
+;       wrap a compiled payload in the versioned RFEP envelope
+;   redstone --package <target> <host> <host-version> <payload> <out-dir>
+;       package payload envelope + grey-box platform host + bundle manifest
+;   redstone --inspect-payload <file.rfep>
+;       verify and print envelope metadata and checksums
+;   redstone --sha256 <file>
+;       print the SHA-256 checksum of a file as lowercase hex
 ;   redstone --help | --version
 ;       command-line help / version
 
@@ -23,16 +31,25 @@
   (print "  redstone <source.real>")
   (print "  redstone --asm <source.real> <out.s>")
   (print "  redstone --elf <source.real> <out.elf>")
+  (print "  redstone --elf --target <target> <source.real> <out.elf>")
   (print "  redstone --asm --project <dir|manifest.real> <out.s>")
   (print "  redstone --elf --project <dir|manifest.real> <out.elf>")
+  (print "  redstone --elf --target <target> --project <dir|manifest.real> <out.elf>")
   (print "  redstone --project <dir|manifest.real>")
   (print "  redstone --assemble <source.s> <out.elf>")
+  (print "  redstone --wrap-payload <target> <payload> <out.rfep>")
+  (print "  redstone --package <target> <host> <host-version> <payload> <out-dir>")
+  (print "  redstone --inspect-payload <file.rfep>")
+  (print "  redstone --sha256 <file>")
   (print "  redstone --help | --version"))
 
 (define (rsf-fail label result code)
   (print (string->symbol label))
   (if result (print (nth 1 result)) #t)
   (exit code))
+
+(define (rsf-print-line text)
+  (print (string->symbol text)))
 
 (define (rsf-load-fail loaded)
   (if (equal? (nth 2 loaded) "io")
@@ -70,15 +87,49 @@
         (rsf-load-fail loaded)
         (rsf-pipeline-forms (nth 1 loaded) (nth 2 loaded)))))
 
+(define (rsf-target-select name)
+  (let ((entry (rsfrg-target-resolve name)))
+    (if (not entry)
+        (begin
+          (print 'TARGETERR)
+          (print (string-append "Unknown Red Stone Forge target: " name))
+          (exit 13))
+        (if (not (rsfrg-target-usable? entry))
+            (begin
+              (print 'TARGETERR)
+              (print (string-append "Red Stone Forge target is planned but not yet implemented: "
+                                    (rsfrg-target-id entry)))
+              (exit 13))
+            entry))))
+
+(define (rsf-target-x86-entry target-entry)
+  (if (and target-entry
+           (not (equal? (rsfrg-target-arch target-entry) "x86_64")))
+      (begin
+        (print 'TARGETERR)
+        (print (string-append "Red Stone Forge backend not implemented for target: "
+                              (rsfrg-target-id target-entry)))
+        (exit 13))
+      #t))
+
+(define (rsf-compile-asm-forms-target forms src target-entry)
+  (rsf-target-x86-entry target-entry)
+  (let* ((pipeline (rsf-pipeline-forms forms src))
+         (closure (rsfrg-closure-convert-result (nth 1 pipeline) src))
+         (os (if (and target-entry
+                      (equal? (rsfrg-target-os target-entry) "windows"))
+                 "windows"
+                 "linux")))
+    (if (not (nth 0 closure))
+        (rsf-fail "CLOSUREERR" closure 8)
+        (let ((asm (rsfrg-x86-compile-program-result-for-os
+                     (nth 1 closure) src os)))
+          (if (not (nth 0 asm))
+              (rsf-fail "X86ERR" asm 9)
+              asm)))))
+
 (define (rsf-compile-asm-forms forms src)
-  (let ((pipeline (rsf-pipeline-forms forms src)))
-    (let ((closure (rsfrg-closure-convert-result (nth 1 pipeline) src)))
-      (if (not (nth 0 closure))
-          (rsf-fail "CLOSUREERR" closure 8)
-          (let ((asm (rsfrg-x86-compile-program-result (nth 1 closure) src)))
-            (if (not (nth 0 asm))
-                (rsf-fail "X86ERR" asm 9)
-                asm))))))
+  (rsf-compile-asm-forms-target forms src nil))
 
 (define (rsf-compile-asm src)
   (let ((loaded (rsfrg-load-source-result src)))
@@ -103,9 +154,83 @@
                   (begin (print "WRITEERR") (exit 12))
                   elf))))))
 
+(define (rsf-compile-closure-forms forms src)
+  (let* ((pipeline (rsf-pipeline-forms forms src))
+         (closure (rsfrg-closure-convert-result (nth 1 pipeline) src)))
+    (if (not (nth 0 closure))
+        (rsf-fail "CLOSUREERR" closure 8)
+        closure)))
+
+(define (rsf-build-a64-elf-forms forms src out)
+  (let* ((closure (rsf-compile-closure-forms forms src))
+         (elf (rsfrg-a64-compile-elf-result (nth 1 closure) src)))
+    (if (not (nth 0 elf))
+        (rsf-fail "A64ERR" elf 9)
+        (if (not (file-write-bytes out (nth 1 elf)))
+            (begin (print "WRITEERR") (exit 12))
+            elf))))
+
+(define (rsf-build-a64-pe-forms forms src out)
+  (let* ((closure (rsf-compile-closure-forms forms src))
+         (pe (rsfrg-a64-compile-pe-result (nth 1 closure) src)))
+    (if (not (nth 0 pe))
+        (rsf-fail "A64PEERR" pe 9)
+        (if (not (file-write-bytes out (nth 1 pe)))
+            (begin (print "WRITEERR") (exit 12))
+            pe))))
+
+(define (rsf-build-rv-elf-forms forms src out)
+  (let* ((closure (rsf-compile-closure-forms forms src))
+         (elf (rsfrg-rv-compile-elf-result (nth 1 closure) src)))
+    (if (not (nth 0 elf))
+        (rsf-fail "RV64ERR" elf 9)
+        (if (not (file-write-bytes out (nth 1 elf)))
+            (begin (print "WRITEERR") (exit 12))
+            elf))))
+
+(define (rsf-build-win-pe-forms forms src out target-entry)
+  (let* ((asm (rsf-compile-asm-forms-target forms src target-entry))
+         (image (rsfrg-asm-assemble-result-mode (nth 1 asm) src #t)))
+    (if (not (nth 0 image))
+        (rsf-fail "ASMERR" image 10)
+        (let ((pe (rsfrg-pe64-emit-image-result (nth 1 image))))
+          (if (not (nth 0 pe))
+              (rsf-fail "PEERR" pe 11)
+              (if (not (file-write-bytes out (nth 1 pe)))
+                  (begin (print "WRITEERR") (exit 12))
+                  pe))))))
+
+(define (rsf-object-label target-entry)
+  (if (and target-entry
+           (equal? (rsfrg-target-object-format target-entry) "pe64"))
+      'PE
+      'ELF))
+
+(define (rsf-build-elf-forms-target forms src out target-entry)
+  (let ((arch (if target-entry (rsfrg-target-arch target-entry) "x86_64")))
+    (cond
+      ((equal? arch "x86_64")
+       (if (and target-entry
+                (equal? (rsfrg-target-os target-entry) "windows"))
+           (rsf-build-win-pe-forms forms src out target-entry)
+           (let ((asm (rsf-compile-asm-forms-target forms src target-entry)))
+             (rsf-asm-elf (nth 1 asm) src out))))
+      ((equal? arch "aarch64")
+       (if (and target-entry
+                (equal? (rsfrg-target-os target-entry) "windows"))
+           (rsf-build-a64-pe-forms forms src out)
+           (rsf-build-a64-elf-forms forms src out)))
+      ((equal? arch "riscv64")
+       (rsf-build-rv-elf-forms forms src out))
+      (else
+       (begin
+         (print 'TARGETERR)
+         (print (string-append "Red Stone Forge backend not implemented for target: "
+                               (rsfrg-target-id target-entry)))
+         (exit 13))))))
+
 (define (rsf-build-elf-forms forms src out)
-  (let ((asm (rsf-compile-asm-forms forms src)))
-    (rsf-asm-elf (nth 1 asm) src out)))
+  (rsf-build-elf-forms-target forms src out nil))
 
 (define (rsf-build-elf src out)
   (let ((loaded (rsfrg-load-source-result src)))
@@ -113,11 +238,24 @@
         (rsf-load-fail loaded)
         (rsf-build-elf-forms (nth 1 loaded) src out))))
 
+(define (rsf-build-elf-target src out target-entry)
+  (let ((loaded (rsfrg-load-source-result src)))
+    (if (not (nth 0 loaded))
+        (rsf-load-fail loaded)
+        (rsf-build-elf-forms-target (nth 1 loaded) src out target-entry))))
+
 (define (rsf-build-project-elf spec out)
   (let ((loaded (rsfrg-load-project-result spec)))
     (if (not (nth 0 loaded))
         (rsf-load-fail loaded)
         (rsf-build-elf-forms (nth 1 loaded) (nth 2 loaded) out))))
+
+(define (rsf-build-project-elf-target spec out target-entry)
+  (let ((loaded (rsfrg-load-project-result spec)))
+    (if (not (nth 0 loaded))
+        (rsf-load-fail loaded)
+        (rsf-build-elf-forms-target (nth 1 loaded) (nth 2 loaded) out
+                                    target-entry))))
 
 (define (rsf-assemble-file src out)
   (if (not (file-exists? src))
@@ -126,6 +264,159 @@
         (if (null? asm)
             (begin (print "IOERR") (exit 2))
             (rsf-asm-elf asm src out)))))
+
+; ------------------------------------------------------- package commands
+
+(define (rsf-read-text-or-fail path)
+  (if (not (file-exists? path))
+      (begin (print "IOERR") (exit 2))
+      (let ((text (file-read path)))
+        (if (null? text)
+            (begin (print "IOERR") (exit 2))
+            text))))
+
+(define (rsf-sha256-file path)
+  (let ((text (rsf-read-text-or-fail path)))
+    (rsf-print-line (rsfrg-package-sha256-hex text))
+    (exit 0)))
+
+(define (rsf-write-envelope out header-bytes payload-text)
+  (let* ((tmp (string-append out ".hdr.tmp"))
+         (header-ok (file-write-bytes tmp header-bytes)))
+    (if (not header-ok)
+        #f
+        (let ((header-text (file-read tmp)))
+          (file-delete tmp)
+          (if (null? header-text)
+              #f
+              (file-write out (string-append header-text payload-text)))))))
+
+(define (rsf-wrap-payload target payload-path out)
+  (let ((entry (rsfrg-target-resolve target)))
+    (if (not entry)
+        (begin
+          (print 'TARGETERR)
+          (print (string-append "Unknown Red Stone Forge target: " target))
+          (exit 13))
+        (let* ((text (rsf-read-text-or-fail payload-path))
+               (payload-sha (rsfrg-sha256-string text))
+               (header (rsfrg-payload-header-with-sha
+                         (rsfrg-target-id entry)
+                         rsfrg-host-abi-min-version
+                         rsfrg-host-abi-max-version
+                         rsfrg-capability-default
+                         (string-byte-length text)
+                         payload-sha "" nil)))
+          (if (not (rsf-write-envelope out header text))
+              (begin (print "WRITEERR") (exit 12))
+              (begin
+                (print 'PAYLOAD)
+                (print (+ (length header) (string-byte-length text)))
+                (rsf-print-line (rsfrg-target-id entry))
+                (exit 0)))))))
+
+(define (rsf-inspect-payload path)
+  (let* ((text (rsf-read-text-or-fail path))
+         (bytes (rsfrg-package-string->bytes text))
+         (result (rsfrg-payload-parse-result bytes)))
+    (if (not (nth 0 result))
+        (begin
+          (print 'PAYLOADERR)
+          (print (nth 1 result))
+          (print (nth 2 result))
+          (exit 14))
+        (let ((info (nth 1 result)))
+          (print 'PAYLOAD-OK)
+          (rsf-print-line (string-append "format="
+                   (write-to-string (rsfrg-payload-info-format info))))
+          (rsf-print-line (string-append "min-host-abi="
+                   (write-to-string (rsfrg-payload-info-min-abi info))))
+          (rsf-print-line (string-append "max-host-abi="
+                   (write-to-string (rsfrg-payload-info-max-abi info))))
+          (rsf-print-line (string-append "capabilities="
+                   (write-to-string (rsfrg-payload-info-capabilities info))))
+          (rsf-print-line (string-append "target=" (rsfrg-payload-info-target info)))
+          (rsf-print-line (string-append "host-id=" (rsfrg-payload-info-host-id info)))
+          (rsf-print-line (string-append "payload-length="
+                   (write-to-string
+                     (rsfrg-payload-info-payload-length info))))
+          (rsf-print-line (string-append "payload-sha256="
+                   (rsfrg-package-bytes->hex
+                     (rsfrg-payload-info-payload-sha info))))
+          (rsf-print-line (string-append "header-sha256="
+                   (rsfrg-package-bytes->hex
+                     (rsfrg-payload-info-header-sha info))))
+          (let ((host-sha (rsfrg-payload-info-host-sha info)))
+            (if (null? host-sha)
+                (rsf-print-line "host-sha256=none")
+                (rsf-print-line (string-append "host-sha256="
+                         (rsfrg-package-bytes->hex host-sha)))))
+          (exit 0)))))
+
+(define (rsf-ensure-directory dir)
+  (cond
+    ((file-directory? dir) #t)
+    ((file-exists? dir) #f)
+    (else (mkdir dir))))
+
+(define (rsf-package target host-binary host-version payload-path out-dir)
+  (let ((entry (rsfrg-target-resolve target)))
+    (if (not entry)
+        (begin
+          (print 'TARGETERR)
+          (print (string-append "Unknown Red Stone Forge target: " target))
+          (exit 13))
+        (let* ((host-text (rsf-read-text-or-fail host-binary))
+               (payload-text (rsf-read-text-or-fail payload-path))
+               (host-size (string-byte-length host-text))
+               (payload-size (string-byte-length payload-text))
+               (payload-sha (rsfrg-sha256-string payload-text))
+               (host-sha (rsfrg-sha256-string host-text))
+               (target-id (rsfrg-target-id entry))
+               (header (rsfrg-payload-header-with-sha
+                         target-id
+                         rsfrg-host-abi-min-version
+                         rsfrg-host-abi-max-version
+                         rsfrg-capability-default
+                         payload-size payload-sha
+                         rsfrg-host-artifact-kind
+                         host-sha))
+               (payload-out (rsfrg-package-join-dir out-dir "payload.rfep"))
+               (host-out (rsfrg-package-join-dir out-dir "platform-host"))
+               (manifest-out (rsfrg-package-join-dir out-dir "manifest.real"))
+               (manifest (rsfrg-package-manifest
+                           target-id rsfrg-capability-default
+                           "payload.rfep" payload-size
+                           (rsfrg-package-bytes->hex payload-sha)
+                           "platform-host" rsfrg-host-artifact-kind
+                           host-version host-size
+                           (rsfrg-package-bytes->hex host-sha)
+                           rsfrg-host-abi-max-version)))
+          (if (not (rsf-ensure-directory out-dir))
+              (begin (print "WRITEERR") (exit 12))
+              (if (not (rsf-write-envelope payload-out header payload-text))
+                  (begin (print "WRITEERR") (exit 12))
+                  (if (not (file-write host-out host-text))
+                      (begin (print "WRITEERR") (exit 12))
+                      (if (not (file-chmod host-out 493))
+                          (begin (print "WRITEERR") (exit 12))
+                          (if (not (file-write manifest-out manifest))
+                              (begin (print "WRITEERR") (exit 12))
+                              (begin
+                                (print 'PACKAGED)
+                                (rsf-print-line (string-append "target=" target-id))
+                                (rsf-print-line "payload-file=payload.rfep")
+                                (rsf-print-line (string-append "payload-bytes="
+                                         (write-to-string payload-size)))
+                                (rsf-print-line (string-append "payload-sha256="
+                                         (rsfrg-package-bytes->hex payload-sha)))
+                                (rsf-print-line "host-file=platform-host")
+                                (rsf-print-line (string-append "host-version=" host-version))
+                                (rsf-print-line (string-append "host-bytes="
+                                         (write-to-string host-size)))
+                                (rsf-print-line (string-append "host-sha256="
+                                         (rsfrg-package-bytes->hex host-sha)))
+                                (exit 0)))))))))))
 
 (cond
   ((and (= argc 2) (equal? (nth 1 cli) "--help"))
@@ -151,6 +442,10 @@
      (print (heap-used))
      (print (symbol-count))
      (exit 0)))
+  ((and (= argc 3) (equal? (nth 1 cli) "--sha256"))
+   (rsf-sha256-file (nth 2 cli)))
+  ((and (= argc 3) (equal? (nth 1 cli) "--inspect-payload"))
+   (rsf-inspect-payload (nth 2 cli)))
   ((and (= argc 5) (equal? (nth 1 cli) "--asm")
         (equal? (nth 2 cli) "--project"))
    (let* ((spec (nth 3 cli))
@@ -174,6 +469,34 @@
      (print (heap-used))
      (print (symbol-count))
      (exit 0)))
+  ((and (= argc 5) (equal? (nth 1 cli) "--wrap-payload"))
+   (rsf-wrap-payload (nth 2 cli) (nth 3 cli) (nth 4 cli)))
+  ((and (= argc 6) (equal? (nth 1 cli) "--elf")
+        (equal? (nth 2 cli) "--target"))
+   (let* ((entry (rsf-target-select (nth 3 cli)))
+          (src (nth 4 cli))
+          (out (nth 5 cli))
+          (elf (rsf-build-elf-target src out entry)))
+     (print (rsf-object-label entry))
+     (print (length (nth 1 elf)))
+     (print (heap-used))
+     (print (symbol-count))
+     (exit 0)))
+  ((and (= argc 7) (equal? (nth 1 cli) "--elf")
+        (equal? (nth 2 cli) "--target")
+        (equal? (nth 4 cli) "--project"))
+   (let* ((entry (rsf-target-select (nth 3 cli)))
+          (spec (nth 5 cli))
+          (out (nth 6 cli))
+          (elf (rsf-build-project-elf-target spec out entry)))
+     (print (rsf-object-label entry))
+     (print (length (nth 1 elf)))
+     (print (heap-used))
+     (print (symbol-count))
+     (exit 0)))
+  ((and (= argc 7) (equal? (nth 1 cli) "--package"))
+   (rsf-package (nth 2 cli) (nth 3 cli) (nth 4 cli)
+                (nth 5 cli) (nth 6 cli)))
   ((and (= argc 4) (equal? (nth 1 cli) "--asm"))
    (let* ((src (nth 2 cli))
           (out (nth 3 cli))

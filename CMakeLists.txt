@@ -19,7 +19,36 @@ option(REDEN_WITH_SDL "Deprecated alias: build with the SDL3 platform backend" O
 set(REDEN_PLATFORM_BACKEND "SDL" CACHE STRING "Compile-time platform/windowing backend (SDL, X11 or HEADLESS)")
 set_property(CACHE REDEN_PLATFORM_BACKEND PROPERTY STRINGS SDL X11 HEADLESS)
 option(REDEN_BUILD_REDSTONE "Build the native Red Stone Forge CLI compiler (Linux x86-64)" OFF)
+set(REDEN_HOST_REDSTONE "" CACHE FILEPATH "Optional host-built redstone binary for cross-target host bundle tests")
 set(REDEN_WEB_WORLD "" CACHE PATH "External world folder (containing manifest.real) to bundle into a WASM build")
+set(REDEN_PLATFORM_HOST_VERSION "0.1.0" CACHE STRING "Grey-box platform host artifact version")
+set(REDEN_PLATFORM_HOST_ABI 1)
+set(REDEN_PLATFORM_HOST_CAPABILITIES 63)
+if(EMSCRIPTEN)
+    set(REDEN_TARGET_TRIPLE "wasm32-browser")
+elseif(WIN32)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64|arm64")
+        set(REDEN_TARGET_TRIPLE "aarch64-windows-win64")
+    else()
+        set(REDEN_TARGET_TRIPLE "x86_64-windows-win64")
+    endif()
+elseif(APPLE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64|arm64")
+        set(REDEN_TARGET_TRIPLE "aarch64-macos-darwin")
+    else()
+        set(REDEN_TARGET_TRIPLE "x86_64-macos-darwin")
+    endif()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+        set(REDEN_TARGET_TRIPLE "aarch64-linux-aapcs64")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "riscv64")
+        set(REDEN_TARGET_TRIPLE "riscv64-linux-lp64d")
+    else()
+        set(REDEN_TARGET_TRIPLE "x86_64-linux-sysv")
+    endif()
+else()
+    set(REDEN_TARGET_TRIPLE "unknown-target")
+endif()
 
 if(NOT REDEN_WITH_SDL AND REDEN_PLATFORM_BACKEND STREQUAL "SDL")
     set(REDEN_PLATFORM_BACKEND "HEADLESS")
@@ -104,6 +133,7 @@ else()
 endif()
 add_library(anima STATIC ${ANIMA_SOURCES} ${REDEN_LEGACY_ANIMA_SOURCES}
             third_party/monocypher/monocypher.c)
+target_compile_definitions(anima PRIVATE REDEN_ENABLE_LEGACY_INTERPRETER=1)
 # The CPU software rasterizer and its X11 presenter are pixel-loop heavy; at
 # -O0 (Debug presets) they make every frame take hundreds of milliseconds.
 # Keep debug info but optimize just those hot backend files.
@@ -210,6 +240,138 @@ if(EMSCRIPTEN)
     return()
 endif()
 
+# Grey-box platform host artifact: platform/render/input/file-watch services
+# only.  It never links the C interpreter bootstrap/archive seed; the shipped
+# REAL runtime is a separate payload wrapped by redstone packaging.
+if(NOT EMSCRIPTEN)
+    set(REDEN_PLATFORM_HOST_SOURCES
+        anima/src/platform_host_main.c
+        anima/src/native_runtime_host.c
+        anima/src/platform_driver.c
+        anima/src/input_manager.c
+        anima/src/io_system.c
+        anima/src/render_driver.c
+        anima/src/renderer_2d.c
+        anima/src/bitmap_font.c
+        anima/src/ui_font.c
+        anima/src/image_info.c
+        anima/src/stb_image_impl.c
+        anima/src/vessel.c
+        third_party/monocypher/monocypher.c)
+    if(REDEN_PLATFORM_BACKEND STREQUAL "SDL")
+        list(APPEND REDEN_PLATFORM_HOST_SOURCES "${CMAKE_SOURCE_DIR}/anima/src/platform_sdl.c")
+    elseif(REDEN_PLATFORM_BACKEND STREQUAL "X11")
+        list(APPEND REDEN_PLATFORM_HOST_SOURCES "${CMAKE_SOURCE_DIR}/anima/src/platform_x11.c")
+    elseif(REDEN_PLATFORM_BACKEND STREQUAL "WIN32")
+        list(APPEND REDEN_PLATFORM_HOST_SOURCES "${CMAKE_SOURCE_DIR}/anima/src/platform_win32.c")
+        list(APPEND REDEN_PLATFORM_HOST_SOURCES "${CMAKE_SOURCE_DIR}/anima/src/win32_entry.c")
+    else()
+        list(APPEND REDEN_PLATFORM_HOST_SOURCES "${CMAKE_SOURCE_DIR}/anima/src/platform_headless.c")
+    endif()
+    add_executable(platform_host ${REDEN_PLATFORM_HOST_SOURCES})
+    set_target_properties(platform_host PROPERTIES
+        OUTPUT_NAME "platform-host"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    target_include_directories(platform_host PRIVATE
+        anima/include
+        "${REDEN_C_ARCHIVE_DIR}/anima/include"
+        "${REDEN_C_ARCHIVE_DIR}/arbiter/include"
+        third_party/monocypher)
+    target_compile_definitions(platform_host PRIVATE
+        "REDEN_PLATFORM_HOST_VERSION=\"${REDEN_PLATFORM_HOST_VERSION}\""
+        "REDEN_PLATFORM_HOST_TARGET=\"${REDEN_TARGET_TRIPLE}\""
+        "REDEN_PLATFORM_HOST_ABI=${REDEN_PLATFORM_HOST_ABI}"
+        "REDEN_PLATFORM_HOST_CAPABILITIES=${REDEN_PLATFORM_HOST_CAPABILITIES}")
+    if(NOT MSVC AND NOT (REDEN_PLATFORM_BACKEND STREQUAL "WIN32"))
+        target_link_libraries(platform_host PRIVATE m)
+    endif()
+    if(REDEN_WITH_SDL AND TARGET SDL3::SDL3)
+        target_compile_definitions(platform_host PRIVATE REDEN_BACKEND_SDL=1 REDEN_HAVE_SDL3=1)
+        target_link_libraries(platform_host PRIVATE SDL3::SDL3)
+        if(TARGET SDL3_ttf::SDL3_ttf)
+            target_compile_definitions(platform_host PRIVATE REDEN_HAVE_TTF)
+            target_link_libraries(platform_host PRIVATE SDL3_ttf::SDL3_ttf)
+        endif()
+    elseif(REDEN_PLATFORM_BACKEND STREQUAL "X11")
+        target_compile_definitions(platform_host PRIVATE REDEN_BACKEND_X11=1)
+        if(NOT MSVC)
+            target_link_libraries(platform_host PRIVATE ${CMAKE_DL_LIBS})
+        endif()
+    elseif(REDEN_PLATFORM_BACKEND STREQUAL "WIN32")
+        target_compile_definitions(platform_host PRIVATE REDEN_BACKEND_WIN32=1)
+        target_link_libraries(platform_host PRIVATE user32 gdi32 advapi32 bcrypt shell32 ucrtbase msvcrt kernel32)
+        if(NOT MSVC)
+            target_link_options(platform_host PRIVATE "-nostdlib" "-Wl,--entry=reden_entry" "-Wl,--stack,16777216")
+        endif()
+    else()
+        target_compile_definitions(platform_host PRIVATE REDEN_BACKEND_HEADLESS=1)
+    endif()
+    add_custom_command(TARGET platform_host POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+            "-DHOST_FILE=$<TARGET_FILE:platform_host>"
+            "-DHOST_FILE_REL=bin/platform-host"
+            "-DMETA_FILE=${CMAKE_BINARY_DIR}/platform-host.meta.real"
+            "-DHOST_VERSION=${REDEN_PLATFORM_HOST_VERSION}"
+            "-DTARGET_TRIPLE=${REDEN_TARGET_TRIPLE}"
+            "-DHOST_ABI=${REDEN_PLATFORM_HOST_ABI}"
+            "-DCAPABILITIES=${REDEN_PLATFORM_HOST_CAPABILITIES}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/WritePlatformHostMeta.cmake"
+        COMMENT "Writing platform-host metadata manifest"
+        VERBATIM)
+    if(CMAKE_CROSSCOMPILING)
+        if(REDEN_PLATFORM_BACKEND STREQUAL "WIN32")
+            find_program(REDEN_WINE NAMES wine wine64)
+            if(REDEN_WINE)
+                add_test(NAME PlatformHostArtifactTest
+                    COMMAND sh "${CMAKE_SOURCE_DIR}/tests/platform_host_test.sh"
+                            "$<TARGET_FILE:platform_host>"
+                            "${CMAKE_BINARY_DIR}/platform-host.meta.real"
+                            "${REDEN_PLATFORM_HOST_VERSION}"
+                            "${REDEN_TARGET_TRIPLE}"
+                            "${REDEN_WINE}")
+                set_tests_properties(PlatformHostArtifactTest PROPERTIES
+                    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90)
+            endif()
+        endif()
+    else()
+        add_test(NAME PlatformHostArtifactTest
+            COMMAND sh "${CMAKE_SOURCE_DIR}/tests/platform_host_test.sh"
+                    "$<TARGET_FILE:platform_host>"
+                    "${CMAKE_BINARY_DIR}/platform-host.meta.real"
+                    "${REDEN_PLATFORM_HOST_VERSION}"
+                    "${REDEN_TARGET_TRIPLE}")
+        set_tests_properties(PlatformHostArtifactTest PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+    endif()
+    if(REDEN_PLATFORM_BACKEND STREQUAL "WIN32" AND REDEN_WINE)
+        if(REDEN_HOST_REDSTONE)
+            set(REDEN_WIN32_HOST_REDSTONE "${REDEN_HOST_REDSTONE}")
+        else()
+            foreach(candidate
+                    "${CMAKE_SOURCE_DIR}/build/linux-headless-release/bin/redstone"
+                    "${CMAKE_SOURCE_DIR}/build/linux-debug/bin/redstone"
+                    "${CMAKE_SOURCE_DIR}/build/linux-release/bin/redstone"
+                    "${CMAKE_SOURCE_DIR}/build/linux-headless/bin/redstone"
+                    "${CMAKE_SOURCE_DIR}/build/linux-x11/bin/redstone")
+                if(EXISTS "${candidate}")
+                    set(REDEN_WIN32_HOST_REDSTONE "${candidate}")
+                    break()
+                endif()
+            endforeach()
+        endif()
+        if(REDEN_WIN32_HOST_REDSTONE AND EXISTS "${REDEN_WIN32_HOST_REDSTONE}")
+            add_test(NAME PlatformHostBundleTest
+                COMMAND sh "${CMAKE_SOURCE_DIR}/tests/platform_host_bundle_test.sh"
+                        "${REDEN_WIN32_HOST_REDSTONE}"
+                        "$<TARGET_FILE:platform_host>"
+                        "${REDEN_TARGET_TRIPLE}"
+                        "${REDEN_WINE}")
+            set_tests_properties(PlatformHostBundleTest PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 150)
+        endif()
+    endif()
+endif()
+
 enable_testing()
 
 if(CMAKE_CROSSCOMPILING)
@@ -234,9 +396,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/ir.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/optimize.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/closure.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/targets.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/package.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/x86_64.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/x86_asm.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/elf64.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/aarch64_asm.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/aarch64.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/riscv_asm.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/riscv64.real
+        ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/pe64.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/cli.real
         ${CMAKE_SOURCE_DIR}/compiler/redstoneforge/redstone.real
         ${CMAKE_SOURCE_DIR}/tests/rsfrg_stage1_compile_asm.real
@@ -244,14 +413,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
     add_custom_command(
         OUTPUT "${REDSTONE_BIN}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin"
-        COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
+        COMMAND sh -c "ulimit -s 262144 2>/dev/null || true; exec \"$@\""
                 rsf-bootstrap
                 ${CMAKE_COMMAND} -E env
                 "RSFRG_SRC=${CMAKE_SOURCE_DIR}/compiler/redstoneforge/redstone.real"
                 "RSFRG_ASM=${REDSTONE_ASM}"
                 "$<TARGET_FILE:game>" --headless --ticks 1
                 "${CMAKE_SOURCE_DIR}/tests/rsfrg_stage1_compile_asm.real"
-        COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
+        COMMAND sh -c "ulimit -s 262144 2>/dev/null || true; exec \"$@\""
                 rsf-bootstrap
                 ${CMAKE_COMMAND} -E env
                 "RSFRG_ASM=${REDSTONE_ASM}"
@@ -271,7 +440,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
     set(REAL_RUNTIME_NATIVE_BIN "${CMAKE_BINARY_DIR}/bin/real-runtime-native")
     add_custom_command(
         OUTPUT "${REAL_RUNTIME_NATIVE_BIN}"
-        COMMAND sh -c "ulimit -s 65536 2>/dev/null || true; exec \"$@\""
+        COMMAND sh -c "ulimit -s 262144 2>/dev/null || true; exec \"$@\""
                 rsfrg-native-runtime
                 "${REDSTONE_BIN}" --elf
                 "${CMAKE_SOURCE_DIR}/arbiter/real/runtime_native.real"
@@ -320,6 +489,52 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
                          "$<TARGET_FILE:game>" "${REDSTONE_BIN}")
         set_tests_properties(RedstoneParityTest PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 180)
+        if(NOT CMAKE_CROSSCOMPILING AND TARGET platform_host)
+            add_test(NAME PlatformHostBundleTest
+                     COMMAND sh "${CMAKE_SOURCE_DIR}/tests/platform_host_bundle_test.sh"
+                             "${REDSTONE_BIN}" "$<TARGET_FILE:platform_host>"
+                             "${REDEN_TARGET_TRIPLE}")
+            set_tests_properties(PlatformHostBundleTest PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60)
+        endif()
+        find_program(REDEN_QEMU_AARCH64 NAMES qemu-aarch64 qemu-aarch64-static)
+        if(REDEN_QEMU_AARCH64)
+            add_test(NAME RedstoneAarch64CliTest
+                     COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_aarch64_cli_test.sh"
+                             "${REDSTONE_BIN}" "${REDEN_QEMU_AARCH64}")
+            set_tests_properties(RedstoneAarch64CliTest PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 120)
+        endif()
+        find_program(REDEN_QEMU_RISCV64 NAMES qemu-riscv64 qemu-riscv64-static)
+        if(REDEN_QEMU_RISCV64)
+            add_test(NAME RedstoneRiscv64CliTest
+                     COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_riscv64_cli_test.sh"
+                             "${REDSTONE_BIN}" "${REDEN_QEMU_RISCV64}")
+            set_tests_properties(RedstoneRiscv64CliTest PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
+        endif()
+        find_program(REDEN_WINE NAMES wine wine64)
+        if(REDEN_WINE)
+            add_test(NAME RedstoneWindowsCliTest
+                     COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_windows_cli_test.sh"
+                             "${REDSTONE_BIN}" "${REDEN_WINE}")
+            set_tests_properties(RedstoneWindowsCliTest PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
+        endif()
+        find_program(REDEN_AARCH64_CC NAMES aarch64-linux-gnu-gcc)
+        if(REDEN_QEMU_AARCH64 AND REDEN_AARCH64_CC)
+            if(DEFINED ENV{AARCH64_SYSROOT} AND NOT "$ENV{AARCH64_SYSROOT}" STREQUAL "")
+                set(REDEN_AARCH64_SYSROOT "$ENV{AARCH64_SYSROOT}")
+            else()
+                set(REDEN_AARCH64_SYSROOT "/usr/aarch64-linux-gnu")
+            endif()
+            add_test(NAME RedstoneWindowsArm64CliTest
+                     COMMAND sh "${CMAKE_SOURCE_DIR}/tests/redstone_windows_arm64_cli_test.sh"
+                             "${REDSTONE_BIN}" "${REDEN_AARCH64_CC}"
+                             "${REDEN_QEMU_AARCH64}" "${REDEN_AARCH64_SYSROOT}")
+            set_tests_properties(RedstoneWindowsArm64CliTest PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 240)
+        endif()
     endif()
 else()
     message(STATUS "Red Stone Forge CLI target requires Linux x86-64; skipping")
@@ -331,25 +546,30 @@ function(reden_add_real_test name file)
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT ${REDEN_TEST_TIMEOUT})
 endfunction()
 
-add_executable(gc_profile_test tests/gc_profile_test.c)
-target_link_libraries(gc_profile_test PRIVATE arbiter)
-add_test(NAME GCProfileTest COMMAND gc_profile_test)
+if(NOT (CMAKE_CROSSCOMPILING AND WIN32))
+    # The minimal windows-wine cross build links only freestanding targets
+    # with explicit Win32 import libraries; C test executables rely on the
+    # host CRT and are not part of that cross-host test surface.
+    add_executable(gc_profile_test tests/gc_profile_test.c)
+    target_link_libraries(gc_profile_test PRIVATE arbiter)
+    add_test(NAME GCProfileTest COMMAND gc_profile_test)
 
-add_executable(render_driver_test tests/render_driver_test.c)
-target_link_libraries(render_driver_test PRIVATE anima)
-add_test(NAME RenderDriverTest COMMAND render_driver_test)
+    add_executable(render_driver_test tests/render_driver_test.c)
+    target_link_libraries(render_driver_test PRIVATE anima)
+    add_test(NAME RenderDriverTest COMMAND render_driver_test)
 
-add_executable(platform_driver_test tests/platform_driver_test.c)
-target_link_libraries(platform_driver_test PRIVATE anima)
-add_test(NAME PlatformDriverTest COMMAND platform_driver_test)
+    add_executable(platform_driver_test tests/platform_driver_test.c)
+    target_link_libraries(platform_driver_test PRIVATE anima)
+    add_test(NAME PlatformDriverTest COMMAND platform_driver_test)
 
-add_executable(draw_stack_bindings_test tests/draw_stack_bindings_test.c)
-target_link_libraries(draw_stack_bindings_test PRIVATE anima arbiter)
-target_include_directories(draw_stack_bindings_test PRIVATE
-    anima/include
-    "${REDEN_C_ARCHIVE_DIR}/anima/include"
-    "${REDEN_C_ARCHIVE_DIR}/arbiter/include")
-add_test(NAME DrawStackBindingsTest COMMAND draw_stack_bindings_test)
+    add_executable(draw_stack_bindings_test tests/draw_stack_bindings_test.c)
+    target_link_libraries(draw_stack_bindings_test PRIVATE anima arbiter)
+    target_include_directories(draw_stack_bindings_test PRIVATE
+        anima/include
+        "${REDEN_C_ARCHIVE_DIR}/anima/include"
+        "${REDEN_C_ARCHIVE_DIR}/arbiter/include")
+    add_test(NAME DrawStackBindingsTest COMMAND draw_stack_bindings_test)
+endif()
 
 if(REDEN_PLATFORM_BACKEND STREQUAL "X11")
     add_executable(x11_platform_test tests/x11_platform_test.c)
@@ -436,6 +656,18 @@ reden_add_real_test(RsfrgClosureTest tests/rsfrg_closure_test.real)
 set_tests_properties(RsfrgClosureTest PROPERTIES TIMEOUT 30)
 reden_add_real_test(RsfrgAbiTest tests/rsfrg_abi_test.real)
 set_tests_properties(RsfrgAbiTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgTargetsTest tests/rsfrg_targets_test.real)
+set_tests_properties(RsfrgTargetsTest PROPERTIES TIMEOUT 30)
+reden_add_real_test(RsfrgPackageTest tests/rsfrg_package_test.real)
+set_tests_properties(RsfrgPackageTest PROPERTIES TIMEOUT 60)
+reden_add_real_test(RsfrgAarch64Test tests/rsfrg_aarch64_test.real)
+set_tests_properties(RsfrgAarch64Test PROPERTIES TIMEOUT 240)
+reden_add_real_test(RsfrgRiscv64Test tests/rsfrg_riscv64_test.real)
+set_tests_properties(RsfrgRiscv64Test PROPERTIES TIMEOUT 240)
+reden_add_real_test(RsfrgPe64Test tests/rsfrg_pe64_test.real)
+set_tests_properties(RsfrgPe64Test PROPERTIES TIMEOUT 120)
+reden_add_real_test(RsfrgWindowsArm64Test tests/rsfrg_windows_arm64_test.real)
+set_tests_properties(RsfrgWindowsArm64Test PROPERTIES TIMEOUT 240)
 reden_add_real_test(RsfrgX86_64Test tests/rsfrg_x86_64_test.real)
 set_tests_properties(RsfrgX86_64Test PROPERTIES TIMEOUT 30)
 reden_add_real_test(RsfrgElf64Test tests/rsfrg_elf64_test.real)

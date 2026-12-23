@@ -156,7 +156,7 @@
 ; Native runtime limits / Linux x86-64 syscall constants.
 (define rsfrg-abi-heap-size 2147483647) ; ~2 GiB mmap-backed GC heap
 (define rsfrg-abi-max-argv 256)
-(define rsfrg-abi-max-file-size 1048576)
+(define rsfrg-abi-max-file-size 67108864) ; 64 MiB
 
 (define rsfrg-abi-sys-read 0)
 (define rsfrg-abi-sys-mmap 9)

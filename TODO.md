@@ -132,48 +132,118 @@
 - When fixing a REAL/compiler/runtime bug, add or extend a REAL regression test
   first and use the C path as the reference matchup when available.
 
-## RISC-V path 2: native REAL backend TODO
+## Target, payload and grey-box host packaging
 
-Path 1 (cross-build the headless C engine for `riscv64` and run under QEMU) is
-in place. The native compiler path still needs:
+- [x] Target triple registry + host ABI/capability compatibility contract
+      (`compiler/redstoneforge/targets.real`).
+- [x] REAL SHA-256, `RFEP` payload envelope (magic, payload format version,
+      host ABI range, target triple, capability bits, payload length, header and
+      payload checksums, optional host checksum), inspect/verify tools and
+      grey-box platform-host bundle packaging (`compiler/redstoneforge/package.real`,
+      `redstone --wrap-payload/--inspect-payload/--package/--sha256`).
+- [x] Cross-build headless C host for `aarch64` and `riscv64` under QEMU;
+      `REDEN_BUILD_REDSTONE` native compiler currently x86-64 only.
+- [x] Split the C bootstrap seed from the shipped per-target platform host:
+      `platform_host` builds the grey-box `bin/platform-host` without linking
+      `arbiter`/the legacy interpreter, embeds version/target/ABI/capability
+      metadata (`--host-info`) and writes `platform-host.meta.real` with size
+      and SHA-256; `PlatformHostArtifactTest` checks the artifact metadata.
+      The developer/oracle `game` executable and headless tests still link the
+      archived C interpreter seed for build-time comparison.
+- [x] AArch64 native backend foundation: direct AArch64 assembler/image
+      builder (`aarch64_asm.real`), ELF64 AArch64 fixups (`a64_b/bl/bcond/cbz/
+      cbnz/adrp/add_lo12`), CLOSURE-IR codegen and freestanding runtime
+      (`aarch64.real`: integer/float arithmetic and comparisons, closures/boxes/
+      globals, TCO, pair/list/string/UTF-8 primitives, print/write-to-string/
+      serialization, args/env/file/dir/mkdir/delete/entity/dispatch/host-call
+      helpers, mmap heap/exit), `--target aarch64-linux`,
+      `RsfrgAarch64Test` and optional QEMU `RedstoneAarch64CliTest`.
+- [x] Compile and run `arbiter/real/runtime_native.real` headless for AArch64
+      under QEMU with float parsing, large-stack-frame handling, full system
+      helper slice and entity/dispatch runtime.
+- [x] Finish AArch64 readiness: reclaiming mark-sweep GC with free-list reuse
+      and root scanning, AArch64 C host trampoline (`reden_native_call`), RFEP
+      payload envelope loading/verification (header + payload SHA-256, target
+      and capability checks), executable host packaging (`file-chmod`), QEMU
+      bundle execution test, and mark `aarch64-linux-aapcs64` ready. A windowed
+      AArch64 host still requires a target SDL/X11 sysroot.
+- [x] RISC-V 64 native backend (RV64IMFD assembler/ELF64 e_flags=4/fixups,
+      codegen, runtime helpers/syscalls), reclaiming GC, C host trampoline,
+      RFEP payload bundle execution under QEMU, tests and target status ready.
+- [x] Generalize ELF64 ABI flags for RISC-V LP64D.
+- [x] x86-64 Windows PE32+ backend: `pe64.real` PE/COFF writer (headers,
+      sections, kernel32 import directory/ILT/IAT, RVA/VA fixups),
+      `x86_asm` Windows syscall-to-shim rewrite, Win64 kernel32 API translation
+      runtime (console I/O, files, mkdir/unlink/chmod, directory listing,
+      argv/environment, VirtualAlloc heap/GC), CLI/project compilation and
+      `runtime_native.real` execution under Wine, with `RsfrgPe64Test` and
+      `<REDEN_WINE>`-gated `RedstoneWindowsCliTest`.
+- [x] ARM64 Windows PE32+ backend emission: AArch64 Windows syscall-shim mode
+      (`aarch64_asm`/`aarch64.real`), PE64 ARM64 machine/header/fixup support
+      and `.idata` import directory, CLI target dispatch and
+      `RsfrgWindowsArm64Test` static validation.
+- [x] Win32 x86-64 platform-host build and RFEP bundle validation:
+      `windows-wine` Clang/lld build links a freestanding PE `platform-host.exe`
+      with Win32 entry/CRT boundary; the Windows host verifies RFEP headers/
+      checksums/target/capabilities and executes the payload PE under Wine
+      (`platform_host_bundle_test.sh` with Wine emulator argument). It
+      launches the payload as a child process for headless bundle execution.
+      The `windows-wine` build and test preset now run
+      `PlatformHostArtifactTest` and `PlatformHostBundleTest` under Wine using
+      a host-built Red Stone Forge redstone (auto-detected or supplied via
+      `REDEN_HOST_REDSTONE`).
+- [x] ARM64 Windows runtime validation harness under `qemu-aarch64`:
+      `tests/winarm64_pe_loader.c` maps generated ARM64 PE images, resolves
+      kernel32 imports to POSIX-backed stubs, and runs CLI/project/GC/large-
+      frame payloads (`tests/redstone_windows_arm64_cli_test.sh`) plus
+      `runtime_native.real` without requiring an ARM64 Windows/Wine host.
+- [ ] Windows hosts remaining: in-process windowed host-call bridging on
+      Win32, true ARM64 Windows/Wine host packaging/execution (ARM64 host or
+      Windows ARM64 VM), sidecar packaging and broader Wine test-suite
+      coverage.
+- [ ] macOS/WASM targets after the Windows hosts.
 
-- [ ] Add RISC-V target selection to Red Stone Forge (`--target riscv64` /
-      architecture dispatch) while keeping x86-64 as the default. Keep the
-      shared reader/expander/core/resolve/IR/optimize/closure pipeline
-      architecture-neutral.
-- [ ] Implement RV64 code generation from closure-converted IR and the
+## RISC-V path 2: native REAL backend (completed)
+
+Path 1 (cross-build the headless C engine for `riscv64` and run under QEMU)
+and Path 2 (native Red Stone Forge RISC-V backend + C host trampoline) are in
+place; the items below are retained as the implementation record:
+
+- [x] Add target registry and architecture dispatch foundation to Red Stone
+      Forge (`compiler/redstoneforge/targets.real`, `--target <triple>` for
+      `--elf`/`--project`, canonical aliases, clean `TARGETERR` for planned
+      targets). Keep the shared reader/expander/core/resolve/IR/optimize/
+      closure pipeline architecture-neutral.
+- [x] Add RV64 code generation/codegen dispatch and backend to Red Stone Forge
+      while keeping x86-64 as the default
+      (`compiler/redstoneforge/riscv_asm.real` + `riscv64.real`,
+      `--target riscv64-linux`).
+- [x] Implement RV64 code generation from closure-converted IR and the
       portable ABI: calling convention, stack frames, tagged values, closures,
       tail calls, boxed floats and runtime-helper calls.
-- [ ] Port the freestanding native runtime helpers and Linux RISC-V syscall
+- [x] Port the freestanding native runtime helpers and Linux RISC-V syscall
       layer (`ecall`, generic RISC-V syscall numbers, argv capture from the
       initial stack, mmap heap/GC, file/string/list/entity/float builtins,
       handler stack).
-- [ ] Implement a RISC-V assembler/encoder (`compiler/redstoneforge/riscv_asm.real`
-      or equivalent):
-  - [ ] RV64 32-bit instruction encoding for the subset emitted by the backend
-        and runtime (start without compressed RVC instructions).
-  - [ ] Register/ABI names and pseudo-instructions (`li`, `la`, `mv`, `call`,
-        `ret`, branches, loads/stores).
-  - [ ] Labels, local labels and directives (`.text`, `.data`, `.rodata`,
-        `.bss`, `.byte`, `.quad`, `.align`, `.skip`), little-endian emission.
-  - [ ] Fixups for branch/JAL, PC-relative `auipc`/`addi` hi/lo pairs,
-        call/jump sequences and absolute 64-bit data pointers; handle branch
-        range limits with explicit long-branch sequences or trampolines.
-- [ ] Implement RISC-V ELF64 layout/emission:
-  - [ ] ELF64 header with `e_machine = EM_RISCV (243)`, RISC-V `e_flags`
-        (e.g. LP64D double-float ABI when the D extension is used), `ET_EXEC`
-        and entry `_start`.
-  - [ ] Program-header layout and alignment for text/rodata/data/bss,
+- [x] Implement the RISC-V assembler/encoder (`compiler/redstoneforge/riscv_asm.real`):
+  - [x] RV64 32-bit instruction encoding for the subset emitted by the backend
+        and runtime (fixed-width 32-bit words, no compressed RVC instructions).
+  - [x] Virtual-register/ABI macro layer (`movz`/`movk`/`addi`/shifts/loads/
+        stores/branches/`auipc`+`jalr` far jumps/float helpers/syscalls).
+  - [x] Labels, little-endian section emission (`.text`/`.data`/`.rodata`/
+        `.bss`), alignment and fixups for `auipc`/`addi`/`jalr` pairs.
+- [x] Implement RISC-V ELF64 layout/emission:
+  - [x] ELF64 header with `e_machine = EM_RISCV (243)`, LP64D `e_flags = 4`,
+        `ET_EXEC` and entry `_start`.
+  - [x] Program-header layout and alignment for text/rodata/data/bss,
         including the zero-filled `.bss` memory tail and page alignment.
-  - [ ] Apply RISC-V relocations/fixups (JAL/branch immediates, U-type/I-type
-        hi/lo pairs, absolute 64-bit data relocations for dispatch tables).
-  - [ ] Generalize `compiler/redstoneforge/elf64.real` cleanly where practical
-        and keep x86-64 ELF bytes unchanged (golden tests).
-- [ ] Add REAL RISC-V tests such as `tests/rsfrg_riscv64_test.real` for
-      instruction encodings, fixups and ELF header/section layout bytes; use
-      the C-hosted interpreter as the output matchup.
-- [ ] Add QEMU-backed end-to-end tests that compile REAL to a RISC-V ELF with
-      Red Stone Forge, run it under `qemu-riscv64`, and compare program output
-      with the C-hosted/REAL oracle.
-- [ ] Wire the RISC-V backend into the `linux-riscv64` preset and docs while
-      preserving `RISCV64_CC`, `RISCV64_QEMU` and `RISCV64_SYSROOT` overrides.
+  - [x] Apply RISC-V fixups while keeping x86-64/AArch64 ELF bytes unchanged.
+- [x] Add REAL RISC-V tests (`tests/rsfrg_riscv64_test.real`) for instruction
+      encodings, fixups, ELF header/e_flags bytes, FP compare encoding, helper
+      maps and external arity errors.
+- [x] Add QEMU-backed end-to-end tests
+      (`tests/redstone_riscv64_cli_test.sh`) covering CLI/project compile,
+      float comparisons, large stack frames, GC/root scanning and output parity.
+- [x] Wire the RISC-V backend into the `linux-riscv64` preset/docs and C host
+      trampoline/RFEP bundle execution while preserving `RISCV64_CC`,
+      `RISCV64_QEMU` and `RISCV64_SYSROOT` overrides.

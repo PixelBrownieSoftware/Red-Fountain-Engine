@@ -1,0 +1,100 @@
+; REAL compiler rsfrg PE32+ writer / Windows assembly-mode tests.
+(load-file "compiler/redstoneforge/x86_asm.real")
+(load-file "compiler/redstoneforge/pe64.real")
+
+(define (rsfrg-pe-test-check condition message)
+  (if condition #t (error message)))
+
+(define (rsfrg-pe-test-u16 bytes offset)
+  (bit-or (nth offset bytes) (bit-shl (nth (+ offset 1) bytes) 8)))
+
+(define (rsfrg-pe-test-u32 bytes offset)
+  (bit-or (nth offset bytes)
+    (bit-or (bit-shl (nth (+ offset 1) bytes) 8)
+      (bit-or (bit-shl (nth (+ offset 2) bytes) 16)
+              (bit-shl (nth (+ offset 3) bytes) 24)))))
+
+(define (rsfrg-pe-test-ascii-bytes text)
+  (let ((len (string-byte-length text)))
+    (let loop ((i 0) (acc nil))
+      (if (>= i len)
+          (reverse acc)
+          (loop (+ i 1) (cons (string-byte-code text i) acc))))))
+
+(define (rsfrg-pe-test-iat-lines names)
+  (if (null? names)
+      ""
+      (string-append
+        "rsfrg_iat_" (car names) ": .quad 0\n"
+        (rsfrg-pe-test-iat-lines (cdr names)))))
+
+(define (rsfrg-pe-test-source imports)
+  (string-append
+    ".intel_syntax noprefix\n"
+    ".text\n"
+    ".globl _start_windows\n"
+    "_start_windows:\n"
+    "mov rax, 1\n"
+    "ret\n"
+    ".data\n"
+    (rsfrg-pe-test-iat-lines imports)
+    ".section .rodata\n"
+    "rsfrg_test_ro: .byte 1, 2, 3\n"
+    ".section .bss\n"
+    "rsfrg_test_bss: .skip 32\n"))
+
+; x86_asm Windows mode turns syscall into a call to rsfrg_win_syscall.
+(define syscall-assemble
+  (rsfrg-asm-assemble-result-mode
+    ".text\n_start_windows:\nsyscall\nret\n" "syscall_test.real" #t))
+(rsfrg-pe-test-check (nth 0 syscall-assemble)
+                     "Windows syscall-mode assembly failed")
+(define syscall-text (nth 1 (car (nth 0 (nth 1 syscall-assemble)))))
+(rsfrg-pe-test-check (= (nth 0 syscall-text) 232)
+                     "Windows syscall rewrite did not emit call opcode")
+
+(define pe-image
+  (rsfrg-asm-assemble-result-mode
+    (rsfrg-pe-test-source (rsfrg-pe64-kernel32-imports))
+    "pe_test.real" #t))
+(rsfrg-pe-test-check (nth 0 pe-image) "PE test assembly failed")
+(define pe-result
+  (rsfrg-pe64-emit-image-result (nth 1 pe-image)))
+(rsfrg-pe-test-check (nth 0 pe-result) "PE emission failed")
+(define pe (nth 1 pe-result))
+
+(rsfrg-pe-test-check (and (= (nth 0 pe) 77) (= (nth 1 pe) 90))
+                     "PE DOS MZ signature mismatch")
+(rsfrg-pe-test-check (= (rsfrg-pe-test-u32 pe 60) 64)
+                     "PE e_lfanew mismatch")
+(rsfrg-pe-test-check (and (= (nth 64 pe) 80) (= (nth 65 pe) 69)
+                          (= (nth 66 pe) 0) (= (nth 67 pe) 0))
+                     "PE signature mismatch")
+(rsfrg-pe-test-check (= (rsfrg-pe-test-u16 pe 68) 34404)
+                     "PE machine must be AMD64")
+(rsfrg-pe-test-check (= (rsfrg-pe-test-u16 pe 70) 5)
+                     "PE section count mismatch")
+(rsfrg-pe-test-check (= (rsfrg-pe-test-u16 pe 84) 240)
+                     "PE optional header size mismatch")
+(rsfrg-pe-test-check (= (rsfrg-pe-test-u16 pe 88) 523)
+                     "PE32+ optional header magic mismatch")
+(rsfrg-pe-test-check (> (rsfrg-pe-test-u32 pe 104) 0)
+                     "PE entry point RVA is zero")
+(rsfrg-pe-test-check (> (rsfrg-pe-test-u32 pe 208) 0)
+                     "PE import directory RVA is zero")
+(rsfrg-pe-test-check (= (rsfrg-pe-test-u32 pe 212) 40)
+                     "PE import directory size mismatch")
+
+; Missing import/IAT labels must fail with a structured PE error.
+(define bad-image
+  (rsfrg-asm-assemble-result-mode
+    ".text\n_start_windows:\nret\n" "bad_pe.real" #t))
+(rsfrg-pe-test-check (nth 0 bad-image) "bad PE assembly failed")
+(define bad-result
+  (rsfrg-pe64-emit-image-result (nth 1 bad-image)))
+(rsfrg-pe-test-check (not (nth 0 bad-result))
+                     "PE writer accepted missing IAT labels")
+(rsfrg-pe-test-check (equal? (nth 2 bad-result) "pe")
+                     "PE error kind mismatch")
+
+(print "RSFRG-PE64-OK")

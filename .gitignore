@@ -55,6 +55,8 @@ test_*.out
 # Local/private notes excluded from the public engine repository
 /OPENCODE_HANDOFF.md
 /DEV_DIARY.md
+/FEATURE_REQUEST_REDSTONE_WORLD_RUNTIME.txt
+/RFE/
 
 # Local save containers
 *.resvsl
