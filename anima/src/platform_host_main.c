@@ -8,6 +8,9 @@
 #ifndef REDEN_PLATFORM_HOST_TARGET
 #define REDEN_PLATFORM_HOST_TARGET "unknown-target"
 #endif
+#ifndef REDEN_PLATFORM_HOST_BACKEND
+#define REDEN_PLATFORM_HOST_BACKEND "unknown"
+#endif
 #ifndef REDEN_PLATFORM_HOST_ABI
 #define REDEN_PLATFORM_HOST_ABI 1
 #endif
@@ -33,6 +36,7 @@ int main(int argc, char **argv) {
             printf("id=red-fountain-platform-host\n");
             printf("version=%s\n", REDEN_PLATFORM_HOST_VERSION);
             printf("target=%s\n", REDEN_PLATFORM_HOST_TARGET);
+            printf("backend=%s\n", REDEN_PLATFORM_HOST_BACKEND);
             printf("abi=%d\n", REDEN_PLATFORM_HOST_ABI);
             printf("capabilities=%d\n", REDEN_PLATFORM_HOST_CAPABILITIES);
             return 0;

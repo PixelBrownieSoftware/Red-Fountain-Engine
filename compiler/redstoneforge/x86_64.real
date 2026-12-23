@@ -267,22 +267,26 @@
 (define (rsfrg-x86-int-list items separator)
   (rsfrg-x86-int-list-loop items separator ""))
 
-(define (rsfrg-x86-float-constant-lines entries)
+(define (rsfrg-x86-float-constant-lines-loop entries acc)
   (if (null? entries)
-      nil
+      (reverse acc)
       (let* ((entry (car entries))
              (value (nth 0 entry))
              (label (nth 1 entry))
              (bits (rsfrg-x86-float-bits value))
              (bytes (append (rsfrg-x86-u32-bytes (nth 1 bits))
-                            (rsfrg-x86-u32-bytes (nth 0 bits)))))
-        (append
-          (list
-            ".align 16"
-            (string-append label ":")
-            ".quad 6"
-            (string-append ".byte " (rsfrg-x86-int-list bytes ", ")))
-          (rsfrg-x86-float-constant-lines (cdr entries))))))
+                            (rsfrg-x86-u32-bytes (nth 0 bits))))
+             (chunk
+               (list
+                 ".align 16"
+                 (string-append label ":")
+                 ".quad 6"
+                 (string-append ".byte " (rsfrg-x86-int-list bytes ", ")))))
+        (rsfrg-x86-float-constant-lines-loop
+          (cdr entries) (append (reverse chunk) acc)))))
+
+(define (rsfrg-x86-float-constant-lines entries)
+  (rsfrg-x86-float-constant-lines-loop entries nil))
 
 (define (rsfrg-x86-compile-float-literal value)
   (let ((label (rsfrg-x86-register-float value)))
@@ -290,43 +294,53 @@
       (string-append "lea rax, [rip + " label "]")
       "add rax, 4")))
 
-(define (rsfrg-x86-string-constant-lines entries)
+(define (rsfrg-x86-string-constant-lines-loop entries acc)
   (if (null? entries)
-      nil
+      (reverse acc)
       (let* ((entry (car entries))
              (value (nth 0 entry))
              (label (nth 1 entry))
-             (length (string-byte-length value)))
-        (append
-          (list
-            ".align 16"
-            (string-append label ":")
-            ".quad 4"
-            (string-append ".quad " (write-to-string length)))
-          (if (= length 0)
-              (list ".byte 0")
-              (list
-                (string-append ".byte " (rsfrg-x86-byte-list value))
-                ".byte 0"))
-          (rsfrg-x86-string-constant-lines (cdr entries))))))
+             (length (string-byte-length value))
+             (chunk
+               (append
+                 (list
+                   ".align 16"
+                   (string-append label ":")
+                   ".quad 4"
+                   (string-append ".quad " (write-to-string length)))
+                 (if (= length 0)
+                     (list ".byte 0")
+                     (list
+                       (string-append ".byte " (rsfrg-x86-byte-list value))
+                       ".byte 0")))))
+        (rsfrg-x86-string-constant-lines-loop
+          (cdr entries) (append (reverse chunk) acc)))))
 
-(define (rsfrg-x86-symbol-constant-lines entries)
+(define (rsfrg-x86-string-constant-lines entries)
+  (rsfrg-x86-string-constant-lines-loop entries nil))
+
+(define (rsfrg-x86-symbol-constant-lines-loop entries acc)
   (if (null? entries)
-      nil
+      (reverse acc)
       (let* ((entry (car entries))
              (name (nth 0 entry))
              (label (nth 1 entry))
-             (length (string-byte-length name)))
-        (append
-          (list
-            ".align 8"
-            (string-append label ":"))
-          (if (= length 0)
-              (list ".byte 0")
-              (list
-                (string-append ".byte " (rsfrg-x86-byte-list name))
-                ".byte 0"))
-          (rsfrg-x86-symbol-constant-lines (cdr entries))))))
+             (length (string-byte-length name))
+             (chunk
+               (append
+                 (list
+                   ".align 8"
+                   (string-append label ":"))
+                 (if (= length 0)
+                     (list ".byte 0")
+                     (list
+                       (string-append ".byte " (rsfrg-x86-byte-list name))
+                       ".byte 0")))))
+        (rsfrg-x86-symbol-constant-lines-loop
+          (cdr entries) (append (reverse chunk) acc)))))
+
+(define (rsfrg-x86-symbol-constant-lines entries)
+  (rsfrg-x86-symbol-constant-lines-loop entries nil))
 
 (define (rsfrg-x86-constant-lines)
   (append
@@ -1063,15 +1077,18 @@
 
 ; --------------------------------------------------------- program codegen
 
-(define (rsfrg-x86-count-globals irs)
+(define (rsfrg-x86-count-globals-loop irs acc)
   (if (null? irs)
-      0
+      acc
       (let ((ir (car irs)))
         (if (and (rsfrg-ir? ir)
                  (or (equal? (rsfrg-ir-kind ir) 'define)
                      (equal? (rsfrg-ir-kind ir) 'define-persistent)))
-            (+ 1 (rsfrg-x86-count-globals (cdr irs)))
-            (rsfrg-x86-count-globals (cdr irs))))))
+            (rsfrg-x86-count-globals-loop (cdr irs) (+ acc 1))
+            (rsfrg-x86-count-globals-loop (cdr irs) acc)))))
+
+(define (rsfrg-x86-count-globals irs)
+  (rsfrg-x86-count-globals-loop irs 0))
 
 (define (rsfrg-x86-compile-top-loop irs frame reversed)
   (if (null? irs)
@@ -6948,14 +6965,15 @@
     (list ".data" ".align 8" "rsfrg_heap_ptr: .quad 0" ".align 8"
           "rsfrg_rand_state: .quad 1" ".align 8"
           "rsfrg_global_cells:")
-    (rsfrg-x86-global-lines-loop count 0)))
+    (rsfrg-x86-global-lines-loop count 0 nil)))
 
-(define (rsfrg-x86-global-lines-loop count index)
+(define (rsfrg-x86-global-lines-loop count index acc)
   (if (>= index count)
-      nil
-      (cons
-        (string-append (rsfrg-x86-global-label index) ": .quad 3")
-        (rsfrg-x86-global-lines-loop count (+ index 1)))))
+      (reverse acc)
+      (rsfrg-x86-global-lines-loop
+        count (+ index 1)
+        (cons (string-append (rsfrg-x86-global-label index) ": .quad 3")
+              acc))))
 
 ; Stable dispatch/global-cell metadata for hot reload and native modules.
 ; Each top-level define/define-persistent gets an entry naming its stable cell.
@@ -6981,35 +6999,45 @@
 (define (rsfrg-x86-dispatch-name-label index)
   (string-append "rsfrg_dispatch_name_" (write-to-string index)))
 
-(define (rsfrg-x86-dispatch-name-lines entries)
+(define (rsfrg-x86-dispatch-name-lines-loop entries acc)
   (if (null? entries)
-      nil
+      (reverse acc)
       (let* ((entry (car entries))
              (index (nth 0 entry))
              (text (rsfrg-x86-symbol-name (nth 1 entry)))
-             (length (string-byte-length text)))
-        (append
-          (list ".align 8"
-                (string-append (rsfrg-x86-dispatch-name-label index) ":")
-                (if (= length 0)
-                    ".byte 0"
-                    (string-append ".byte " (rsfrg-x86-byte-list text) ", 0")))
-          (rsfrg-x86-dispatch-name-lines (cdr entries))))))
+             (length (string-byte-length text))
+             (chunk
+               (list ".align 8"
+                     (string-append (rsfrg-x86-dispatch-name-label index) ":")
+                     (if (= length 0)
+                         ".byte 0"
+                         (string-append ".byte "
+                                        (rsfrg-x86-byte-list text) ", 0")))))
+        (rsfrg-x86-dispatch-name-lines-loop
+          (cdr entries) (append (reverse chunk) acc)))))
+
+(define (rsfrg-x86-dispatch-name-lines entries)
+  (rsfrg-x86-dispatch-name-lines-loop entries nil))
+
+(define (rsfrg-x86-dispatch-entry-lines-loop entries acc)
+  (if (null? entries)
+      (reverse acc)
+      (let* ((entry (car entries))
+             (index (nth 0 entry))
+             (text (rsfrg-x86-symbol-name (nth 1 entry)))
+             (flags (nth 2 entry))
+             (chunk
+               (list
+                 (string-append ".quad " (rsfrg-x86-dispatch-name-label index))
+                 (string-append ".quad "
+                                (write-to-string (string-byte-length text)))
+                 (string-append ".quad " (write-to-string flags))
+                 (string-append ".quad " (write-to-string index)))))
+        (rsfrg-x86-dispatch-entry-lines-loop
+          (cdr entries) (append (reverse chunk) acc)))))
 
 (define (rsfrg-x86-dispatch-entry-lines entries)
-  (if (null? entries)
-      nil
-      (let* ((entry (car entries))
-             (index (nth 0 entry))
-             (text (rsfrg-x86-symbol-name (nth 1 entry)))
-             (flags (nth 2 entry)))
-        (append
-          (list
-            (string-append ".quad " (rsfrg-x86-dispatch-name-label index))
-            (string-append ".quad " (write-to-string (string-byte-length text)))
-            (string-append ".quad " (write-to-string flags))
-            (string-append ".quad " (write-to-string index)))
-          (rsfrg-x86-dispatch-entry-lines (cdr entries))))))
+  (rsfrg-x86-dispatch-entry-lines-loop entries nil))
 
 (define (rsfrg-x86-dispatch-lines entries)
   (append

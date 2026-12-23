@@ -550,6 +550,25 @@ wine ./program.exe
 # Assemble existing assembly text into an ELF64 executable.
 ./build/linux-headless-release/bin/redstone --assemble program.s program
 
+# Compile directly into a runnable bundle: the payload is wrapped as RFEP and
+# the matching prebuilt platform host (x11, sdl3, win32 or headless) is copied
+# beside it as platform-host instead of platform/renderer code being embedded
+# in the payload. The host is auto-detected from the Red Stone Forge binary's
+# directory / conventional build trees, or supplied with --host <path> or
+# REDEN_PLATFORM_HOST.
+./build/linux-headless-release/bin/redstone --elf --backend headless \
+    program.real bundle-headless/
+./build/linux-x11/bin/redstone --elf --backend x11 \
+    program.real bundle-x11/
+./build/linux-headless-release/bin/redstone --elf \
+    --target x86_64-windows-win64 --backend win32 \
+    --host build/windows-wine/bin/platform-host.exe \
+    program.real bundle-win64/
+./build/linux-headless-release/bin/redstone --elf --backend headless \
+    --project /path/to/world bundle-world/
+# Run a compiled bundle from its directory:
+(cd bundle-headless && ./platform-host)
+
 # Wrap a payload in the versioned RFEP envelope, inspect it, or hash a file.
 ./build/linux-headless-release/bin/redstone --wrap-payload x86_64-linux program program.rfep
 ./build/linux-headless-release/bin/redstone --inspect-payload program.rfep
@@ -576,9 +595,12 @@ capability bits, payload length, header SHA-256, payload SHA-256 and an optional
 SHA-256 of the matching platform-host artifact. The legacy C interpreter
 bootstrap/oracle is a build-time development seed; the shipped grey-box
 platform host (`platform_host` target) does not link it and is copied next to
-the payload by packaging. CMake exposes its version, target triple, ABI,
-capability mask, size and SHA-256 in `platform-host.meta.real` (override the
-version with `-DREDEN_PLATFORM_HOST_VERSION=...`). Run the REAL test suite with
+the payload by packaging. CMake exposes its version, target triple, backend
+(SDL/X11/WIN32/HEADLESS), ABI, capability mask, size and SHA-256 in
+`platform-host.meta.real` (override the version with
+`-DREDEN_PLATFORM_HOST_VERSION=...`). `redstone --elf --backend <backend>`
+creates the bundle directly and validates the copied host's target/backend
+against its metadata when present. Run the REAL test suite with
 `ctest --test-dir build/linux-headless-release -R 'Rsfrg(Targets|Package)Test'`.
 
 `--elf` means **Executable and Linkable Format**: the output is a native Linux

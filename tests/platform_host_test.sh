@@ -6,6 +6,7 @@ meta=$2
 version=$3
 target=$4
 wine=${5:-}
+backend=${6:-}
 
 dir=$(mktemp -d "${TMPDIR:-/tmp}/rfe-host-test.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
@@ -20,6 +21,9 @@ info=$(run_host --host-info | tr -d '\r')
 printf '%s\n' "$info" | grep -q '^id=red-fountain-platform-host$'
 printf '%s\n' "$info" | grep -q "^version=$version$"
 printf '%s\n' "$info" | grep -q "^target=$target$"
+if [ -n "$backend" ]; then
+    printf '%s\n' "$info" | grep -q "^backend=$backend$"
+fi
 printf '%s\n' "$info" | grep -q '^abi=1$'
 printf '%s\n' "$info" | grep -q '^capabilities=63$'
 
@@ -27,6 +31,9 @@ test -f "$meta"
 grep -q '(id "red-fountain-platform-host")' "$meta"
 grep -q "(version \"$version\")" "$meta"
 grep -q "(target \"$target\")" "$meta"
+if [ -n "$backend" ]; then
+    grep -q "(backend \"$backend\")" "$meta"
+fi
 grep -q '(abi 1)' "$meta"
 grep -q '(capabilities 63)' "$meta"
 grep -q '(file "bin/platform-host")' "$meta"

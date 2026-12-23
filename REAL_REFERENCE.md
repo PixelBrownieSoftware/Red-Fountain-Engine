@@ -842,6 +842,12 @@ Load only what a project uses:
   authenticity. `redstone --wrap-payload`, `--inspect-payload`, `--package` and
   `--sha256` expose these operations; `--package` copies the grey-box platform
   host beside `payload.rfep` and writes a structured `manifest.real`.
+  `redstone --elf --backend <x11|sdl3|win32|headless>` compiles REAL directly
+  into that bundle layout and copies the matching prebuilt platform host beside
+  `payload.rfep` instead of embedding platform/renderer code in the payload;
+  the host is found via `--host`, `REDEN_PLATFORM_HOST`, the redstone binary's
+  directory or conventional build trees, and its metadata is checked for
+  target/backend compatibility when available.
   `redstone --elf --target aarch64-linux` and `--target riscv64-linux` emit
   freestanding AArch64 and RISC-V 64 (LP64D) ELF executables through
   `aarch64_asm.real`/`aarch64.real` and `riscv_asm.real`/`riscv64.real`.

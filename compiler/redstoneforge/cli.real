@@ -12,6 +12,10 @@
 ;       assemble raw Intel-syntax asm text with the REAL-native assembler/ELF
 ;   redstone --wrap-payload <target> <payload> <out.rfep>
 ;       wrap a compiled payload in the versioned RFEP envelope
+;   redstone --elf --backend <backend> [--target <target>] [--host <path>]
+;            [--host-version <version>] [--project] <source|project> <out-dir>
+;       compile REAL and emit a runnable bundle next to the matching prebuilt
+;       platform-host binary instead of platform/renderer code in the payload
 ;   redstone --package <target> <host> <host-version> <payload> <out-dir>
 ;       package payload envelope + grey-box platform host + bundle manifest
 ;   redstone --inspect-payload <file.rfep>
@@ -37,6 +41,7 @@
   (print "  redstone --elf --target <target> --project <dir|manifest.real> <out.elf>")
   (print "  redstone --project <dir|manifest.real>")
   (print "  redstone --assemble <source.s> <out.elf>")
+  (print "  redstone --elf --backend <backend> [--target <target>] [--host <path>] [--host-version <version>] [--project] <source|project> <out-dir>")
   (print "  redstone --wrap-payload <target> <payload> <out.rfep>")
   (print "  redstone --package <target> <host> <host-version> <payload> <out-dir>")
   (print "  redstone --inspect-payload <file.rfep>")
@@ -359,6 +364,60 @@
     ((file-exists? dir) #f)
     (else (mkdir dir))))
 
+(define (rsf-write-bundle label target-id host-version host-text payload-text
+                              out-dir backend)
+  (let* ((host-size (string-byte-length host-text))
+         (payload-size (string-byte-length payload-text))
+         (payload-sha (rsfrg-sha256-string payload-text))
+         (host-sha (rsfrg-sha256-string host-text))
+         (header (rsfrg-payload-header-with-sha
+                   target-id
+                   rsfrg-host-abi-min-version
+                   rsfrg-host-abi-max-version
+                   rsfrg-capability-default
+                   payload-size payload-sha
+                   rsfrg-host-artifact-kind
+                   host-sha))
+         (payload-out (rsfrg-package-join-dir out-dir "payload.rfep"))
+         (host-out (rsfrg-package-join-dir out-dir "platform-host"))
+         (manifest-out (rsfrg-package-join-dir out-dir "manifest.real"))
+         (manifest (rsfrg-package-manifest
+                     target-id rsfrg-capability-default
+                     "payload.rfep" payload-size
+                     (rsfrg-package-bytes->hex payload-sha)
+                     "platform-host" rsfrg-host-artifact-kind
+                     host-version host-size
+                     (rsfrg-package-bytes->hex host-sha)
+                     rsfrg-host-abi-max-version)))
+    (if (not (rsf-ensure-directory out-dir))
+        (begin (print "WRITEERR") (exit 12))
+        (if (not (rsf-write-envelope payload-out header payload-text))
+            (begin (print "WRITEERR") (exit 12))
+            (if (not (file-write host-out host-text))
+                (begin (print "WRITEERR") (exit 12))
+                (if (not (file-chmod host-out 493))
+                    (begin (print "WRITEERR") (exit 12))
+                    (if (not (file-write manifest-out manifest))
+                        (begin (print "WRITEERR") (exit 12))
+                        (begin
+                          (print (string->symbol label))
+                          (rsf-print-line (string-append "target=" target-id))
+                          (if backend
+                              (rsf-print-line (string-append "backend=" backend))
+                              #t)
+                          (rsf-print-line "payload-file=payload.rfep")
+                          (rsf-print-line (string-append "payload-bytes="
+                                   (write-to-string payload-size)))
+                          (rsf-print-line (string-append "payload-sha256="
+                                   (rsfrg-package-bytes->hex payload-sha)))
+                          (rsf-print-line "host-file=platform-host")
+                          (rsf-print-line (string-append "host-version=" host-version))
+                          (rsf-print-line (string-append "host-bytes="
+                                   (write-to-string host-size)))
+                          (rsf-print-line (string-append "host-sha256="
+                                   (rsfrg-package-bytes->hex host-sha)))
+                          #t))))))))
+
 (define (rsf-package target host-binary host-version payload-path out-dir)
   (let ((entry (rsfrg-target-resolve target)))
     (if (not entry)
@@ -367,56 +426,277 @@
           (print (string-append "Unknown Red Stone Forge target: " target))
           (exit 13))
         (let* ((host-text (rsf-read-text-or-fail host-binary))
-               (payload-text (rsf-read-text-or-fail payload-path))
-               (host-size (string-byte-length host-text))
-               (payload-size (string-byte-length payload-text))
-               (payload-sha (rsfrg-sha256-string payload-text))
-               (host-sha (rsfrg-sha256-string host-text))
-               (target-id (rsfrg-target-id entry))
-               (header (rsfrg-payload-header-with-sha
-                         target-id
-                         rsfrg-host-abi-min-version
-                         rsfrg-host-abi-max-version
-                         rsfrg-capability-default
-                         payload-size payload-sha
-                         rsfrg-host-artifact-kind
-                         host-sha))
-               (payload-out (rsfrg-package-join-dir out-dir "payload.rfep"))
-               (host-out (rsfrg-package-join-dir out-dir "platform-host"))
-               (manifest-out (rsfrg-package-join-dir out-dir "manifest.real"))
-               (manifest (rsfrg-package-manifest
-                           target-id rsfrg-capability-default
-                           "payload.rfep" payload-size
-                           (rsfrg-package-bytes->hex payload-sha)
-                           "platform-host" rsfrg-host-artifact-kind
-                           host-version host-size
-                           (rsfrg-package-bytes->hex host-sha)
-                           rsfrg-host-abi-max-version)))
-          (if (not (rsf-ensure-directory out-dir))
-              (begin (print "WRITEERR") (exit 12))
-              (if (not (rsf-write-envelope payload-out header payload-text))
-                  (begin (print "WRITEERR") (exit 12))
-                  (if (not (file-write host-out host-text))
-                      (begin (print "WRITEERR") (exit 12))
-                      (if (not (file-chmod host-out 493))
+               (payload-text (rsf-read-text-or-fail payload-path)))
+          (rsf-write-bundle "PACKAGED" (rsfrg-target-id entry) host-version
+                            host-text payload-text out-dir nil)
+          (exit 0)))))
+
+; ------------------------------------------- backend-aware compile bundles
+
+(define (rsf-cli-contains? items target)
+  (cond
+    ((null? items) #f)
+    ((equal? (car items) target) #t)
+    (else (rsf-cli-contains? (cdr items) target))))
+
+(define (rsf-path-last-separator text index)
+  (if (< index 0)
+      -1
+      (let ((code (string-byte-code text index)))
+        (if (or (= code 47) (= code 92))
+            index
+            (rsf-path-last-separator text (- index 1))))))
+
+(define (rsf-path-dirname path)
+  (let ((slash (rsf-path-last-separator path (- (string-byte-length path) 1))))
+    (if (< slash 0)
+        "."
+        (if (= slash 0)
+            "/"
+            (string-byte-take path slash)))))
+
+(define (rsf-path-basename path)
+  (let ((slash (rsf-path-last-separator path (- (string-byte-length path) 1))))
+    (if (< slash 0)
+        path
+        (string-byte-drop path (+ slash 1)))))
+
+(define (rsf-list-set items index value)
+  (cond
+    ((null? items) nil)
+    ((= index 0) (cons value (cdr items)))
+    (else (cons (car items) (rsf-list-set (cdr items) (- index 1) value)))))
+
+(define (rsf-backend-canonical name)
+  (cond
+    ((or (equal? name "X11") (equal? name "x11")) "X11")
+    ((or (equal? name "SDL3") (equal? name "sdl3")
+         (equal? name "SDL") (equal? name "sdl")) "SDL")
+    ((or (equal? name "WIN32") (equal? name "win32")) "WIN32")
+    ((or (equal? name "HEADLESS") (equal? name "headless")) "HEADLESS")
+    (else "invalid")))
+
+(define (rsf-bundle-default-target backend)
+  (if (equal? backend "WIN32")
+      "x86_64-windows-win64"
+      "x86_64-linux-sysv"))
+
+(define (rsf-backend-target-compatible backend entry)
+  (let ((os (rsfrg-target-os entry)))
+    (cond
+      ((equal? backend "WIN32") (equal? os "windows"))
+      ((equal? backend "X11") (equal? os "linux"))
+      ((equal? backend "SDL") (equal? os "linux"))
+      ((equal? backend "HEADLESS") (equal? os "linux"))
+      (else #f))))
+
+(define (rsf-bundle-parse-loop index count state)
+  (if (>= index count)
+      state
+      (let ((token (nth index cli)))
+        (cond
+          ((or (equal? token "--help") (equal? token "-h"))
+           (rsf-usage)
+           (exit 0))
+          ((equal? token "--target")
+           (if (< (+ index 1) count)
+               (rsf-bundle-parse-loop (+ index 2) count
+                 (rsf-list-set state 0 (nth (+ index 1) cli)))
+               (begin (print 'USAGE) (exit 5))))
+          ((equal? token "--backend")
+           (if (< (+ index 1) count)
+               (rsf-bundle-parse-loop (+ index 2) count
+                 (rsf-list-set state 1 (nth (+ index 1) cli)))
+               (begin (print 'USAGE) (exit 5))))
+          ((equal? token "--host")
+           (if (< (+ index 1) count)
+               (rsf-bundle-parse-loop (+ index 2) count
+                 (rsf-list-set state 2 (nth (+ index 1) cli)))
+               (begin (print 'USAGE) (exit 5))))
+          ((equal? token "--host-version")
+           (if (< (+ index 1) count)
+               (rsf-bundle-parse-loop (+ index 2) count
+                 (rsf-list-set state 3 (nth (+ index 1) cli)))
+               (begin (print 'USAGE) (exit 5))))
+          ((equal? token "--project")
+           (if (< (+ index 1) count)
+               (rsf-bundle-parse-loop (+ index 2) count
+                 (rsf-list-set state 4 (nth (+ index 1) cli)))
+               (begin (print 'USAGE) (exit 5))))
+          ((and (> (string-byte-length token) 0)
+                (= (string-byte-code token 0) 45))
+           (begin (print 'USAGE) (exit 5)))
+          ((and (null? (nth 4 state)) (null? (nth 5 state)))
+           (rsf-bundle-parse-loop (+ index 1) count
+             (rsf-list-set state 5 token)))
+          ((null? (nth 6 state))
+           (rsf-bundle-parse-loop (+ index 1) count
+             (rsf-list-set state 6 token)))
+          (else (begin (print 'USAGE) (exit 5)))))))
+
+(define (rsf-host-candidates backend target-id)
+  (let ((exe-dir (rsf-path-dirname (nth 0 cli))))
+    (append
+      (list (rsfrg-package-join-dir exe-dir "platform-host")
+            (rsfrg-package-join-dir exe-dir "platform-host.exe"))
+      (cond
+        ((equal? backend "X11")
+         (list "build/linux-x11/bin/platform-host"))
+        ((equal? backend "SDL")
+         (list "build/linux-debug/bin/platform-host"
+               "build/linux-release/bin/platform-host"))
+        ((equal? backend "WIN32")
+         (list "build/windows-wine/bin/platform-host.exe"))
+        ((equal? target-id "aarch64-linux-aapcs64")
+         (list "build/linux-aarch64/bin/platform-host"))
+        ((equal? target-id "riscv64-linux-lp64d")
+         (list "build/linux-riscv64/bin/platform-host"))
+        (else
+         (list "build/linux-headless-release/bin/platform-host"
+               "build/linux-headless/bin/platform-host"))))))
+
+(define (rsf-fail-host message)
+  (print 'HOSTERR)
+  (print message)
+  (exit 16))
+
+(define (rsf-host-meta-path host)
+  (let* ((dir (rsf-path-dirname host))
+         (parent-base (rsf-path-basename dir)))
+    (if (equal? parent-base "bin")
+        (rsfrg-package-join-dir (rsf-path-dirname dir)
+                                "platform-host.meta.real")
+        (rsfrg-package-join-dir dir "platform-host.meta.real"))))
+
+(define (rsf-read-host-meta host)
+  (let ((path (rsf-host-meta-path host)))
+    (if (file-exists? path)
+        (let ((data (read-data-file path)))
+          (if (pair? data) (cdr data) nil))
+        nil)))
+
+(define (rsf-meta-find-field fields key)
+  (cond
+    ((null? fields) nil)
+    ((not (pair? (car fields))) (rsf-meta-find-field (cdr fields) key))
+    ((equal? (car (car fields)) key)
+     (if (pair? (cdr (car fields))) (nth 1 (car fields)) nil))
+    (else (rsf-meta-find-field (cdr fields) key))))
+
+(define (rsf-host-meta-compatible? host backend target-id)
+  (let ((meta (rsf-read-host-meta host)))
+    (if (null? meta)
+        #t
+        (let ((meta-backend (rsf-meta-find-field meta 'backend))
+              (meta-target (rsf-meta-find-field meta 'target)))
+          (and (or (not (string? meta-backend))
+                   (equal? meta-backend backend))
+               (or (not (string? meta-target))
+                   (equal? meta-target target-id)))))))
+
+(define (rsf-find-matching-host paths backend target-id)
+  (cond
+    ((null? paths) nil)
+    ((not (file-exists? (car paths)))
+     (rsf-find-matching-host (cdr paths) backend target-id))
+    ((rsf-host-meta-compatible? (car paths) backend target-id)
+     (car paths))
+    (else
+     (rsf-find-matching-host (cdr paths) backend target-id))))
+
+(define (rsf-resolve-host host-opt backend target-id)
+  (if (and (string? host-opt) (> (string-byte-length host-opt) 0))
+      (if (file-exists? host-opt)
+          host-opt
+          (rsf-fail-host (string-append "Platform host not found: " host-opt)))
+      (let ((env-host (getenv "REDEN_PLATFORM_HOST")))
+        (if (and (string? env-host) (> (string-byte-length env-host) 0))
+            (if (file-exists? env-host)
+                env-host
+                (rsf-fail-host
+                  (string-append "Platform host not found: " env-host)))
+            (let ((found (rsf-find-matching-host
+                           (rsf-host-candidates backend target-id)
+                           backend target-id)))
+              (if found
+                  found
+                  (rsf-fail-host
+                    (string-append "No prebuilt platform-host found for backend "
+                                   backend "; pass --host <path>"))))))))
+
+(define (rsf-validate-host-meta meta backend target-id)
+  (if (null? meta)
+      #t
+      (let ((meta-backend (rsf-meta-find-field meta 'backend))
+            (meta-target (rsf-meta-find-field meta 'target)))
+        (if (and (string? meta-backend)
+                 (not (equal? meta-backend backend)))
+            (rsf-fail-host
+              (string-append "Platform host backend mismatch: expected "
+                             backend ", got " meta-backend))
+            (if (and (string? meta-target)
+                     (not (equal? meta-target target-id)))
+                (rsf-fail-host
+                  (string-append "Platform host target mismatch: expected "
+                                 target-id ", got " meta-target))
+                #t)))))
+
+(define (rsf-host-version-value explicit meta)
+  (if (and (string? explicit) (> (string-byte-length explicit) 0))
+      explicit
+      (let ((value (rsf-meta-find-field meta 'version)))
+        (if (string? value) value "0.1.0"))))
+
+(define (rsf-bundle-main state)
+  (let* ((target-opt (nth 0 state))
+         (backend-opt (nth 1 state))
+         (host-opt (nth 2 state))
+         (version-opt (nth 3 state))
+         (project (nth 4 state))
+         (source (nth 5 state))
+         (out (nth 6 state))
+         (backend (if backend-opt
+                      (rsf-backend-canonical backend-opt)
+                      "HEADLESS")))
+    (if (equal? backend "invalid")
+        (begin
+          (print 'BACKENDERR)
+          (print (string-append "Unknown backend: " backend-opt))
+          (exit 15))
+        (let* ((target-name (if target-opt
+                                target-opt
+                                (rsf-bundle-default-target backend)))
+               (entry (rsf-target-select target-name)))
+          (if (not (rsf-backend-target-compatible backend entry))
+              (begin
+                (print 'BACKENDERR)
+                (print (string-append "Backend " backend
+                                      " is incompatible with target "
+                                      target-name))
+                (exit 15))
+              (if (or (and (null? source) (null? project))
+                      (and (not (null? source)) (not (null? project)))
+                      (null? out))
+                  (begin (print 'USAGE) (exit 5))
+                  (let* ((target-id (rsfrg-target-id entry))
+                         (host-path (rsf-resolve-host host-opt backend target-id))
+                         (meta (rsf-read-host-meta host-path)))
+                    (rsf-validate-host-meta meta backend target-id)
+                    (let* ((host-version (rsf-host-version-value version-opt meta))
+                           (tmp (rsfrg-package-join-dir out ".payload.tmp")))
+                      (if (not (rsf-ensure-directory out))
                           (begin (print "WRITEERR") (exit 12))
-                          (if (not (file-write manifest-out manifest))
-                              (begin (print "WRITEERR") (exit 12))
-                              (begin
-                                (print 'PACKAGED)
-                                (rsf-print-line (string-append "target=" target-id))
-                                (rsf-print-line "payload-file=payload.rfep")
-                                (rsf-print-line (string-append "payload-bytes="
-                                         (write-to-string payload-size)))
-                                (rsf-print-line (string-append "payload-sha256="
-                                         (rsfrg-package-bytes->hex payload-sha)))
-                                (rsf-print-line "host-file=platform-host")
-                                (rsf-print-line (string-append "host-version=" host-version))
-                                (rsf-print-line (string-append "host-bytes="
-                                         (write-to-string host-size)))
-                                (rsf-print-line (string-append "host-sha256="
-                                         (rsfrg-package-bytes->hex host-sha)))
-                                (exit 0)))))))))))
+                          (begin
+                            (if (null? project)
+                                (rsf-build-elf-target source tmp entry)
+                                (rsf-build-project-elf-target project tmp entry))
+                            (let* ((payload-text (rsf-read-text-or-fail tmp))
+                                   (host-text (rsf-read-text-or-fail host-path)))
+                              (file-delete tmp)
+                              (rsf-write-bundle "BUNDLED" target-id
+                                                host-version host-text
+                                                payload-text out backend)
+                              (exit 0))))))))))))
 
 (cond
   ((and (= argc 2) (equal? (nth 1 cli) "--help"))
@@ -428,6 +708,13 @@
   ((and (= argc 2) (equal? (nth 1 cli) "--version"))
    (print (string-append "Red Stone Forge " rsf-version))
    (exit 0))
+  ((and (>= argc 3) (equal? (nth 1 cli) "--bundle"))
+   (rsf-bundle-main
+     (rsf-bundle-parse-loop 2 argc (list nil nil nil nil nil nil nil))))
+  ((and (>= argc 4) (equal? (nth 1 cli) "--elf")
+        (rsf-cli-contains? cli "--backend"))
+   (rsf-bundle-main
+     (rsf-bundle-parse-loop 2 argc (list nil nil nil nil nil nil nil))))
   ((= argc 2)
    (let ((pipeline (rsf-pipeline (nth 1 cli))))
      (print 'OK)

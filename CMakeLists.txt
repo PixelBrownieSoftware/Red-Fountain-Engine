@@ -280,6 +280,7 @@ if(NOT EMSCRIPTEN)
     target_compile_definitions(platform_host PRIVATE
         "REDEN_PLATFORM_HOST_VERSION=\"${REDEN_PLATFORM_HOST_VERSION}\""
         "REDEN_PLATFORM_HOST_TARGET=\"${REDEN_TARGET_TRIPLE}\""
+        "REDEN_PLATFORM_HOST_BACKEND=\"${REDEN_PLATFORM_BACKEND}\""
         "REDEN_PLATFORM_HOST_ABI=${REDEN_PLATFORM_HOST_ABI}"
         "REDEN_PLATFORM_HOST_CAPABILITIES=${REDEN_PLATFORM_HOST_CAPABILITIES}")
     if(NOT MSVC AND NOT (REDEN_PLATFORM_BACKEND STREQUAL "WIN32"))
@@ -313,6 +314,7 @@ if(NOT EMSCRIPTEN)
             "-DMETA_FILE=${CMAKE_BINARY_DIR}/platform-host.meta.real"
             "-DHOST_VERSION=${REDEN_PLATFORM_HOST_VERSION}"
             "-DTARGET_TRIPLE=${REDEN_TARGET_TRIPLE}"
+            "-DBACKEND=${REDEN_PLATFORM_BACKEND}"
             "-DHOST_ABI=${REDEN_PLATFORM_HOST_ABI}"
             "-DCAPABILITIES=${REDEN_PLATFORM_HOST_CAPABILITIES}"
             -P "${CMAKE_SOURCE_DIR}/cmake/WritePlatformHostMeta.cmake"
@@ -328,7 +330,8 @@ if(NOT EMSCRIPTEN)
                             "${CMAKE_BINARY_DIR}/platform-host.meta.real"
                             "${REDEN_PLATFORM_HOST_VERSION}"
                             "${REDEN_TARGET_TRIPLE}"
-                            "${REDEN_WINE}")
+                            "${REDEN_WINE}"
+                            "${REDEN_PLATFORM_BACKEND}")
                 set_tests_properties(PlatformHostArtifactTest PROPERTIES
                     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 90)
             endif()
@@ -339,7 +342,9 @@ if(NOT EMSCRIPTEN)
                     "$<TARGET_FILE:platform_host>"
                     "${CMAKE_BINARY_DIR}/platform-host.meta.real"
                     "${REDEN_PLATFORM_HOST_VERSION}"
-                    "${REDEN_TARGET_TRIPLE}")
+                    "${REDEN_TARGET_TRIPLE}"
+                    ""
+                    "${REDEN_PLATFORM_BACKEND}")
         set_tests_properties(PlatformHostArtifactTest PROPERTIES
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
     endif()

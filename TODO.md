@@ -145,11 +145,14 @@
       `REDEN_BUILD_REDSTONE` native compiler currently x86-64 only.
 - [x] Split the C bootstrap seed from the shipped per-target platform host:
       `platform_host` builds the grey-box `bin/platform-host` without linking
-      `arbiter`/the legacy interpreter, embeds version/target/ABI/capability
-      metadata (`--host-info`) and writes `platform-host.meta.real` with size
-      and SHA-256; `PlatformHostArtifactTest` checks the artifact metadata.
-      The developer/oracle `game` executable and headless tests still link the
-      archived C interpreter seed for build-time comparison.
+      `arbiter`/the legacy interpreter, embeds version/target/backend/ABI/
+      capability metadata (`--host-info`) and writes `platform-host.meta.real`
+      with size and SHA-256; `PlatformHostArtifactTest` checks the artifact
+      metadata. `redstone --elf --backend <x11|sdl3|win32|headless>` compiles
+      REAL into an RFEP bundle and copies the matching prebuilt `platform-host`
+      beside `payload.rfep` instead of embedding platform/renderer code in the
+      payload. The developer/oracle `game` executable and headless tests still
+      link the archived C interpreter seed for build-time comparison.
 - [x] AArch64 native backend foundation: direct AArch64 assembler/image
       builder (`aarch64_asm.real`), ELF64 AArch64 fixups (`a64_b/bl/bcond/cbz/
       cbnz/adrp/add_lo12`), CLOSURE-IR codegen and freestanding runtime

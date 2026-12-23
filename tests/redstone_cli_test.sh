@@ -229,4 +229,86 @@ grep -q "payload-sha256 \"$expected_payload_sha\"" "$dir/bundle/manifest.real"
 expected_host_sha=$("$redstone" --sha256 "$dir/host.bin")
 grep -q "host-sha256 \"$expected_host_sha\"" "$dir/bundle/manifest.real"
 
+# Backend-aware compile bundles copy the matching prebuilt platform host next
+# to the compiled payload instead of embedding platform/renderer code.
+redstone_dir=$(CDPATH= cd -- "$(dirname -- "$redstone")" && pwd)
+if [ -x "$redstone_dir/platform-host" ]; then
+    cat >"$dir/bundle-program.real" <<'EOF'
+(print "BUNDLE-COMPILE-OK")
+EOF
+    "$redstone" --elf --backend headless \
+        "$dir/bundle-program.real" "$dir/compiled-bundle" >"$dir/compile-bundle.out"
+    grep -q '^BUNDLED$' "$dir/compile-bundle.out"
+    grep -q '^backend=HEADLESS$' "$dir/compile-bundle.out"
+    grep -q '^target=x86_64-linux-sysv$' "$dir/compile-bundle.out"
+    test -f "$dir/compiled-bundle/payload.rfep"
+    test -f "$dir/compiled-bundle/platform-host"
+    test -x "$dir/compiled-bundle/platform-host"
+    test -f "$dir/compiled-bundle/manifest.real"
+    test ! -f "$dir/compiled-bundle/.payload.tmp"
+    cmp "$redstone_dir/platform-host" "$dir/compiled-bundle/platform-host"
+    "$redstone" --inspect-payload "$dir/compiled-bundle/payload.rfep" \
+        >"$dir/compiled-inspect.out"
+    grep -q '^PAYLOAD-OK$' "$dir/compiled-inspect.out"
+    grep -q '^target=x86_64-linux-sysv$' "$dir/compiled-inspect.out"
+    grep -q '^host-sha256=[0-9a-f]\{64\}$' "$dir/compiled-inspect.out"
+    (cd "$dir/compiled-bundle" && ./platform-host >"$dir/compiled-run.out")
+    grep -q '^"BUNDLE-COMPILE-OK"$' "$dir/compiled-run.out"
+
+    # A project bundle with explicit host path, host version and backend.
+    "$redstone" --elf --backend headless --host "$redstone_dir/platform-host" \
+        --host-version "0.2.0-test" --project "$dir/world" \
+        "$dir/project-bundle" >"$dir/project-bundle.out"
+    grep -q '^BUNDLED$' "$dir/project-bundle.out"
+    grep -q '^host-version=0.2.0-test$' "$dir/project-bundle.out"
+    grep -q 'host-version "0.2.0-test"' "$dir/project-bundle/manifest.real"
+    (cd "$dir/project-bundle" && ./platform-host >"$dir/project-bundle-run.out")
+    tail -n 2 "$dir/project-bundle-run.out" >"$dir/project-bundle-run.tail"
+    cmp "$dir/project.expected" "$dir/project-bundle-run.tail"
+
+    # Auto-discovery skips sibling hosts whose metadata names another backend.
+    if [ -x build/linux-x11/bin/platform-host ]; then
+        "$redstone" --elf --backend x11 \
+            "$dir/bundle-program.real" "$dir/auto-x11-bundle" \
+            >"$dir/auto-x11.out"
+        grep -q '^BUNDLED$' "$dir/auto-x11.out"
+        grep -q '^backend=X11$' "$dir/auto-x11.out"
+        cmp build/linux-x11/bin/platform-host \
+            "$dir/auto-x11-bundle/platform-host"
+    fi
+    if [ -x build/windows-wine/bin/platform-host.exe ]; then
+        "$redstone" --elf --backend win32 \
+            "$dir/bundle-program.real" "$dir/auto-win-bundle" \
+            >"$dir/auto-win.out"
+        grep -q '^BUNDLED$' "$dir/auto-win.out"
+        grep -q '^backend=WIN32$' "$dir/auto-win.out"
+        grep -q '^target=x86_64-windows-win64$' "$dir/auto-win.out"
+        cmp build/windows-wine/bin/platform-host.exe \
+            "$dir/auto-win-bundle/platform-host"
+    fi
+
+    # Backend/target metadata mismatches are rejected cleanly.
+    if "$redstone" --elf --backend x11 --host "$redstone_dir/platform-host" \
+            "$dir/bundle-program.real" "$dir/bad-bundle" \
+            >"$dir/bad-backend.out" 2>&1; then
+        echo "redstone accepted mismatched platform host backend" >&2
+        exit 1
+    else
+        status=$?
+        test "$status" -eq 16
+    fi
+    grep -q '^HOSTERR$' "$dir/bad-backend.out"
+    if "$redstone" --elf --backend win32 --target x86_64-linux \
+            --host "$redstone_dir/platform-host" \
+            "$dir/bundle-program.real" "$dir/bad-target" \
+            >"$dir/bad-target.out" 2>&1; then
+        echo "redstone accepted incompatible backend/target" >&2
+        exit 1
+    else
+        status=$?
+        test "$status" -eq 15
+    fi
+    grep -q '^BACKENDERR$' "$dir/bad-target.out"
+fi
+
 echo "Red Stone Forge CLI tests passed"
