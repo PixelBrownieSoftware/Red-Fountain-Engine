@@ -7,7 +7,7 @@ hot reload, and a REAL-on-REAL development workflow (REALITY).
 Anima (C + SDL3) supplies windowing, input, rendering, file I/O, audio hooks
 and OS primitives.
 
-Arbiter (REAL) is the REAL interpreter/runtime. Game logic, UI policy, project
+Arbiter (REAL) is the REAL interpreter/runtime. Logic, UI policy, project
 navigation, tools and data live in `.real` files.
 
 The engine repository is engine-only. Games and worlds live in separate
