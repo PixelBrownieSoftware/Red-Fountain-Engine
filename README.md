@@ -20,279 +20,6 @@ files, and the engine exposes an in-app REPL/F1 overlay plus deterministic
 CMake/CTest commands and REAL-first tests so agents can inspect, edit and
 verify changes iteratively without rebuilding the native host unnecessarily.
 
-## Build pipeline (CMake)
-
-CMake is the single build pipeline. `CMakePresets.json` is the only tracked
-JSON file; there are no `build.sh`/`Makefile` scripts. SDL3 and SDL3_ttf are
-fetched at pinned versions with CMake FetchContent when not found locally.
-
-Requirements: CMake 3.21+, a C17 compiler, and (for graphical builds) SDL3
-3.2+ / SDL3_ttf 3.2+ or network access for FetchContent. Headless builds need
-no SDL. On Linux, a FetchContent SDL build needs SDL's usual windowing
-development packages (X11/Wayland/OpenGL; see SDL's `README-linux.md`), while
-a distro SDL3/SDL3_ttf package avoids that build step. CMake uses a local
-SDL3/SDL3_ttf install when available and falls back to the pinned FetchContent
-versions otherwise.
-
-### Linux build and run
-
-```sh
-# Graphical debug build and test
-cmake --preset linux-debug
-cmake --build --preset linux-debug --parallel
-ctest --test-dir build/linux-debug --output-on-failure
-./build/linux-debug/game
-
-# Graphical release build
-cmake --preset linux-release
-cmake --build --preset linux-release --parallel
-ctest --test-dir build/linux-release --output-on-failure
-./build/linux-release/game
-
-# Lightweight headless build without SDL
-cmake --preset linux-headless
-cmake --build --preset linux-headless --parallel
-./build/linux-headless/game --headless --ticks 1 tests/real_language_test.real
-
-# X11 + software-renderer backend (loads libX11 at runtime)
-cmake --preset linux-x11
-cmake --build --preset linux-x11 --parallel
-./build/linux-x11/game
-```
-
-Build the native Red Stone Forge compiler in a Linux build with
-`-DREDEN_BUILD_REDSTONE=ON` (for example
-`cmake --preset linux-headless-release -DREDEN_BUILD_REDSTONE=ON`); it is
-emitted as `build/<preset>/bin/redstone`.
-
-### Windows build and run
-
-Open a Visual Studio 2022 **x64 Native Tools / Developer Command Prompt** and
-use the `windows-msvc` preset (Visual Studio 17 2022, x64):
-
-```bat
-cmake --preset windows-msvc
-cmake --build --preset windows-msvc --config Release --parallel
-ctest --preset windows-msvc -C Release --output-on-failure
-build\windows-msvc\Release\game.exe
-```
-
-The `windows-wine` preset builds the Win32 x86-64 `game.exe` and grey-box
-`platform-host.exe` from Linux with Clang + lld and Wine's Win32 headers/import
-libraries. It is intended for cross-building and validating the Windows host
-under Wine; see [Windows x86-64 host via Wine](#windows-x86-64-host-via-wine-cross-build-from-linux).
-
-To use locally installed SDL instead of FetchContent, set
-`CMAKE_PREFIX_PATH` or pass `-DSDL3_DIR=... -DSDL3_ttf_DIR=...` at configure
-time. Other presets: `linux-aarch64`, `linux-riscv64`, `macos-debug`,
-`macos-release`, `web`.
-
-Platform/windowing backends are pluggable at compile time:
-`REDEN_PLATFORM_BACKEND=SDL` (default), `X11`, `WIN32` or `HEADLESS`. Only the selected
-backend is compiled; `linux-headless`/`linux-headless-release` use the headless
-backend without SDL. `REDEN_WITH_SDL=OFF` remains an alias for `HEADLESS`.
-`PlatformDriver` owns the window, event loop, neutral input translation,
-clipboard/text-input mode and platform services; `RenderDriver` renders into
-the attached platform window through the generic draw command buffer.
-
-The custom `X11` backend does not depend on SDL or Xlib development headers: it
-loads `libX11.so.6` at runtime and pairs with the built-in CPU/software
-`RenderDriver` (RGBA framebuffer, antialiased DejaVu Sans bitmap font,
-textures, text, gradient atlas, clip and affine-transform stacks). The
-`linux-x11` window uses the Red Fountain logo as its X11 `_NET_WM_ICON`. The
-`linux-x11` preset
-builds and tests this stack. X11 clipboard selection, cursor shapes and
-UTF-8/XIM text input are supported; ordinary windowing, keyboard/mouse input
-and rendering work.
-
-### AArch64 and RISC-V 64 cross-builds (headless + QEMU)
-
-Path 1 cross-compiles the portable C host/headless backend for Linux
-`aarch64` and `riscv64`; graphical backends need a target sysroot with SDL/X11
-libraries. Install the cross compiler and user-mode emulator (Ubuntu/Mint):
-
-```sh
-sudo apt-get update
-sudo apt-get install -y gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
-```
-
-Then configure, build and run the cross test suites:
-
-```sh
-cmake --preset linux-aarch64
-cmake --build --preset linux-aarch64 --parallel
-ctest --test-dir build/linux-aarch64 --output-on-failure
-
-cmake --preset linux-riscv64
-cmake --build --preset linux-riscv64 --parallel
-ctest --test-dir build/linux-riscv64 --output-on-failure
-```
-
-`cmake/toolchains/linux-aarch64.cmake` and
-`cmake/toolchains/linux-riscv64.cmake` select the cross compiler and run tests
-through `qemu-aarch64 -L /usr/aarch64-linux-gnu` or
-`qemu-riscv64 -L /usr/riscv64-linux-gnu`. Override with `AARCH64_CC`,
-`AARCH64_QEMU`, `AARCH64_SYSROOT` (or the matching `RISCV64_*` variables) when
-tools live in a non-system location. Red Stone Forge also has native AArch64,
-RISC-V 64 and experimental x86-64/ARM64 Windows PE32+ backends
-(`--target aarch64-linux` / `--target riscv64-linux` /
-`--target x86_64-windows-win64` / `--target aarch64-windows-win64`):
-they emit freestanding ELF executables directly through
-`compiler/redstoneforge/aarch64_asm.real`/`aarch64.real` and
-`riscv_asm.real`/`riscv64.real`, and run under `qemu-aarch64`/`qemu-riscv64`.
-Both cover core values, integer and boxed binary64 arithmetic/comparisons,
-closures/boxes/globals, tail calls, pair/list and string primitives,
-printing/serialization, file/directory/argv/env/entity primitives, dispatch
-metadata and the native host-call ABI, and compile/run
-`arbiter/real/runtime_native.real` headless under QEMU. Their runtimes include
-a reclaiming mark-sweep GC with free-list reuse, and the grey-box platform host
-can load/verify packaged `payload.rfep` bundles (headless cross-hosts verified
-under QEMU). Windowed AArch64/RISC-V hosts still need a target SDL/X11 sysroot.
-The experimental x86-64 Windows backend emits PE32+ executables importing
-`kernel32.dll` and runs headless CLI/projects under Wine; it also compiles and
-runs `runtime_native.real` under Wine. The experimental ARM64 Windows target
-reuses the AArch64 backend with a kernel32 translation shim and emits PE32+
-ARM64 executables with `.idata`; it is runtime-tested under `qemu-aarch64`
-through `tests/winarm64_pe_loader.c` (including `runtime_native.real`).
-### Windows x86-64 host via Wine (cross-build from Linux)
-
-The `windows-wine` preset builds with Clang + lld and Wine's Win32
-headers/import libraries (`clang`/`ld.lld` and Wine development files are
-required; override locations with `CLANG=` and `WINE_DEV_DIR=`). The Win32
-x86-64 platform host launches verified RFEP payload PE files under Wine for
-headless bundle execution. Its CTest surface (`PlatformHostArtifactTest` and
-`PlatformHostBundleTest`) runs the metadata/checksum and RFEP bundle/tamper
-checks under Wine:
-
-```sh
-# Optional: build a host redstone binary first so the bundle test can compile
-# a payload PE; otherwise it is auto-detected from a Linux build tree, or pass
-# -DREDEN_HOST_REDSTONE=/path/to/redstone to configure.
-cmake --preset linux-headless-release -DREDEN_BUILD_REDSTONE=ON
-cmake --build --preset linux-headless-release --parallel
-
-cmake --preset windows-wine
-cmake --build --preset windows-wine --parallel
-ctest --preset windows-wine -R PlatformHost --output-on-failure
-```
-
-In-process windowed Win32 host-call bridging and true ARM64 Windows/Wine host
-execution remain pending.
-
-## Running
-
-```sh
-./build/linux-debug/game                              # REAL project launcher
-./build/linux-debug/game examples/game/ui_showcase.real
-./build/linux-debug/game examples/game/html_ui_demo.real
-./build/linux-debug/game examples/game/turn_rpg.real
-./build/linux-debug/game character-editor/main.real
-./build/linux-debug/game examples/game/image_demo.real
-./build/linux-debug/game --headless --seed 42 --ticks 10 examples/game/main.real
-```
-
-On Linux x86-64 desktop interactive builds the **native REAL runtime** is now
-the default: `--native-runtime` (implied when no mode flag is given) loads the
-compiled native REAL runtime in-process with a thin C platform/render/input/
-file-watch host bridge (no C Lisp environment), runs the REAL-owned bootstrap
-and interactive host loop, supports window drawing, palette textures, vessel
-saves, optional host arguments, compiled RVM project/engine-world hooks and
-live reload. The compiled bytecode VM is implemented in REAL
-(`compiler/redstoneforge/rvm_runtime.real`), and variadic/optional host
-bindings live in `arbiter/real/runtime_native_shims.real`. Manifest projects
-compile through the native evaluator when requested (`REDEN_FORCE_PROJECT_COMPILE=1`,
-`REDEN_BUILD_ENGINE_WORLD=1`, cached artifacts or `REDEN_ENGINE_WORLD_ARTIFACT`).
-
-The C interpreter is now an explicit opt-in compatibility/oracle path:
-`--real-runtime` / `--real-host-loop` select the C-hosted REAL bootstrap and
-`arbiter/real/runtime_host.real` loop, while `--c-host-loop` /
-`--legacy-host-loop` retain the old C-driven loop with
-`red_fountain_pull.real`. Headless `--headless`, CLI/`--arc` and C-oracle
-parity tests still build and use the C interpreter. Its sources and C host
-bindings live under `archive/c-interpreter/` (see
-`archive/c-interpreter/README.md`) and are compiled explicitly for those
-opt-in/oracle paths; interactive use is gated behind the flags above.
-Headless runs still use the C-driven
-`red_fountain_pull.real` bootstrap by default. On Linux x86-64
-builds CMake also builds `bin/real-runtime-native`, a freestanding x86-64 ELF
-that loads `arbiter/real/runtime.real` via the pure-REAL evaluator and runs the
-same headless bootstrap without the C interpreter. The native runtime includes
-headless host services for environment lookup, directory listing, file
-read/write/delete, config/cache paths, manifest world discovery, passive-data
-discovery, isolated project-test execution, source forms/spans and F1 source
-viewer line reads, so the launcher/world workbench can run headlessly. The
-parity tests compare the legacy C path, `--real-runtime`, and the native seed
-on the same REAL bootstrap and launcher fixtures, including passing and failing
-world tests with structured error node/span diagnostics. `NativeRuntimeSdlTest`
-runs the default/native windowed probe through the SDL dummy backend and checks
-native render/input host calls, palette textures, manifest vessel saves, the
-character-editor render surface, compiled project/engine-world hooks and live
-reload.
-
-F1 opens the global command overlay in the launcher and any project. Escape
-closes the overlay; Escape with it closed quits. The overlay includes an
-in-window **Red Stone Forge** CLI built from inverse-parser choices:
-summarize/compile a REAL source file or manifest project to x86-64 assembly or
-an ELF executable, and assemble generated `.s` files. Outputs are written to
-the engine cache folder and the panel shows the output path and log. **F4** (or
-F1 → **REPL**) toggles the engine-wide REAL REPL in the launcher and any
-project: Enter evaluates the current form with `load-string-global` in the live
-global environment (project functions, entities and persistent state are
-available immediately), Backspace edits, Esc closes, and session history is
-kept in the overlay.
-Interactive projects are event-driven: the host polls input and file changes
-and calls REAL hooks; it does not schedule simulation ticks. Headless mode
-calls `update` once per `--ticks` (or for `--duration-us`), using deterministic
-`simulation-time-us` and `random-u32`. See `REAL_REFERENCE.md` for the REAL
-language and APIs.
-
-Run from the engine repository root so engine-relative `load-file` paths and
-`fonts/DejaVuSans.ttf` resolve.
-
-### Arbiter Reden Command (`--cli`)
-
-The **Arbiter Reden Command** is the terminal frontend for REAL projects. Use
-`--cli` (or the `--arc` alias) to load a project/REAL file normally and invoke
-its top-level `(console-main)` hook once:
-
-```sh
-./build/linux-headless/game --cli --project /path/to/world
-printf 'look\ngo north\n' | ./build/linux-headless/game --cli path/to/project.real
-```
-
-```lisp
-(define (console-main)
-  (console-write "What is your name? ")
-  (let ((name (console-read-line)))
-    (if (null? name)
-        #t
-        (console-write (string-append "Hello, " name "!\n")))))
-```
-
-The two host primitives are `(console-write text)` (raw stdout text, flushed)
-and `(console-read-line)` / `(console-read-line prompt)` (one stdin line with
-CR/LF stripped, or `nil` on EOF). Engine boot/reload diagnostics go to stderr
-in console mode so stdout belongs to the project. Console mode skips SDL and
-file watching, returns 0 when `console-main` returns, reports a nonzero error
-when the hook is missing, and rejects `--headless`/simulation options. It is a
-basic line-oriented interface: no ANSI/TUI, raw mode or live reload while the
-loop is running. `--headless` remains the deterministic tick runner.
-
-For numbered menus and inverse-parser commands, load
-`arbiter/real/cli_menu.real` (it loads `inverse_parser.real` and
-`interactive-fiction/core.real`). It provides formatted `(id label [alias ...])`
-menus, numbers (including multi-digit), ID/label/alias prefixes, optional
-`(case-insensitive #f)`, help (`?`/`help`), `@back`/`@execute`/`@cancel`,
-validation re-prompting, dynamic stale-option refresh
-(`cli-menu-select-refresh-config`), and a controller loop:
-
-```lisp
-(load-file "arbiter/real/cli_menu.real")
-(define (console-main)
-  (cli-menu-controller-config controller
-    (list (list 'prompt "> "))))
-```
-
 ## REAL compiler and VM bootstrap
 
 RedFountainEngine has a self-hosting REAL-in-REAL compiler path:
@@ -791,6 +518,279 @@ directory (`REDEN_CACHE_DIR` overrides it); the cache key includes
 compiler/engine/project source mtimes and sizes. Single-file engine projects
 still run through the source evaluator, and engine/API coverage is still
 growing.
+
+## Build pipeline (CMake)
+
+CMake is the single build pipeline. `CMakePresets.json` is the only tracked
+JSON file; there are no `build.sh`/`Makefile` scripts. SDL3 and SDL3_ttf are
+fetched at pinned versions with CMake FetchContent when not found locally.
+
+Requirements: CMake 3.21+, a C17 compiler, and (for graphical builds) SDL3
+3.2+ / SDL3_ttf 3.2+ or network access for FetchContent. Headless builds need
+no SDL. On Linux, a FetchContent SDL build needs SDL's usual windowing
+development packages (X11/Wayland/OpenGL; see SDL's `README-linux.md`), while
+a distro SDL3/SDL3_ttf package avoids that build step. CMake uses a local
+SDL3/SDL3_ttf install when available and falls back to the pinned FetchContent
+versions otherwise.
+
+### Linux build and run
+
+```sh
+# Graphical debug build and test
+cmake --preset linux-debug
+cmake --build --preset linux-debug --parallel
+ctest --test-dir build/linux-debug --output-on-failure
+./build/linux-debug/game
+
+# Graphical release build
+cmake --preset linux-release
+cmake --build --preset linux-release --parallel
+ctest --test-dir build/linux-release --output-on-failure
+./build/linux-release/game
+
+# Lightweight headless build without SDL
+cmake --preset linux-headless
+cmake --build --preset linux-headless --parallel
+./build/linux-headless/game --headless --ticks 1 tests/real_language_test.real
+
+# X11 + software-renderer backend (loads libX11 at runtime)
+cmake --preset linux-x11
+cmake --build --preset linux-x11 --parallel
+./build/linux-x11/game
+```
+
+Build the native Red Stone Forge compiler in a Linux build with
+`-DREDEN_BUILD_REDSTONE=ON` (for example
+`cmake --preset linux-headless-release -DREDEN_BUILD_REDSTONE=ON`); it is
+emitted as `build/<preset>/bin/redstone`.
+
+### Windows build and run
+
+Open a Visual Studio 2022 **x64 Native Tools / Developer Command Prompt** and
+use the `windows-msvc` preset (Visual Studio 17 2022, x64):
+
+```bat
+cmake --preset windows-msvc
+cmake --build --preset windows-msvc --config Release --parallel
+ctest --preset windows-msvc -C Release --output-on-failure
+build\windows-msvc\Release\game.exe
+```
+
+The `windows-wine` preset builds the Win32 x86-64 `game.exe` and grey-box
+`platform-host.exe` from Linux with Clang + lld and Wine's Win32 headers/import
+libraries. It is intended for cross-building and validating the Windows host
+under Wine; see [Windows x86-64 host via Wine](#windows-x86-64-host-via-wine-cross-build-from-linux).
+
+To use locally installed SDL instead of FetchContent, set
+`CMAKE_PREFIX_PATH` or pass `-DSDL3_DIR=... -DSDL3_ttf_DIR=...` at configure
+time. Other presets: `linux-aarch64`, `linux-riscv64`, `macos-debug`,
+`macos-release`, `web`.
+
+Platform/windowing backends are pluggable at compile time:
+`REDEN_PLATFORM_BACKEND=SDL` (default), `X11`, `WIN32` or `HEADLESS`. Only the selected
+backend is compiled; `linux-headless`/`linux-headless-release` use the headless
+backend without SDL. `REDEN_WITH_SDL=OFF` remains an alias for `HEADLESS`.
+`PlatformDriver` owns the window, event loop, neutral input translation,
+clipboard/text-input mode and platform services; `RenderDriver` renders into
+the attached platform window through the generic draw command buffer.
+
+The custom `X11` backend does not depend on SDL or Xlib development headers: it
+loads `libX11.so.6` at runtime and pairs with the built-in CPU/software
+`RenderDriver` (RGBA framebuffer, antialiased DejaVu Sans bitmap font,
+textures, text, gradient atlas, clip and affine-transform stacks). The
+`linux-x11` window uses the Red Fountain logo as its X11 `_NET_WM_ICON`. The
+`linux-x11` preset
+builds and tests this stack. X11 clipboard selection, cursor shapes and
+UTF-8/XIM text input are supported; ordinary windowing, keyboard/mouse input
+and rendering work.
+
+### AArch64 and RISC-V 64 cross-builds (headless + QEMU)
+
+Path 1 cross-compiles the portable C host/headless backend for Linux
+`aarch64` and `riscv64`; graphical backends need a target sysroot with SDL/X11
+libraries. Install the cross compiler and user-mode emulator (Ubuntu/Mint):
+
+```sh
+sudo apt-get update
+sudo apt-get install -y gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
+```
+
+Then configure, build and run the cross test suites:
+
+```sh
+cmake --preset linux-aarch64
+cmake --build --preset linux-aarch64 --parallel
+ctest --test-dir build/linux-aarch64 --output-on-failure
+
+cmake --preset linux-riscv64
+cmake --build --preset linux-riscv64 --parallel
+ctest --test-dir build/linux-riscv64 --output-on-failure
+```
+
+`cmake/toolchains/linux-aarch64.cmake` and
+`cmake/toolchains/linux-riscv64.cmake` select the cross compiler and run tests
+through `qemu-aarch64 -L /usr/aarch64-linux-gnu` or
+`qemu-riscv64 -L /usr/riscv64-linux-gnu`. Override with `AARCH64_CC`,
+`AARCH64_QEMU`, `AARCH64_SYSROOT` (or the matching `RISCV64_*` variables) when
+tools live in a non-system location. Red Stone Forge also has native AArch64,
+RISC-V 64 and experimental x86-64/ARM64 Windows PE32+ backends
+(`--target aarch64-linux` / `--target riscv64-linux` /
+`--target x86_64-windows-win64` / `--target aarch64-windows-win64`):
+they emit freestanding ELF executables directly through
+`compiler/redstoneforge/aarch64_asm.real`/`aarch64.real` and
+`riscv_asm.real`/`riscv64.real`, and run under `qemu-aarch64`/`qemu-riscv64`.
+Both cover core values, integer and boxed binary64 arithmetic/comparisons,
+closures/boxes/globals, tail calls, pair/list and string primitives,
+printing/serialization, file/directory/argv/env/entity primitives, dispatch
+metadata and the native host-call ABI, and compile/run
+`arbiter/real/runtime_native.real` headless under QEMU. Their runtimes include
+a reclaiming mark-sweep GC with free-list reuse, and the grey-box platform host
+can load/verify packaged `payload.rfep` bundles (headless cross-hosts verified
+under QEMU). Windowed AArch64/RISC-V hosts still need a target SDL/X11 sysroot.
+The experimental x86-64 Windows backend emits PE32+ executables importing
+`kernel32.dll` and runs headless CLI/projects under Wine; it also compiles and
+runs `runtime_native.real` under Wine. The experimental ARM64 Windows target
+reuses the AArch64 backend with a kernel32 translation shim and emits PE32+
+ARM64 executables with `.idata`; it is runtime-tested under `qemu-aarch64`
+through `tests/winarm64_pe_loader.c` (including `runtime_native.real`).
+### Windows x86-64 host via Wine (cross-build from Linux)
+
+The `windows-wine` preset builds with Clang + lld and Wine's Win32
+headers/import libraries (`clang`/`ld.lld` and Wine development files are
+required; override locations with `CLANG=` and `WINE_DEV_DIR=`). The Win32
+x86-64 platform host launches verified RFEP payload PE files under Wine for
+headless bundle execution. Its CTest surface (`PlatformHostArtifactTest` and
+`PlatformHostBundleTest`) runs the metadata/checksum and RFEP bundle/tamper
+checks under Wine:
+
+```sh
+# Optional: build a host redstone binary first so the bundle test can compile
+# a payload PE; otherwise it is auto-detected from a Linux build tree, or pass
+# -DREDEN_HOST_REDSTONE=/path/to/redstone to configure.
+cmake --preset linux-headless-release -DREDEN_BUILD_REDSTONE=ON
+cmake --build --preset linux-headless-release --parallel
+
+cmake --preset windows-wine
+cmake --build --preset windows-wine --parallel
+ctest --preset windows-wine -R PlatformHost --output-on-failure
+```
+
+In-process windowed Win32 host-call bridging and true ARM64 Windows/Wine host
+execution remain pending.
+
+## Running
+
+```sh
+./build/linux-debug/game                              # REAL project launcher
+./build/linux-debug/game examples/game/ui_showcase.real
+./build/linux-debug/game examples/game/html_ui_demo.real
+./build/linux-debug/game examples/game/turn_rpg.real
+./build/linux-debug/game character-editor/main.real
+./build/linux-debug/game examples/game/image_demo.real
+./build/linux-debug/game --headless --seed 42 --ticks 10 examples/game/main.real
+```
+
+On Linux x86-64 desktop interactive builds the **native REAL runtime** is now
+the default: `--native-runtime` (implied when no mode flag is given) loads the
+compiled native REAL runtime in-process with a thin C platform/render/input/
+file-watch host bridge (no C Lisp environment), runs the REAL-owned bootstrap
+and interactive host loop, supports window drawing, palette textures, vessel
+saves, optional host arguments, compiled RVM project/engine-world hooks and
+live reload. The compiled bytecode VM is implemented in REAL
+(`compiler/redstoneforge/rvm_runtime.real`), and variadic/optional host
+bindings live in `arbiter/real/runtime_native_shims.real`. Manifest projects
+compile through the native evaluator when requested (`REDEN_FORCE_PROJECT_COMPILE=1`,
+`REDEN_BUILD_ENGINE_WORLD=1`, cached artifacts or `REDEN_ENGINE_WORLD_ARTIFACT`).
+
+The C interpreter is now an explicit opt-in compatibility/oracle path:
+`--real-runtime` / `--real-host-loop` select the C-hosted REAL bootstrap and
+`arbiter/real/runtime_host.real` loop, while `--c-host-loop` /
+`--legacy-host-loop` retain the old C-driven loop with
+`red_fountain_pull.real`. Headless `--headless`, CLI/`--arc` and C-oracle
+parity tests still build and use the C interpreter. Its sources and C host
+bindings live under `archive/c-interpreter/` (see
+`archive/c-interpreter/README.md`) and are compiled explicitly for those
+opt-in/oracle paths; interactive use is gated behind the flags above.
+Headless runs still use the C-driven
+`red_fountain_pull.real` bootstrap by default. On Linux x86-64
+builds CMake also builds `bin/real-runtime-native`, a freestanding x86-64 ELF
+that loads `arbiter/real/runtime.real` via the pure-REAL evaluator and runs the
+same headless bootstrap without the C interpreter. The native runtime includes
+headless host services for environment lookup, directory listing, file
+read/write/delete, config/cache paths, manifest world discovery, passive-data
+discovery, isolated project-test execution, source forms/spans and F1 source
+viewer line reads, so the launcher/world workbench can run headlessly. The
+parity tests compare the legacy C path, `--real-runtime`, and the native seed
+on the same REAL bootstrap and launcher fixtures, including passing and failing
+world tests with structured error node/span diagnostics. `NativeRuntimeSdlTest`
+runs the default/native windowed probe through the SDL dummy backend and checks
+native render/input host calls, palette textures, manifest vessel saves, the
+character-editor render surface, compiled project/engine-world hooks and live
+reload.
+
+F1 opens the global command overlay in the launcher and any project. Escape
+closes the overlay; Escape with it closed quits. The overlay includes an
+in-window **Red Stone Forge** CLI built from inverse-parser choices:
+summarize/compile a REAL source file or manifest project to x86-64 assembly or
+an ELF executable, and assemble generated `.s` files. Outputs are written to
+the engine cache folder and the panel shows the output path and log. **F4** (or
+F1 → **REPL**) toggles the engine-wide REAL REPL in the launcher and any
+project: Enter evaluates the current form with `load-string-global` in the live
+global environment (project functions, entities and persistent state are
+available immediately), Backspace edits, Esc closes, and session history is
+kept in the overlay.
+Interactive projects are event-driven: the host polls input and file changes
+and calls REAL hooks; it does not schedule simulation ticks. Headless mode
+calls `update` once per `--ticks` (or for `--duration-us`), using deterministic
+`simulation-time-us` and `random-u32`. See `REAL_REFERENCE.md` for the REAL
+language and APIs.
+
+Run from the engine repository root so engine-relative `load-file` paths and
+`fonts/DejaVuSans.ttf` resolve.
+
+### Arbiter Reden Command (`--cli`)
+
+The **Arbiter Reden Command** is the terminal frontend for REAL projects. Use
+`--cli` (or the `--arc` alias) to load a project/REAL file normally and invoke
+its top-level `(console-main)` hook once:
+
+```sh
+./build/linux-headless/game --cli --project /path/to/world
+printf 'look\ngo north\n' | ./build/linux-headless/game --cli path/to/project.real
+```
+
+```lisp
+(define (console-main)
+  (console-write "What is your name? ")
+  (let ((name (console-read-line)))
+    (if (null? name)
+        #t
+        (console-write (string-append "Hello, " name "!\n")))))
+```
+
+The two host primitives are `(console-write text)` (raw stdout text, flushed)
+and `(console-read-line)` / `(console-read-line prompt)` (one stdin line with
+CR/LF stripped, or `nil` on EOF). Engine boot/reload diagnostics go to stderr
+in console mode so stdout belongs to the project. Console mode skips SDL and
+file watching, returns 0 when `console-main` returns, reports a nonzero error
+when the hook is missing, and rejects `--headless`/simulation options. It is a
+basic line-oriented interface: no ANSI/TUI, raw mode or live reload while the
+loop is running. `--headless` remains the deterministic tick runner.
+
+For numbered menus and inverse-parser commands, load
+`arbiter/real/cli_menu.real` (it loads `inverse_parser.real` and
+`interactive-fiction/core.real`). It provides formatted `(id label [alias ...])`
+menus, numbers (including multi-digit), ID/label/alias prefixes, optional
+`(case-insensitive #f)`, help (`?`/`help`), `@back`/`@execute`/`@cancel`,
+validation re-prompting, dynamic stale-option refresh
+(`cli-menu-select-refresh-config`), and a controller loop:
+
+```lisp
+(load-file "arbiter/real/cli_menu.real")
+(define (console-main)
+  (cli-menu-controller-config controller
+    (list (list 'prompt "> "))))
+```
 
 ## Worlds and manifests
 
