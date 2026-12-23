@@ -1,13 +1,14 @@
 # RedFountainEngine
 
 REAL means **Red Energy Auxiliary Language/Lisp**. RedFountainEngine is a
-work-in-progress 2D game engine with an SDL3 platform layer, a portable REAL
-runtime, hot reload, and a REAL-on-REAL development workflow (REALITY).
+work-in-progress engine with an SDL3 platform layer, a portable REAL runtime,
+hot reload, and a REAL-on-REAL development workflow (REALITY).
 
-- **Anima** (C + SDL3) supplies windowing, input, rendering, file I/O, audio
-  hooks and OS primitives.
-- **Arbiter** (C + REAL) is the REAL interpreter/runtime. Game logic, UI
-  policy, project navigation, tools and data live in `.real` files.
+Anima (C + SDL3) supplies windowing, input, rendering, file I/O, audio hooks
+and OS primitives.
+
+Arbiter (REAL) is the REAL interpreter/runtime. Game logic, UI policy, project
+navigation, tools and data live in `.real` files.
 
 The engine repository is engine-only. Games and worlds live in separate
 external project folders; see [Worlds and manifests](#worlds-and-manifests).
