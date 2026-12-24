@@ -43,7 +43,9 @@ contributors. `CLAUDE.md` points here.
    in a running native game — saving triggers in-place reload while persistent
    state stays alive — and use the in-game REPL/reload hooks for incremental
    checks. Rebuild/relaunch the engine only when native C/platform/compiler
-   runtime code or host wiring changes, not for ordinary `.real` edits.
+   runtime code or host wiring changes, not for ordinary `.real` edits. Never
+   restart, rebuild or kill-and-relaunch the engine merely to apply a `.real`
+   change; that destroys the Lisp-image workflow and persistent state.
 9. **Edit real variables and structured records directly, not text blobs.**
    In editors, debug panels and UI, bind each control or field to the actual
    variable/entity field/structured record (direct numeric fields or sliders,
@@ -59,9 +61,20 @@ contributors. `CLAUDE.md` points here.
 
 - The default interactive native host watches the manifest, its listed project
   files and the engine bootstrap files. Saving a `.real` change reloads the
-  project/bootstrap in place; do not restart or rebuild the engine for
-  `.real`-only edits, and avoid launching competing game instances just to test
-  a reloadable change.
+  project/bootstrap in place; do not restart, rebuild or relaunch the engine
+  for `.real`-only edits, and avoid launching competing game instances just to
+  test a reloadable change. Saving the watched file is the normal apply step.
+- For newly inserted REAL code, use Red Stone Forge as a pre-flight smoke check
+  when practical before touching the live watched file: stage the change in a
+  temporary REAL file or a temporary copy of the project, run
+  `redstone --project <dir>` and/or `redstone --asm --project <dir> <out.s>`
+  (or `--elf --project` when the native backend supports that code), then
+  apply the complete edit to the watched file atomically in one save/rename.
+  Keep the staging context and manifest load order matching the real project.
+  This compile smoke check is not a substitute for REAL runtime tests, and a
+  standalone native compile may report expected unsupported host bindings for
+  engine/world APIs; in that case rely on the live reload and headless REAL
+  tests rather than restarting the engine.
 - Use the engine-wide F4 / F1 → REPL overlay (or a project's Debug panel
   Reload/REPL) for expression-level iteration. Top-level forms are re-evaluated
   on reload, so keep reloadable top-level code
