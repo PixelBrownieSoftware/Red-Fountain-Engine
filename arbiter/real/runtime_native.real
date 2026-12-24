@@ -215,6 +215,7 @@
          (info (runtime-native-manifest-info path))
          (id (nth 0 info))
          (schema (nth 1 info)))
+    (set! runtime-native-project manifest)
     (set! runtime-native-active-project-id id)
     (set! runtime-native-active-save-schema schema)
     (if (nh-active)

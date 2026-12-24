@@ -81,6 +81,65 @@ if [ "$status" -ne 0 ]; then
 fi
 grep -q '^"NATIVE-HOST-RELOAD-V1"$' "$dir/reload.log"
 grep -q '^"NATIVE-HOST-RELOAD-V2"$' "$dir/reload.log"
+# Switching projects keeps the active project across hot reload: editing a
+# project launched from another project must reload that project, not the
+# previous launcher/driver project.
+mkdir -p "$dir/switch"
+switch_target="$dir/switch/target.real"
+switch_driver="$dir/switch/driver.real"
+switch_marker="$dir/switch/started.marker"
+cat >"$switch_target" <<PROJ
+(define (update) nil)
+(define (render) (print "NATIVE-SWITCH-V1"))
+PROJ
+cat >"$switch_driver" <<PROJ
+(define switched #f)
+(define (update) nil)
+(define (render)
+  (if (not switched)
+      (begin
+        (set! switched #t)
+        (launch-project "$switch_target")
+        (if (not (file-exists? "$switch_marker"))
+            (file-write "$switch_marker" "switched")
+            #t))
+      nil))
+PROJ
+set +e
+timeout 30 "$game" --native-runtime "$switch_driver" \
+    >"$dir/switch.log" 2>"$dir/switch.err" &
+pid=$!
+set -e
+i=0
+while [ ! -f "$switch_marker" ] && kill -0 "$pid" 2>/dev/null && [ "$i" -lt 400 ]; do
+    sleep 0.05
+    i=$((i + 1))
+done
+if [ ! -f "$switch_marker" ]; then
+    kill "$pid" 2>/dev/null || true
+    echo "native runtime test: switched project did not reach first render" >&2
+    sed -n '1,100p' "$dir/switch.log" >&2 || true
+    sed -n '1,100p' "$dir/switch.err" >&2 || true
+    wait "$pid" 2>/dev/null || true
+    exit 1
+fi
+cat >"$switch_target" <<'PROJ'
+(define (update) nil)
+(define (render)
+  (print "NATIVE-SWITCH-V2")
+  (request-quit))
+PROJ
+set +e
+wait "$pid"
+status=$?
+set -e
+if [ "$status" -ne 0 ]; then
+    echo "native runtime test: switched project reload exit $status" >&2
+    sed -n '1,100p' "$dir/switch.log" >&2 || true
+    sed -n '1,100p' "$dir/switch.err" >&2 || true
+    exit 1
+fi
+grep -q '^"NATIVE-SWITCH-V2"$' "$dir/switch.log"
 # Texture/image renderer host bindings through the same native runtime path.
 set +e
 timeout 30 "$game" --native-runtime examples/game/image_render_test.real \
